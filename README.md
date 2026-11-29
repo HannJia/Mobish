@@ -1,17 +1,18 @@
 <p align="center">
-  <img src="docs/assets/readme/banner.webp" alt="墨笔生花 · 你执笔，AI 写批注。免费的 Windows AI 长篇小说写作软件">
+  <img src="docs/assets/readme/banner.webp" alt="墨笔生花 · 你执笔，AI 写批注。免费的 AI 长篇小说写作软件，支持 Windows 与 macOS">
 </p>
 
 <p align="center">
   <a href="https://github.com/HannJia/mobish/releases/latest"><img src="https://img.shields.io/github/v/release/HannJia/mobish?label=%E7%89%88%E6%9C%AC&color=B8321F" alt="最新版本"></a>
   <a href="https://github.com/HannJia/mobish/releases"><img src="https://img.shields.io/github/downloads/HannJia/mobish/total?label=%E4%B8%8B%E8%BD%BD&color=4A453E" alt="下载次数"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-3F7A64" alt="Windows 10 / 11 x64">
+  <img src="https://img.shields.io/badge/macOS-%E6%B5%8B%E8%AF%95%E7%89%88-3F7A64" alt="macOS 测试版">
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-A87A1E" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
   <a href="https://mobish.cn"><b>官方网站</b></a>
-  &nbsp;·&nbsp; <a href="https://github.com/HannJia/mobish/releases/latest"><b>下载 Windows 安装包</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/HannJia/mobish/releases/latest"><b>下载安装包</b></a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">更新日志</a>
   &nbsp;·&nbsp; <a href="https://qm.qq.com/q/2qF0X0aCMU">QQ 交流群（865875979）</a>
   &nbsp;·&nbsp; <a href="https://github.com/HannJia/mobish/issues">反馈问题</a>
@@ -24,7 +25,7 @@
 - **书稿在你手里**：免费、开源、不用注册，作品保存在本机，模型用你自己的 API 密钥。
 
 > [!NOTE]
-> 当前版本 **1.1.9**（2026-11-28）。AI 功能需要配置自己的模型服务与额度。作品保存在本机，建议定期使用书架上的“备份项目”。
+> 当前版本 **1.2.0**（2026-11-30）。AI 功能需要配置自己的模型服务与额度。作品保存在本机，建议定期使用书架上的“备份项目”。
 
 ## 界面一览
 
@@ -46,17 +47,28 @@
 ## 下载安装
 
 1. 打开 [Releases](https://github.com/HannJia/mobish/releases/latest)。
-2. 在 Assets 中下载 `mobish-1.1.9.exe`，运行安装向导。
+2. 在 Assets 中下载 `mobish-1.2.0.exe`，运行安装向导。
 3. 首次打开后进入“设置 → 模型配置”，选择服务商、填写 API 密钥和模型名称，点“测试”确认能连上，再在“任务分配”里分配大纲、写作、审查和对话模型。
 4. 回到书架，创建小说，选择写作方式与设定准备方式。
 
-发布的安装包面向 **Windows x64**。普通用户不需要安装 Node.js；GitHub 自动提供的 `Source code` 压缩包是源码，不是安装包。macOS / Linux 暂未提供安装包。
+发布的安装包面向 **Windows x64** 和 **macOS 测试版**（推荐从 GitHub 下载，Apple 芯片选择 `mac-apple-silicon.dmg`，Intel 芯片选择 `mac-intel.dmg`）。普通用户不需要安装 Node.js；GitHub 自动提供的 `Source code` 压缩包是源码，不是安装包。Linux 暂未提供安装包。
+
+Mac 测试包尚未进行 Apple Developer ID 签名和公证，实际运行兼容性仍待下载试用反馈。遇到首次打开提示时，先核对下载来源与校验值，再参考苹果的说明。 [Apple 安装提示说明](https://support.apple.com/zh-cn/102445)
 
 > [!WARNING]
 > 当前安装包尚未进行代码签名，Windows 可能显示未知发布者提示。请核对下载来源与发布页提供的 SHA-256，不要关闭系统安全防护。我们正在推进 SignPath Foundation 免费开源代码签名，详见 [代码签名政策（Code Signing Policy）](docs/CODE_SIGNING_POLICY.md)。
 
 > [!IMPORTANT]
 > **从 1.0.9 及更早版本升级前请先阅读。** 1.0.10 起使用独立 V3 存储，从旧正式版首次进入时为空书架，需要重新配置模型。旧格式作品和备份不再读取或升级，旧文件保留原处。旧版作品请先在原版本中导出正文并妥善备份。已有原生 V3 数据继续使用原数据目录。
+
+### 1.2.0 更新
+
+- 灵感对话完成后直接进入作品契约，带入讨论整理的设定、书名候选和知识库。支持数字故事日，修复确认契约时误判内容过期的问题。
+- 故事骨架确认后回到方案对照，正式方向标记留在选中的卡片上。底栏可以直接按已确认方向生成大纲，也可以另选方案精修或混编。
+- 大纲页沿用已确认的作品书名，右侧支持直接修改或使用 AI 推荐。书名保存后随作品同步到后续环节。
+- 修复分卷「转折」和「角色变化」因模型输出中的空行而显示为空的问题。旧分卷保留了原文时，打开详情即可读回这些内容。
+- 新增灵感速记，可从书架或写作台打开，把速记带入新灵感对话或归入作品。写作台支持搜索本书专名并插入光标处。
+- 改善部分兼容接口的流式生成收尾。模型已返回结束信号时，可以正常保存结果。
 
 ### 1.1.9 更新
 
@@ -120,7 +132,7 @@
 - 软件更新窗口的排版和更新内容显示优化；安装程序显示中文名“墨笔生花”。
 - 内置写作技能的规则改进，没改过的会自动更新。
 
-已安装的 1.0.10 及以后的版本可从软件内检查更新。1.0.9 及更早版本使用旧安装包识别规则，请从发布页手动下载安装。功能范围、验证与已知问题见 [1.1.9 发布说明](docs/releases/1.1.9.md)，历次更新见 [更新日志](CHANGELOG.md)。
+已安装的 1.0.10 及以后的版本可从软件内检查更新。1.0.9 及更早版本使用旧安装包识别规则，请从发布页手动下载安装。功能范围、验证与已知问题见 [1.2.0 发布说明](docs/releases/1.2.0.md)，历次更新见 [更新日志](CHANGELOG.md)。
 
 ## 写作方式
 
@@ -196,7 +208,7 @@
 
 ## 软件更新
 
-Windows 安装版支持检查和安装后续更新，1.0.10 起识别 mobish 安装包。“自动更新”默认开启，也可以在“设置 → 关于 → 软件更新”手动检查或关闭。
+Windows 安装版支持检查和安装后续更新，1.0.10 起识别 mobish 安装包。“自动更新”默认开启，也可以在“设置 → 关于 → 软件更新”手动检查或关闭。Mac 版会定期检查新版本并提醒，点「去官网下载」手动下载 dmg 覆盖安装，数据不变。
 
 <details>
 <summary>更新机制细节</summary>
@@ -250,7 +262,7 @@ npm run dev:vite -- --host localhost --port 5173 --strictPort
 | `npm run test:update-download` | 隔离测试真实更新组件的下载与校验，不安装软件 |
 | `node scripts/audit-release.cjs` | 核对安装包内容、更新清单和私有文件排除，生成 SHA-256 校验文件 |
 
-安装包输出到 `release/`。依赖、构建产物、本地数据库与密钥文件不应提交到仓库。本版发布验证状态见 [1.1.9 发布说明](docs/releases/1.1.9.md)。
+安装包输出到 `release/`。依赖、构建产物、本地数据库与密钥文件不应提交到仓库。本版发布验证状态见 [1.2.0 发布说明](docs/releases/1.2.0.md)。
 
 </details>
 

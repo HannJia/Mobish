@@ -16,7 +16,9 @@
       <p v-if="settingsStatus" class="summary-status" role="status">{{ settingsStatus }}</p>
       <div class="summary-actions">
         <button type="button" class="m-btn pri summary-extract" :disabled="busy || !canExtract || extracting" @click="emit('extract')" :aria-busy="extracting"><V3Icon name="file" size="s" />{{ extracting ? '整理中' : '整理设定' }}</button>
-        <button type="button" class="m-btn summary-finish" :disabled="busy || !canFinish" @click="emit('finish')"><V3Icon name="check" size="s" />完成</button>
+        <button type="button" class="m-btn summary-finish" :disabled="busy || !canFinish" :aria-busy="finishing" @click="emit('finish')">
+          <V3Icon name="check" size="s" />{{ finishing ? '正在保存…' : finishLabel || '完成' }}
+        </button>
       </div>
     </footer>
     <V3Modal :show="editing !== null" size="small" :title="`编辑${fields.find(field => field.key === editing)?.label || '设定'}`" @update:show="value => { if (!value) editing = null }">
@@ -35,7 +37,7 @@ import V3Select from '@/v3/components/form/V3Select.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import { genres } from '@/data/genres'
 import type { CreateWizardForm } from '@/types/novel'
-const props = withDefaults(defineProps<{ form: CreateWizardForm; busy: boolean; extracting: boolean; canExtract: boolean; canFinish?: boolean; settingsStatus?: string }>(), { canFinish: true, settingsStatus: '' })
+const props = withDefaults(defineProps<{ form: CreateWizardForm; busy: boolean; extracting: boolean; canExtract: boolean; canFinish?: boolean; settingsStatus?: string; finishing?: boolean; finishLabel?: string }>(), { canFinish: true, settingsStatus: '' })
 const emit = defineEmits<{ extract: []; finish: []; collapse: []; 'draft-change': [form: CreateWizardForm] }>()
 type SummaryKey = 'genre' | 'protagonist' | 'world' | 'mainConflict' | 'conflict' | 'notes'
 const editing = ref<SummaryKey | null>(null)

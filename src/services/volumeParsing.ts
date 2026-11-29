@@ -25,6 +25,32 @@ const ordinal = new RegExp(`^(?:第\\s*([${ordinalDigits}]+)\\s*卷|卷\\s*([${o
 const wrappedHeading = /^【\s*(.*?)\s*】$/
 const volumeSection = /^分卷(?:大纲|规划|建议|设计)(?:[：:]\s*|$)/
 const volumeFieldHeading = /^(?:核心主题|本卷主题|主题|(?:主要)?剧情(?:概要|概述)?|关键转折点?|核心转折|重要转折|(?:本卷)?角色变化|(?:预估|预计)(?:章节数和字数|章节数|章数|字数))\s*(?:[：:]|$)/
+const turningPointLabels = '关键转折点?|核心转折|重要转折'
+const characterChangeLabels = '本卷角色变化|角色变化|人物变化|角色发展'
+
+function readVolumeField(lines: readonly string[], labels: string, allowBlankLines = false): string {
+  const pattern = new RegExp('^\\s*(?:#{1,6}\\s*|[-*+]\\s+)?(?:' + labels + ')(?:[：:]|$)\\s*(.*)$')
+  const start = lines.findIndex(line => pattern.test(line))
+  if (start < 0) return ''
+  const values = [lines[start].match(pattern)![1]]
+  for (const line of lines.slice(start + 1)) {
+    if (allowBlankLines && !line.trim()) continue
+    if (!/^\s*[-*+]\s+/.test(line) || /^\s*[-*+]\s+[^：:]{1,12}[：:]/.test(line)
+      && /主题|剧情|目标|冲突|收束|转折|角色变化|预估|预计|骨架节点|伏笔/.test(line.split(/[：:]/)[0])) break
+    values.push(line)
+  }
+  return normalizeVolumeTurningPoints(values.join('\n'))
+}
+
+export function recoverVolumeNarrativeFields(volume: Pick<Volume, 'summary' | 'keyTurningPoints' | 'characterChanges'>) {
+  const { keyTurningPoints, characterChanges } = volume
+  if (keyTurningPoints?.trim() && characterChanges?.trim()) return { keyTurningPoints, characterChanges }
+  const lines = plain(volume.summary || '').split(/\r?\n/)
+  return {
+    keyTurningPoints: keyTurningPoints?.trim() ? keyTurningPoints : readVolumeField(lines, turningPointLabels, true),
+    characterChanges: characterChanges?.trim() ? characterChanges : readVolumeField(lines, characterChangeLabels, true),
+  }
+}
 
 function volumeNumber(raw: string): number | undefined {
   if (/^\d+$/.test(raw)) {
@@ -106,33 +132,20 @@ export function parseVolumesFromText(raw: string, allowedBeatIds?: readonly stri
   }
   return blocks.map((block, index) => {
     const body = block.lines.join('\n').trim()
-    const clean = plain(body)
+    const lines = plain(body).split('\n')
     const { title, sourceVolumeNumber } = normalizeVolumeTitle(block.header)
     const estimates = parseVolumeEstimates(`${block.header}\n${body}`)
-    const field = (labels: string) => {
-      const lines = clean.split('\n')
-      const pattern = new RegExp('^\\s*(?:#{1,6}\\s*|[-*+]\\s+)?(?:' + labels + ')(?:[：:]|$)\\s*(.*)$')
-      const start = lines.findIndex(line => pattern.test(line))
-      if (start < 0) return ''
-      const values = [lines[start].match(pattern)![1]]
-      for (const line of lines.slice(start + 1)) {
-        if (!/^\s*[-*+]\s+/.test(line) || /^\s*[-*+]\s+[^：:]{1,12}[：:]/.test(line)
-          && /主题|剧情|目标|冲突|收束|转折|角色变化|预估|预计|骨架节点|伏笔/.test(line.split(/[：:]/)[0])) break
-        values.push(line)
-      }
-      return normalizeVolumeTurningPoints(values.join('\n'))
-    }
-    const theme = field('核心主题|主题')
+    const theme = readVolumeField(lines, '核心主题|主题')
     const summary = body.replace(/^\s*(?:\*\*|__)?(?:预估|预计)?(?:章节数|章数|字数|章节数和字数).*$/gm, '').trim()
-    const beatText = field('承担的骨架节点|骨架节点')
+    const beatText = readVolumeField(lines, '承担的骨架节点|骨架节点')
     const skeletonBeatIds = [...new Set(beatText.split(/[\n、，,；;\s]+/).filter(beat => allowedBeatIds?.includes(beat)))]
     return {
       id: `vol-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 7)}`,
       volumeIndex: index, title: title || '未命名分卷', theme, summary,
       ...(sourceVolumeNumber === undefined ? {} : { sourceVolumeNumber }),
       ...(skeletonBeatIds.length ? { skeletonBeatIds } : {}),
-      keyTurningPoints: field('关键转折点?|核心转折|重要转折'),
-      characterChanges: field('本卷角色变化|角色变化|人物变化|角色发展'),
+      keyTurningPoints: readVolumeField(lines, turningPointLabels, true),
+      characterChanges: readVolumeField(lines, characterChangeLabels, true),
       estimatedChapters: estimates.estimatedChapters || (estimates.estimatedWordCount ? Math.round(estimates.estimatedWordCount / 0.225) : 0),
       estimatedWordCount: estimates.estimatedWordCount || (estimates.estimatedChapters ? Math.round(estimates.estimatedChapters * 0.225 * 10) / 10 : 0),
     }

@@ -138,6 +138,8 @@ class AiHttpError extends Error {
 
 class AiStreamError extends Error {}
 
+const CHAT_COMPLETIONS_TRAILER_WAIT_MS = 1_500
+
 async function readErrorDetail(response: Response): Promise<string> {
   const reader = response.body?.getReader()
   if (!reader) return (await response.text()).slice(0, 4000)
@@ -173,6 +175,7 @@ async function readAiStream(
   if (/application\/json/i.test(response.headers?.get('content-type') ?? '')) return readAiReply(response, protocol)
   const reader = response.body?.getReader()
   if (!reader) throw new AiStreamError('无法获取模型响应流')
+  let trailerTimer: ReturnType<typeof setTimeout> | undefined
   try {
     const decoder = new TextDecoder()
     let content = ''
@@ -204,6 +207,11 @@ async function readAiStream(
         }
         finishReason = parsed.finishReason ?? finishReason
         usage = parsed.usage
+        // Some compatible relays leave the connection open after finish_reason.
+        // Keep a short window for trailing usage and [DONE].
+        if (protocol === 'chat-completions' && parsed.finishReason && trailerTimer === undefined) {
+          trailerTimer = setTimeout(() => { void reader.cancel().catch(() => {}) }, CHAT_COMPLETIONS_TRAILER_WAIT_MS)
+        }
         if ('summary' in parsed && parsed.summary !== undefined && finishReason !== 'content_filter') {
           if (!parsed.summary.startsWith(content)) throw new AiStreamError('模型的流式正文与最终正文不一致。')
           const remaining = parsed.summary.slice(content.length)
@@ -235,6 +243,7 @@ async function readAiStream(
     }
     return { content, finishReason: finishReason || 'stop', ...(usage ? { usage } : {}) }
   } finally {
+    clearTimeout(trailerTimer)
     void reader.cancel().catch(() => {})
     reader.releaseLock()
   }

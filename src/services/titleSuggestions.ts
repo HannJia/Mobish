@@ -52,13 +52,16 @@ export function parseTitleSuggestions(content: string): TitleSuggestion[] {
   }).slice(0, 5)
 }
 
-export function outlineTitleSuggestions(outline: string): TitleSuggestion[] {
+export function splitOutlineTitleSection(outline: string): { body: string; suggestions: TitleSuggestion[] } {
   const lines = outline.split(/\r?\n/)
   const heading = lines.findIndex(line => /^\s*#{1,6}\s+推荐书名\s*#*\s*$/.test(line))
-  if (heading < 0) return []
+  if (heading < 0) return { body: outline, suggestions: [] }
   const nextHeading = lines.findIndex((line, index) => index > heading && /^\s*#{1,6}\s+/.test(line))
-  return parseTitleSuggestions(lines.slice(heading + 1, nextHeading < 0 ? undefined : nextHeading).join('\n'))
-    .filter(option => option.reason)
+  const end = nextHeading < 0 ? lines.length : nextHeading
+  return {
+    body: [...lines.slice(0, heading), ...lines.slice(end)].join('\n').trim(),
+    suggestions: parseTitleSuggestions(lines.slice(heading + 1, end).join('\n')).filter(option => option.reason),
+  }
 }
 
 export async function suggestTitles(model: ModelConfig, contract: StoryContract, avoid: string[] = [], signal?: AbortSignal, outline?: string): Promise<TitleSuggestion[]> {

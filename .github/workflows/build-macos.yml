@@ -1,0 +1,93 @@
+name: Build macOS Test Package
+
+# 未签名、未公证的 macOS 测试包。
+# 每个架构在自己的原生 runner 上构建：package.json 的 build.electronDist 指向本机安装的 Electron，
+# 交叉架构构建会拿错架构的 Electron。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build macOS ${{ matrix.arch }} (unsigned)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # chip 用在安装包文件名里：普通用户分得清「Apple 芯片 / Intel」，分不清 arm64 / x64。
+          - arch: arm64
+            chip: apple-silicon
+            runner: macos-latest
+          - arch: x64
+            chip: intel
+            runner: macos-15-intel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Electron 43 起 npm 安装时不再自动下载 Electron 本体，electron-builder 的 electronDist 依赖它。
+      - name: Download Electron binary
+        run: npx install-electron
+
+      - name: Prepare OCR assets and kernel validation
+        run: |
+          npm run prepare:ocr
+          npm run prepare:kernel
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build unsigned macOS dmg and zip
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        # Mac 上应用名、Helper 进程名和 Info.plist 的 CFBundleName 必须一致（Electron 按名字找 Helper），
+        # 所以直接改产品名，不能只改 Info.plist。Windows 仍用 mobish。
+        run: >-
+          npm run build -- --mac dmg zip --${{ matrix.arch }} --publish never -c.productName=墨笔生花
+          '-c.mac.artifactName=mobish-${version}-mac-${{ matrix.chip }}.${ext}'
+
+      - name: Show bundle names
+        run: |
+          plist="$(ls -d release/mac*/*.app | head -1)/Contents/Info.plist"
+          for key in CFBundleName CFBundleDisplayName CFBundleExecutable CFBundleIdentifier; do
+            echo "$key=$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")"
+          done
+
+      # macOS 默认临时目录在 /var 下，/var 是符号链接，项目内核会拒绝；改用 runner 自己的临时目录。
+      - name: Packaged startup smoke
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: npm run test:electron:packaged
+
+      - name: Write SHA-256 checksums
+        working-directory: release
+        run: for file in mobish-*-mac-*.dmg mobish-*-mac-*.zip; do shasum -a 256 "$file" | awk '{print $1}' > "$file.sha256"; cat "$file.sha256"; done
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobish-macos-${{ matrix.chip }}-unsigned
+          path: |
+            release/mobish-*-mac-*.dmg
+            release/mobish-*-mac-*.zip
+            release/mobish-*-mac-*.sha256
+          if-no-files-found: error
+          retention-days: 14

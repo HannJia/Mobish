@@ -8,6 +8,26 @@ import { confirmTestContractCards } from '@/test/contractCardsFixture'
 
 beforeEach(() => setActivePinia(createPinia()))
 describe('contract card author confirmation', () => {
+  it('saves a numeric story day without breaking the contract editor and keeps a cleared day pending', async () => {
+    const { contract } = createEmptyCreationDraft({ id: 'origin-test', now: '2026-11-30T00:00:00.000Z' })
+    const wrapper = mount(StoryContractEditor, { props: { contract } })
+    const openOrigin = () => wrapper.get('[aria-controls="contract-origin-drawer"]').trigger('click')
+    const saveOrigin = () => wrapper.get('#contract-origin-drawer .drawer-action').trigger('click')
+    await openOrigin()
+    await wrapper.get('[aria-label="故事起点名称"]').setValue('旧信送达当天')
+    await wrapper.get('[aria-label="故事起始日"]').setValue('7.25')
+    expect(wrapper.get('.project-subtitle').text()).toContain('第 7.25 天')
+    await saveOrigin()
+    await openOrigin()
+    await wrapper.get('[aria-label="故事起始日"]').setValue('')
+    await saveOrigin()
+    expect(wrapper.emitted('update-origin')).toEqual([
+      [{ day: 7.25, label: '旧信送达当天' }],
+      [{ day: undefined, label: '旧信送达当天' }],
+    ])
+    wrapper.unmount()
+  })
+
   it('uses compact cards, expands editing and revokes only the changed card until explicitly confirmed', async () => {
     const contract = createEmptyCreationDraft({ id: 'test', now: '2026-11-10T00:00:00.000Z' }).contract
     Object.assign(contract, { approval: 'approved', title: '渡口', genre: '悬疑', centralConflict: '查信', endingDirection: '离开' })

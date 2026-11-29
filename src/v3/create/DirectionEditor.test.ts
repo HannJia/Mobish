@@ -10,6 +10,7 @@ import { useConfigStore } from '@/stores/config'
 import StorySkeletonPicker from '@/components/StorySkeletonPicker.vue'
 import StoryContractEditor from '@/components/StoryContractEditor.vue'
 import { saveStoryAggregate } from '@/services/storyAggregate'
+import { buildChapterPrompt, buildVolumePlanningPrompt } from '@/services/prompts'
 import type { PlotSkeleton } from '@/types/reconstruction'
 import { contractCards, contractCardSignature } from '@/services/storyContract'
 
@@ -342,6 +343,17 @@ describe('editable generated outline', () => {
     expect(novel.outline).toBe('')
     expect(workspace.getCreationDraft(novel.id)?.outlineCandidate?.content).toContain('展开内容')
     expect(workspace.getCreationDraft(novel.id)?.approval.skeleton).toBe('approved')
+    const preview = wrapper.get('.output-content')
+    expect(preview.get('h3').text()).toBe('小说简介')
+    expect(preview.text()).not.toContain('推荐书名')
+    expect(preview.text()).not.toContain('城门旧信')
+    const titleEntry = wrapper.get('.ol-toc button')
+    expect(titleEntry.get('span:last-child').text()).toBe('书名')
+    expect(titleEntry.get('.tick').classes()).toContain('done')
+    const titleHeading = wrapper.get('.ol-side h3').element
+    const scrollToTitle = vi.spyOn(titleHeading, 'scrollIntoView')
+    await titleEntry.trigger('click')
+    expect(scrollToTitle).toHaveBeenCalledOnce()
     const titleGroup = wrapper.get('[aria-label="大纲书名候选"]')
     expect(titleGroup.text()).toContain('城门旧信')
     expect(titleGroup.text()).toContain('突出开篇线索')
@@ -353,8 +365,26 @@ describe('editable generated outline', () => {
     expect(titleGroup.text()).toContain('长街证人')
     expect(workspace.getCreationDraft(novel.id)?.contract.title).toBe(currentTitle)
     await titleGroup.findAll('button')[0].trigger('click')
-    expect(wrapper.getComponent(StoryContractEditor).props('contract').title).toBe('长街证人')
+    const editTitle = wrapper.get('.outline-book-title')
+    const titleInput = wrapper.findAllComponents({ name: 'V3Input' })
+      .find(input => input.attributes('aria-label') === '当前作品书名')!
+    expect(titleInput.props('value')).toBe('长街证人')
     expect(workspace.getCreationDraft(novel.id)?.contract.title).toBe(currentTitle)
+    titleInput.vm.$emit('update:value', '长街旧信')
+    await editTitle.trigger('submit')
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)?.contract.title).toBe('长街旧信'))
+    expect(store.getNovel(novel.id)?.title).toBe('长街旧信')
+    expect(wrapper.get('.side-current-title').text()).toContain('长街旧信')
+    expect(workspace.getCreationDraft(novel.id)?.approval.skeleton).toBe('approved')
+    expect(workspace.getCreationDraft(novel.id)?.outlineCandidate?.content).toBe(outline)
+    await wrapper.get('.ol-footer-acts .zhu').trigger('click')
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith({ path: `/generate/${novel.id}`, query: { step: 'volumes' } }))
+    const savedNovel = store.getNovel(novel.id)!
+    expect(savedNovel.title).toBe('长街旧信')
+    const savedDraft = workspace.getCreationDraft(novel.id)
+    expect(buildVolumePlanningPrompt(savedNovel, savedDraft)[1].content).toContain('为小说《长街旧信》生成详细的分卷规划')
+    expect(buildChapterPrompt(savedNovel, '', '', '', '')[0].content).toContain('正在创作长篇小说《长街旧信》')
+    expect(callAI).toHaveBeenCalledTimes(3)
     wrapper.unmount()
   })
   it('loads an existing draft without making an AI request, then plans from saved edits', async () => {

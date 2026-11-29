@@ -291,6 +291,9 @@ function revealRange(start: number, end = start, options: { focus?: boolean } = 
 
 function focus() { editor.value?.view.focus() }
 
+/** 在当前光标处插入纯文本（替换选中内容），插入后光标停在文字后面。 */
+function insertText(text: string) { editor.value?.chain().focus().insertContent({ type: 'text', text }).run() }
+
 /** 偏移处的视口坐标，页边批注排布用；不可用时返回 null。 */
 function coordsAtOffset(offset: number): { top: number; bottom: number; left: number } | null {
   const view = editor.value?.view
@@ -322,7 +325,7 @@ onBeforeUnmount(() => {
   editor.value?.destroy()
 })
 
-defineExpose({ getSelectionOffsets, revealRange, focus, coordsAtOffset, replaceDocument, getText })
+defineExpose({ getSelectionOffsets, revealRange, focus, coordsAtOffset, replaceDocument, getText, insertText })
 </script>
 
 <style>

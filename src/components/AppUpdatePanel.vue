@@ -17,12 +17,15 @@
         <p class="update-release-version" v-if="state.release">最新版本 {{ state.release.version }}</p>
       </div>
       <div class="update-col update-col-actions">
-        <div class="update-preference">
-          <label :for="switchId">自动更新</label>
-          <V3Switch :id="switchId" :value="state.autoCheck" :disabled="!state.supported || state.phase === 'installing'"
-            aria-label="自动更新" @update:value="store.setAutoCheck" />
-        </div>
-        <p class="update-description">开启后自动下载新版。关闭后仍检查新版并显示红点提醒，可手动下载。安装前由你确认。</p>
+        <template v-if="!state.manualOnly">
+          <div class="update-preference">
+            <label :for="switchId">自动更新</label>
+            <V3Switch :id="switchId" :value="state.autoCheck" :disabled="!state.supported || state.phase === 'installing'"
+              aria-label="自动更新" @update:value="store.setAutoCheck" />
+          </div>
+          <p class="update-description">开启后自动下载新版。关闭后仍检查新版并显示红点提醒，可手动下载。安装前由你确认。</p>
+        </template>
+        <p v-else class="update-description">Mac 版暂不支持自动安装。软件会定期检查新版本，发现后提醒你到官网下载安装包。</p>
         <div class="update-actions">
           <button type="button" class="m-btn" :disabled="!state.supported || busy || state.phase === 'downloaded' || state.phase === 'checking'" @click="store.check" :aria-busy="state.phase === 'checking'">
             <V3Icon name="refresh" size="s" />
@@ -37,7 +40,10 @@
           <button type="button" class="m-btn pri" v-if="state.phase === 'downloaded'" @click="confirmInstall">
             <V3Icon name="power" size="s" />安装并重启
           </button>
-          <button type="button" class="m-btn ghost" v-if="state.supported" :disabled="state.phase === 'installing'" @click="store.openRelease">
+          <button type="button" class="m-btn" v-if="state.manualOnly" :class="{ pri: state.phase === 'available' }" @click="store.openRelease">
+            <V3Icon name="external" size="s" />去官网下载
+          </button>
+          <button type="button" class="m-btn ghost" v-else-if="state.supported" :disabled="state.phase === 'installing'" @click="store.openRelease">
             <V3Icon name="external" size="s" />发布页
           </button>
           <a v-else class="update-release-link" href="https://github.com/HannJia/mobish/releases"
@@ -67,17 +73,18 @@ const { confirmInstall } = useUpdateInstall()
 const busy = computed(() => ['checking', 'downloading', 'installing'].includes(state.value.phase))
 const statusText = computed(() => {
   switch (state.value.phase) {
-    case 'unsupported': return '浏览器 / 开发环境不安装更新，请使用 Windows 安装版。'
+    case 'unsupported': return '浏览器 / 开发环境不安装更新，请使用安装版。'
     case 'checking': return '正在检查 GitHub 正式版本…'
     case 'current': return '当前已是最新版本。'
-    case 'available': return state.value.release?.canDownload
+    case 'available': return state.value.manualOnly ? '发现新版本，请到官网下载 Mac 安装包，覆盖安装后数据不变。'
+      : state.value.release?.canDownload
       ? (state.value.autoCheck ? '发现新版本，准备后台下载。' : '发现新版本，可手动下载。')
       : '已发现新版本，下载信息尚未就绪，可重试检查或打开发布页。'
     case 'downloading': return '正在后台下载更新，可以继续使用软件。'
     case 'downloaded': return '更新已准备好，点击“安装并重启”应用新版。'
     case 'installing': return '正在保存并准备安装，请稍候…'
     case 'error': return '更新检查或下载未完成。'
-    default: return state.value.autoCheck ? '自动更新已开启。' : '自动更新已关闭。'
+    default: return state.value.manualOnly ? '会定期检查新版本。' : state.value.autoCheck ? '自动更新已开启。' : '自动更新已关闭。'
   }
 })
 const formatDate = (value: string) => new Date(value).toLocaleString('zh-CN')

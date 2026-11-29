@@ -236,6 +236,52 @@ describe('desktop update lifecycle', () => {
   })
 })
 
+describe('manual desktop updates', () => {
+  it('announces a release and opens the official download page without using the updater', async () => {
+    const { controller, options } = setup({ manualOnly: true, arch: 'x64', autoCheck: true })
+    const available = await controller.check()
+    expect(available).toMatchObject({
+      phase: 'available', manualOnly: true, release: { version: '1.0.3', canDownload: false },
+    })
+    expect(await controller.download()).toEqual(available)
+    expect(await controller.install()).toEqual(available)
+    expect(options.getUpdater).not.toHaveBeenCalled()
+    expect(options.prepareInstall).not.toHaveBeenCalled()
+    controller.openRelease()
+    expect(options.openExternal).toHaveBeenCalledExactlyOnceWith(OFFICIAL_DOWNLOAD_URL)
+    controller.dispose()
+  })
+
+  it('checks at startup and on schedule without retrying an available release', async () => {
+    vi.useFakeTimers()
+    const { controller, options } = setup({ manualOnly: true, autoCheck: false })
+    controller.start()
+    await vi.advanceTimersByTimeAsync(11999)
+    expect(options.fetchLatest).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(options.fetchLatest).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(60000)
+    await controller.wake()
+    expect(options.fetchLatest).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000 - 72000)
+    expect(options.fetchLatest).toHaveBeenCalledTimes(2)
+    controller.dispose()
+  })
+
+  it('uses the official manifest for a manual update when GitHub fails', async () => {
+    const fetchOfficial = vi.fn(async () => officialManifest())
+    const fetchGitee = vi.fn(async () => release())
+    const { controller, options } = setup({ manualOnly: true, arch: 'x64', autoCheck: true, fetchOfficial, fetchGitee })
+    options.fetchLatest.mockRejectedValueOnce(new Error('fetch failed'))
+    expect(await controller.check()).toMatchObject({
+      phase: 'available', manualOnly: true, release: { version: '1.0.3', canDownload: false, url: OFFICIAL_DOWNLOAD_URL },
+    })
+    expect(fetchGitee).not.toHaveBeenCalled()
+    expect(options.getUpdater).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+})
+
 describe('update save handshake', () => {
   it('ignores stale replies and permits only the matching save acknowledgement', async () => {
     const send = vi.fn()

@@ -22,7 +22,7 @@
           </button>
         </div>
       </div>
-      <p v-if="generationBusy && !hasError" class="generate-hint">正在生成候选；已有方向、你的输入和生成记录会保留。</p>
+      <p v-if="generationBusy && !skeletonGeneration && !hasError" class="generate-hint">正在生成候选；已有方向、你的输入和生成记录会保留。</p>
       <p v-if="hasError" class="generate-error">{{ errorMessage }}</p>
     </header>
     <p v-if="showContractEditor && hasError" class="generate-error" role="alert">{{ errorMessage }}</p>
@@ -30,30 +30,23 @@
     <!-- 1. 作品契约页 -->
     <StoryContractEditor v-if="creationDraft && (!contractConfirmed || editingContract)" :contract="contractInput || creationDraft.contract"
       :exploration="contractExploration" :knowledge-ids="novel?.knowledgeBaseIds" :story-clock="novel?.storyClock"
+      :initial-title-suggestions="creationDraft.initialInput?.titleSuggestions"
       :flush="flushContractRecovery" :busy="initializing || contractBusy || generationBusy || acceptingOutline"
       :cancelable="editingContract && contractConfirmed"
       @change="changeContractInput" @exploring="setContractExploring" @save="saveContract" @confirm="confirmContract" @cancel="closeContractEditor" @update-origin="saveStoryOrigin" />
 
     <!-- 2. 故事骨架阶段（含空白起步/手动大纲或方案对照/泳道/方案台） -->
-    <template v-else-if="viewingSkeleton || (!isDone && !streamContent && !editingOutline)">
-      <div v-if="generationBusy" class="busy-bar">
+    <template v-else-if="showSkeleton">
+      <div v-if="generationBusy && !skeletonGeneration" class="ready-outline-bar">
         <button type="button" class="m-btn" @click="cancelGeneration"><V3Icon name="stop" size="s" />停止生成并保留输出</button>
       </div>
-      <div v-if="skeletonConfirmed && !generationBusy && !isDone" class="ready-outline-bar">
-        <span>已确认正式方向「{{ selectedSkeleton?.title }}」，可以开始展开大纲。</span>
-        <button type="button" class="m-btn zhu" @click="startGenerate"><V3Icon name="spark" size="s" />按已确认方向生成大纲</button>
-      </div>
-      <div v-if="viewingSkeleton && skeletonConfirmed && isDone" class="ready-outline-bar">
-        <span>已生成大纲候选，切换方向或检查后可回到大纲页。</span>
-        <button type="button" class="m-btn pri" @click="continueToOutline">检查大纲候选</button>
-      </div>
-
-      <StorySkeletonPicker v-if="creationDraft"
+      <StorySkeletonPicker v-if="creationDraft" ref="skeletonPicker"
         :skeletons="skeletonOptions" :selected-id="selectedSkeletonId"
         :confirmed-id="skeletonConfirmed ? creationDraft.selectedSkeletonId : undefined" :dirty="!!skeletonDraft"
-        :busy="generationBusy || contractBusy || acceptingOutline" :has-outline="isDone" :streaming="streamingSkeletons" :stream-chars="streamChars" hide-empty
-        @select="selectSkeleton" @edit="editSkeleton" @confirm="confirmSkeletonAndGenerate"
-        @save="saveSkeleton" @create="createSkeleton" @mix="mixSkeletons" @regenerate="requestSkeletonGeneration()" />
+        :busy="generationBusy || contractBusy || acceptingOutline" :has-outline="hasOutlineForDirection" :generation="skeletonGeneration" hide-empty
+        @select="selectSkeleton" @edit="editSkeleton" @confirm="confirmSkeleton"
+        @generate-outline="startGenerate" @review-outline="continueToOutline"
+        @save="saveSkeleton" @create="createSkeleton" @mix="mixSkeletons" @regenerate="requestSkeletonGeneration()" @stop="cancelGeneration" />
 
       <section v-if="contractConfirmed && !generationBusy && !isDone && !creationDraft?.skeletons.length" class="skeleton-start" aria-label="选择开始方式">
         <div class="skeleton-start-head">
@@ -128,11 +121,23 @@
         </div>
 
         <aside class="ol-side" aria-label="书名与作品名称">
-          <h3>推荐书名</h3>
-          <p class="side-current-title">当前书名：<strong>{{ creationDraft?.contract.title || '未命名作品' }}</strong></p>
+          <h3 ref="outlineBookTitleHeading" tabindex="-1">当前作品书名</h3>
+          <div class="side-current-title">
+            <strong>{{ currentBookTitle || '未命名作品' }}</strong>
+            <button v-if="bookTitleInput === undefined" type="button" class="m-btn sm ghost"
+              :disabled="outlineActionsBusy || !contractConfirmed" @click="editOutlineTitle()">修改书名</button>
+          </div>
+          <form v-if="bookTitleInput !== undefined" class="outline-book-title" @submit.prevent="saveOutlineTitle">
+            <V3Input v-model:value="bookTitleInput" aria-label="当前作品书名" :disabled="outlineActionsBusy" />
+            <div class="outline-book-title-actions">
+              <button type="button" class="m-btn sm ghost" :disabled="contractBusy" @click="bookTitleInput = undefined">取消</button>
+              <button type="submit" class="m-btn sm pri" :disabled="outlineActionsBusy || !bookTitleInput.trim()">保存书名</button>
+            </div>
+            <p v-if="bookTitleError" class="side-err" role="alert">{{ bookTitleError }}</p>
+          </form>
           <div v-if="creationDraft?.outlineCandidate?.source === 'model' || outlineTitles.length" class="outline-title-options" role="group" aria-label="大纲书名候选">
             <button v-for="option in outlineTitles" :key="option.title" type="button" class="title-opt"
-              :aria-pressed="creationDraft?.contract.title === option.title" :disabled="outlineActionsBusy" @click="chooseOutlineTitle(option.title)">
+              :aria-pressed="(bookTitleInput ?? creationDraft?.contract.title) === option.title" :disabled="outlineActionsBusy" @click="editOutlineTitle(option.title)">
               <strong>{{ option.title }}</strong><small v-if="option.reason">{{ option.reason }}</small>
             </button>
             <button type="button" class="m-btn sm" :disabled="outlineActionsBusy || titleBusy" @click="refreshOutlineTitles">
@@ -140,7 +145,6 @@
             </button>
             <p v-if="titleError" class="side-err" role="alert">{{ titleError }}</p>
           </div>
-          <p v-else class="side-hint">大纲生成完成后会提取推荐书名，也可点击下方按钮让 AI 推荐。</p>
         </aside>
       </div>
 
@@ -202,7 +206,7 @@
     <div class="generate-actions" v-if="hasError">
       <button type="button" class="m-btn ghost" @click="$router.push('/')">返回书架</button>
       <button type="button" class="m-btn" @click="$router.push('/settings')">检查设置</button>
-      <button v-if="skeletonConfirmed" type="button" class="m-btn pri" :disabled="generationBusy" @click="startGenerate">重试大纲生成</button>
+      <button v-if="skeletonConfirmed && !showSkeleton" type="button" class="m-btn pri" :disabled="generationBusy" @click="startGenerate">重试大纲生成</button>
       <button type="button" class="m-btn" :disabled="generationBusy || contractBusy" @click="retryRecoverySaves">重试保存保留的输入与输出</button>
     </div>
 
@@ -235,7 +239,7 @@ import { skeletonCompletionIssues } from '@/services/creationDraft'
 import { resolveCreationSurface } from '@/services/planningRecovery'
 import type { CreationSurface } from '@/types/planningRecovery'
 import { buildOutlinePrompt } from '@/services/prompts'
-import { outlineTitleSuggestions, suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions'
+import { splitOutlineTitleSection, suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions'
 import { renderMd } from '@/utils/markdown'
 import { buildConfirmedSkeletonConstraint, buildPlotSkeletonPrompt } from '@/services/reconstructionCreation'
 import type { CreationEdit } from '@/services/creationTransactions'
@@ -258,6 +262,8 @@ const message = useMessage()
 const novelId = route.params.novelId as string
 const novel = computed(() => novelStore.getNovel(novelId))
 const creationDraft = computed(() => reconstructionWorkspaceStore.getCreationDraft(novelId))
+const currentBookTitle = computed(() => creationDraft.value?.contract.title || novel.value?.title || '')
+const outlineBookTitleHeading = ref<HTMLHeadingElement>()
 const skeletonDraft = ref<PlotSkeleton>()
 const selectedSkeletonId = computed(() => skeletonDraft.value?.id || creationDraft.value?.editingSkeletonId || creationDraft.value?.selectedSkeletonId)
 const skeletonOptions = computed(() => {
@@ -277,9 +283,9 @@ const drawerBadgeCount = computed(() =>
   (creationDraft.value?.skeletonHistory?.length || 0)
   + (creationDraft.value?.editorDrafts?.length || 0))
 const outlineTocItems = computed(() => {
-  const text = visibleOutlineContent.value
+  const text = outlineSections.value.body
   return [
-    { label: '推荐书名', ok: /推荐书名/.test(text) },
+    { label: '书名', ok: !!currentBookTitle.value.trim() },
     { label: '小说简介', ok: /小说简介/.test(text) },
     { label: '主线剧情走向', ok: /主线剧情走向/.test(text) },
     { label: '主要角色表', ok: /主要角色表/.test(text) },
@@ -290,24 +296,29 @@ const outlineTocItems = computed(() => {
   ]
 })
 function scrollOutlineHeading(label: string) {
+  if (label === '书名') {
+    outlineBookTitleHeading.value?.focus({ preventScroll: true })
+    outlineBookTitleHeading.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    return
+  }
   const container = document.querySelector('.outline-output-scroll')
   if (!container) return
   const heading = Array.from(container.querySelectorAll('h1,h2,h3,h4,strong')).find(el => el.textContent?.includes(label))
   heading?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 async function saveStoryOrigin(origin: { day?: number; label: string }) {
-  if (!novel.value) return
+  if (!novel.value || initializing.value || contractBusy.value || contractExploring.value || generationBusy.value || acceptingOutline.value) return
+  contractBusy.value = true
   try {
-    if (origin.day !== undefined) {
-      await novelStore.setStoryClock(novelId, origin.day, origin.label)
-    } else {
-      const now = new Date().toISOString()
-      novel.value.storyClock = origin.label ? { currentDay: 0, label: origin.label, pendingOriginLabel: origin.label, updatedAt: now } : undefined
-      await novelStore.saveNovelNow(novelId)
-    }
+    await editorWrite
+    await commitCreation({ action: 'story-origin', ...origin }, contractBaseline || pageBaseline)
+    contractBaseline = pageBaseline
+    if (contractInput.value) changeContractInput(contractInput.value)
     message.success('故事起点已保存')
   } catch (error) {
     message.error(errorText(error, '故事起点保存失败'))
+  } finally {
+    contractBusy.value = false
   }
 }
 const initializing = ref(true)
@@ -362,11 +373,17 @@ defineExpose({ reopenContract, reopenSkeleton })
 
 const streamContent = ref('')
 const isDone = ref(false)
+const skeletonPicker = ref<InstanceType<typeof StorySkeletonPicker>>()
 const hasError = ref(false)
 const errorMessage = ref('')
 const acceptingOutline = ref(false)
 const editingOutline = ref(false)
 const viewingSkeleton = ref(false)
+const showSkeleton = computed(() => viewingSkeleton.value || (!isDone.value && !streamContent.value && !editingOutline.value))
+const hasOutlineForDirection = computed(() => {
+  const outlineSkeletonId = creationDraft.value?.outlineCandidate?.skeletonId
+  return isDone.value && (!outlineSkeletonId || outlineSkeletonId === selectedSkeleton.value?.id)
+})
 const outlineDraft = ref('')
 const generationBusy = ref(false)
 const manualOutline = ref('')
@@ -516,11 +533,14 @@ function cancelGeneration() { abortController?.abort(new DOMException('作者停
 
 // Markdown 渲染
 const visibleOutlineContent = computed(() => sanitizeOutlineContent(streamContent.value))
-const renderedContent = computed(() => renderMd(visibleOutlineContent.value))
+const outlineSections = computed(() => splitOutlineTitleSection(visibleOutlineContent.value))
+const renderedContent = computed(() => renderMd(outlineSections.value.body))
 const refreshedTitles = ref<TitleSuggestion[]>()
-const outlineTitles = computed(() => refreshedTitles.value || outlineTitleSuggestions(visibleOutlineContent.value))
+const outlineTitles = computed(() => refreshedTitles.value || outlineSections.value.suggestions)
 const titleBusy = ref(false)
 const titleError = ref('')
+const bookTitleInput = ref<string>()
+const bookTitleError = ref('')
 let titleRequest: AbortController | undefined
 const outlineActionsBusy = computed(() => generationBusy.value || contractBusy.value || acceptingOutline.value || editingOutline.value)
 watch(visibleOutlineContent, () => {
@@ -547,13 +567,32 @@ async function refreshOutlineTitles() {
   } finally { titleBusy.value = false }
 }
 
-function chooseOutlineTitle(title: string) {
-  const contract = contractInput.value || creationDraft.value?.contract
-  if (!contract || outlineActionsBusy.value) return
-  openContractEditor()
-  if (title !== contract.title) {
-    changeContractInput({ ...contract, title, cardConfirmations: contract.cardConfirmations?.filter(card => card.cardId !== 'audience') })
-  }
+function editOutlineTitle(title = creationDraft.value?.contract.title) {
+  if (title === undefined || !contractConfirmed.value || outlineActionsBusy.value) return
+  bookTitleInput.value = title
+  bookTitleError.value = ''
+}
+
+async function saveOutlineTitle() {
+  const title = bookTitleInput.value?.trim()
+  if (!title || !contractConfirmed.value || outlineActionsBusy.value) return
+  const previousTitle = novel.value?.title
+  contractBusy.value = true
+  bookTitleError.value = ''
+  try {
+    await editorWrite
+    await commitCreation({ action: 'rename', title })
+    if (creationDraft.value) contractInput.value = JSON.parse(JSON.stringify(creationDraft.value.contract))
+    if (novel.value?.knowledgeBaseIds?.length && novel.value.title !== previousTitle) {
+      const knowledgeStore = useKnowledgeStore()
+      const synced = syncDiscussionKnowledgeBaseForBook(knowledgeStore, novel.value, previousTitle)
+      if (synced.renamedKbId) void knowledgeStore.flushPendingSaves()
+    }
+    bookTitleInput.value = undefined
+    message.success('书名已保存')
+  } catch (error) {
+    bookTitleError.value = errorText(error, '书名保存失败')
+  } finally { contractBusy.value = false }
 }
 
 async function storeContract(contract: StoryContract, confirm: boolean) {
@@ -670,37 +709,34 @@ function createSkeleton() { return actOnSkeleton({ action: 'new-skeleton' }) }
 function mixSkeletons(sources: SkeletonSourceSelection[]) { return actOnSkeleton({ action: 'mix-skeleton', sources }) }
 function restoreSkeleton(revisionId: string) { return actOnSkeleton({ action: 'restore-skeleton', revisionId }) }
 function recoverSkeletonOutput(attemptId: string) { return actOnSkeleton({ action: 'recover-skeleton-output', attemptId }) }
-async function confirmSkeletonAndGenerate() {
+async function confirmSkeleton() {
   if (!creationDraft.value || generationBusy.value || contractBusy.value) return
   if (skeletonDraft.value) { message.warning('请先明确保存作者版本'); return }
   contractBusy.value = true
   try {
     await editorWrite
     await commitCreation({ action: 'confirm-skeleton' })
-    continueToOutline()
-    message.success('正式故事方向已确认；需要 AI 展开时请点击生成大纲')
+    if (hasOutlineForDirection.value) {
+      continueToOutline()
+    } else {
+      viewingSkeleton.value = true
+      checkpointSurface('skeleton')
+      await skeletonPicker.value?.showConfirmedComparison()
+    }
+    message.success('正式故事方向已确认')
   } catch (error) { message.error(safeAiErrorMessage(error, configStore.models.map(model => model.apiKey))) }
   finally { contractBusy.value = false }
 }
 
 
 // 生成中逐个方案先在页面出现：每个方案的 JSON 对象闭合后即可解析，不等整批返回。
-const streamingSkeletons = ref<PlotSkeleton[]>([])
-const streamChars = ref(0)
+const skeletonGeneration = ref<{ previews: PlotSkeleton[]; chars: number; saving: boolean }>()
 let streamPreviewTimer: ReturnType<typeof setTimeout> | undefined
 function previewStreamedSkeletons(output: string) {
-  streamChars.value = output.length
-  if (streamPreviewTimer || !novel.value) return
-  streamPreviewTimer = setTimeout(() => {
-    streamPreviewTimer = undefined
-    if (!novel.value) return
-    try { streamingSkeletons.value = recoverPartialSkeletons(novel.value, output, new Date().toISOString()) } catch { /* 预览失败不影响生成 */ }
-  }, 250)
-}
-function resetStreamedSkeletons() {
-  if (streamPreviewTimer) clearTimeout(streamPreviewTimer)
-  streamPreviewTimer = undefined
-  streamingSkeletons.value = []; streamChars.value = 0
+  if (!skeletonGeneration.value || !novel.value) return
+  skeletonGeneration.value.chars = output.length
+  try { skeletonGeneration.value.previews = recoverPartialSkeletons(novel.value, output, new Date().toISOString()) }
+  catch { /* 预览失败不影响原始输出的保存。 */ }
 }
 async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode'] = 'generate', parentId?: string) {
   if (disposed || generationBusy.value || contractBusy.value || acceptingOutline.value) return
@@ -722,7 +758,7 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
   }
   try {
     activity = startAiActivity('骨架生成与恢复保存')
-    resetStreamedSkeletons()
+    skeletonGeneration.value = { previews: [], chars: 0, saving: false }
     generationBusy.value = true; hasError.value = false
     await editorWrite
     if (pageBaseline !== reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)) throw new Error('作品设定或候选已变化，请核对当前设定后再发起请求；暂存输入仍保留')
@@ -746,9 +782,15 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     const response = await callAI({ model: { ...model }, messages: attempt.messages, taskName: '生成故事骨架候选', activityParentId: activity.id,
       noAutomaticRetry: true, stream: true, signal: controller.signal, onChunk: chunk => {
         attempt!.output += chunk
-        previewStreamedSkeletons(attempt!.output)
+        if (!streamPreviewTimer) streamPreviewTimer = setTimeout(() => {
+          streamPreviewTimer = undefined
+          previewStreamedSkeletons(attempt!.output)
+        }, 250)
         if (!timer) timer = setTimeout(() => { timer = undefined; void persistAttempt().catch(() => undefined) }, 350)
       } })
+    clearTimeout(streamPreviewTimer); streamPreviewTimer = undefined
+    previewStreamedSkeletons(attempt.output || response.content)
+    skeletonGeneration.value.saving = true
     clearTimeout(timer); timer = undefined; await checkpoint
     if (checkpointError) throw checkpointError
     if (!attempt.output) attempt.output = response.content
@@ -781,7 +823,8 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
       if (attempt && !committed) await persistAttempt()
     } catch (error) { if (!disposed) { hasError.value = true; errorMessage.value = '输出保存未完成，请重试保存：' + safeAiErrorMessage(error) } }
     if (activity) finishAiActivity(activity, checkpointError)
-    resetStreamedSkeletons()
+    clearTimeout(streamPreviewTimer); streamPreviewTimer = undefined
+    skeletonGeneration.value = undefined
     generationBusy.value = false
     if (disposed && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
   }
@@ -853,6 +896,7 @@ async function startGenerate() {
     outlineAccepted = complete
     streamContent.value = text
     isDone.value = true
+    continueToOutline()
     if (!complete) {
       hasError.value = true
       errorMessage.value = '大纲候选未完整生成，请编辑补齐后保存，或手动重新生成（' + structuredOutputDiagnostic(response) + '）'
@@ -1296,7 +1340,7 @@ onUnmounted(() => {
 .m-btn.zhu-outline { border-color: var(--zhu); color: var(--zhu); background: var(--paper); font-weight: 600; }
 .m-btn.zhu-outline:hover:not(:disabled) { background: var(--zhu-soft); }
 
-.busy-bar, .ready-outline-bar {
+.ready-outline-bar {
   flex: none;
   display: flex;
   align-items: center;
@@ -1359,14 +1403,15 @@ onUnmounted(() => {
 .ol-doc .outline-edit-toolbar h3 { margin: 0 auto 0 0; font: 600 16px var(--f-serif); }
 .ol-doc .outline-output-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px clamp(16px, 3vw, 36px) 28px; max-height: none; }
 .ol-side { padding: 12px; overflow: auto; gap: 8px; }
-.side-current-title { margin: 0; font-size: 12px; color: var(--ink-3); }
-.side-current-title strong { color: var(--ink); }
+.side-current-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.side-current-title strong { color: var(--ink); overflow-wrap: anywhere; }
+.outline-book-title { display: grid; gap: 8px; }
+.outline-book-title-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .ol-side .outline-title-options { display: grid; gap: 8px; }
 .title-opt { display: grid; gap: 2px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); text-align: left; cursor: pointer; }
 .title-opt:hover, .title-opt[aria-pressed="true"] { border-color: var(--zhu); background: var(--zhu-soft); }
 .title-opt strong { font: 600 14px/1.4 var(--f-serif); color: var(--ink); }
 .title-opt small { color: var(--ink-3); font-size: 12px; line-height: 1.45; }
-.side-hint { margin: 0; font-size: 13px; color: var(--ink-3); line-height: 1.6; }
 .side-err { margin: 0; font-size: 12px; color: var(--zhu); }
 
 .ol-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 8px 12px 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }

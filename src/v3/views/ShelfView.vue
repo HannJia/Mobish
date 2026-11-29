@@ -11,6 +11,7 @@
             <button type="button" class="m-btn" data-guide="shelf.backup" :disabled="busy" @click="exportProject"><V3Icon name="shield" size="s" />备份项目</button>
             <GuideBeacon v-if="showBackupBeacon" beacon-id="shelf.backup" scene="shelf" />
           </span>
+          <button type="button" class="m-btn" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" />速记</button>
           <router-link to="/create" class="m-btn zhu"><V3Icon name="plus" size="s" />新建作品</router-link>
           <input ref="importInput" type="file" accept=".json,application/json" hidden @change="onImportFile">
         </div>
@@ -152,6 +153,7 @@
         <button type="button" class="m-btn" :class="confirmState.danger ? 'zhu' : 'pri'" :disabled="busy" :aria-busy="busy" @click="runConfirm">{{ busy ? (confirmState.busyText || '处理中…') : confirmState.ok }}</button></div>
     </div>
   </div>
+  <QuickNotesDialog v-model:show="quickNotesOpen" />
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -180,6 +182,7 @@ import night from '@/assets/v3/hero/night.webp'
 import emptyShelfArt from '@/assets/v3/empty/shelf.webp'
 import clearArt from '@/assets/v3/empty/review-clear.webp'
 import emptyArt from '@/assets/v3/empty/library.webp'
+import QuickNotesDialog from '../components/QuickNotesDialog.vue'
 
 defineOptions({ name: 'V3ShelfView' })
 const router = useRouter()
@@ -187,6 +190,7 @@ const novels = useNovelStore(), knowledge = useKnowledgeStore(), workspace = use
 const BACKUP_KEY = 'mojian-last-backup'
 
 const hello = ref(greeting())
+const quickNotesOpen = ref(false)
 const calendarMonth = ref(new Date().getMonth() + 1)
 const HERO = { dawn, noon, dusk, night }
 const heroArt = computed(() => HERO[hello.value.period])

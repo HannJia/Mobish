@@ -8,6 +8,7 @@ interface AppUpdateRelease {
 
 export interface AppUpdateState {
   supported: boolean
+  manualOnly: boolean
   currentVersion: string
   phase: 'unsupported' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
   autoCheck: boolean

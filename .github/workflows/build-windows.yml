@@ -32,6 +32,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Electron 43 起 npm 安装时不再自动下载 Electron 本体，electron-builder 的 electronDist 依赖它。
+      - name: Download Electron binary
+        run: npx install-electron
+
       - name: Prepare OCR assets and kernel validation
         run: |
           npm run prepare:ocr

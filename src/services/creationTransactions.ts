@@ -7,6 +7,8 @@ import type { StoryAggregate } from './storyAggregate'
 import type { StoryImpactChange } from '@/types/storyImpact'
 import { buildCreationOutlineImport } from './creationOutlineImport'
 import { captureStoryImpact } from './storyImpactAnalysis'
+import { contractCardConfirmed, contractCardSignature, recordContractCardChanges } from './storyContract'
+import { captureDataClockBaseline, editDataStoryClock, recordDataPanelImpact } from './dataPanelTransactions'
 import { appendStoryImpactReport, captureStoryContextBaseline, editDefinitionsWithImpact, editNovelContextWithImpact,
   editVolumeCollectionWithImpact, invalidateWrittenChapterReviews } from './storyImpactTransactions'
 import { buildPlotSkeletonFromOutline, buildConfirmedSkeletonConstraint, confirmCreationSkeleton, confirmStoryContract, createCreationDraftFromNovel,
@@ -15,6 +17,8 @@ import { buildPlotSkeletonFromOutline, buildConfirmedSkeletonConstraint, confirm
 export type CreationEdit =
   | { action: 'initialize' }
   | { action: 'contract'; contract: StoryContract; confirm: boolean }
+  | { action: 'rename'; title: string }
+  | { action: 'story-origin'; day?: number; label: string }
   | { action: 'skeleton'; selectedId: string; skeleton?: PlotSkeleton; authorComplete?: boolean }
   | { action: 'new-skeleton' }
   | { action: 'mix-skeleton'; sources: SkeletonSourceSelection[] }
@@ -57,6 +61,48 @@ export function applyCreationEdit(aggregate: StoryAggregate, edit: CreationEdit,
   const { novel, workspace } = aggregate
   if (captureCreationBaseline(novel, workspace.creationDraft) !== expected) {
     throw new Error('作品契约、规划或相关设定已经变化，本次结果未保存，请重新核对后再操作。')
+  }
+  if (edit.action === 'rename') {
+    const draft = workspace.creationDraft
+    if (!draft || draft.contract.approval !== 'approved' || draft.approval.contract !== 'approved') throw new Error('请先确认作品契约')
+    const title = edit.title.trim()
+    if (!title) throw new Error('请输入书名')
+    if (title === draft.contract.title && title === novel.title) return false
+
+    const previousDirection = creationDirectionSignature(draft)
+    const previousContext = captureStoryContextBaseline(novel)
+    const candidate = draft.outlineCandidate
+    const accepted = draft.acceptedOutline
+    const previous = draft.contract
+    const contract = recordContractCardChanges(previous, { ...previous, title, updatedAt: now }, now)
+    if (contractCardConfirmed(previous, 'audience')) {
+      contract.cardConfirmations = [
+        ...(previous.cardConfirmations || []).filter(card => card.cardId !== 'audience'),
+        { cardId: 'audience', signature: contractCardSignature(contract, 'audience'), confirmedAt: now },
+      ]
+    }
+    editNovelContextWithImpact(aggregate, { updates: { title }, fields: ['title'] }, now, id)
+    draft.contract = contract
+    draft.updatedAt = now
+    const directionSignature = creationDirectionSignature(draft)
+    if (candidate?.directionSignature === previousDirection && candidate.contextBaseline === previousContext) {
+      draft.outlineCandidate = { ...candidate, directionSignature, contextBaseline: captureStoryContextBaseline(novel) }
+    }
+    if (accepted?.directionSignature === previousDirection) draft.acceptedOutline = { ...accepted, directionSignature }
+    return true
+  }
+  if (edit.action === 'story-origin') {
+    const label = edit.label.trim()
+    if (edit.day !== undefined) {
+      if (edit.day > 100_000_000) throw new Error('起始故事日需为 0 至 100000000 之间的数字，或留空。')
+      return editDataStoryClock(aggregate, edit.day, label, captureDataClockBaseline(novel), now, id).changed
+    }
+    if (label ? !novel.storyClock?.origin && novel.storyClock?.pendingOriginLabel === label : !novel.storyClock) return false
+    const before = captureStoryImpact(novel, workspace)
+    novel.storyClock = label ? { currentDay: 0, label, pendingOriginLabel: label, updatedAt: now } : undefined
+    novel.updatedAt = now
+    recordDataPanelImpact(aggregate, before, ['storyClock'], now, id)
+    return true
   }
   const before = captureStoryImpact(novel, workspace)
   const initialDraft = workspace.creationDraft

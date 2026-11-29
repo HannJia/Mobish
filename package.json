@@ -1,6 +1,6 @@
 {
   "name": "ai-novel-writer",
-  "version": "1.1.9",
+  "version": "1.2.0",
   "description": "墨笔生花 mobish，本地优先的 AI 长篇小说写作软件，支持作者主笔、AI 协作、知识库与长篇记忆",
   "author": "HannJia",
   "license": "MIT",
@@ -117,6 +117,18 @@
       ],
       "artifactName": "mobish-${version}.${ext}",
       "signExecutable": false
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "mobish-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "墨笔生花 ${version}"
     },
     "nsis": {
       "oneClick": false,

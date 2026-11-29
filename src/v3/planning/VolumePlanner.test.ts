@@ -106,6 +106,24 @@ describe('volume planning persistence and request baselines', () => {
     expect(flow).not.toContain('人物变化记录')
   })
 
+  it('recovers saved blank-line lists for the details and edit form without overwriting author edits', async () => {
+    const { novel } = setup({ compact: true })
+    const volume = novel.volumes[0]
+    volume.summary = '目标：核对账册\n**关键转折点**：\n\n- 发现旧钥匙\n\n- 向邻居求证\n**本卷角色变化**：\n\n- 沈砚：怀疑 → 追查\n\n**卷级伏笔**：\n- 本卷伏笔：墙上留着印记'
+    await flushPromises()
+    expect(wrapper.findAll('.volume-flow-grid li').map(item => item.text())).toEqual(['发现旧钥匙', '向邻居求证'])
+    expect(wrapper.find('.sec.two').text()).toContain('追查')
+    expect(volume.keyTurningPoints).toBe('')
+    expect(volume.characterChanges).toBe('')
+
+    volume.keyTurningPoints = '作者调整的转折'
+    await flushPromises()
+    expect(wrapper.findAll('.volume-flow-grid li').map(item => item.text())).toEqual(['作者调整的转折'])
+    await button('编辑本卷').trigger('click')
+    expect((wrapper.get('textarea[aria-label="本卷转折"]').element as HTMLTextAreaElement).value).toBe('作者调整的转折')
+    expect((wrapper.get('textarea[aria-label="角色变化"]').element as HTMLTextAreaElement).value).toBe('沈砚：怀疑 → 追查')
+  })
+
   it('leaves creation-flow confirmation to its parent while keeping volume cards and details', () => {
     setup({ compact: true })
     const labels = wrapper.findAll('button').map(item => item.text().trim())
@@ -208,7 +226,7 @@ describe('volume planning persistence and request baselines', () => {
     await flushPromises()
     expect(wrapper.findAll('.volc.pending')).toHaveLength(1)
 
-    emitChunk('## 第1卷《老街的夏天》\n**主题**：留下\n**剧情概要**：\n**目标**：修好第一条旧渔船\n**冲突**：三家料行催债\n**收束**：决定押铺投标\n**预估章节数和字数**：约40章，约10万字\n')
+    emitChunk('## 第1卷《老街的夏天》\n**主题**：留下\n**剧情概要**：\n**目标**：修好第一条旧渔船\n**冲突**：三家料行催债\n**收束**：决定押铺投标\n**关键转折点**：\n\n- 老船主愿意担保\n\n**本卷角色变化**：\n\n- 林岸：犹豫 → 投标\n\n**预估章节数和字数**：约40章，约10万字\n')
     await flushPromises()
     expect(wrapper.findAll('.volc')).toHaveLength(1)
     expect(wrapper.find('.volume-detail-panel').text()).toContain('老街的夏天')
@@ -225,6 +243,8 @@ describe('volume planning persistence and request baselines', () => {
     await flushPromises()
     expect(novel.volumes).toHaveLength(2)
     expect(novel.volumes[0].title).toBe('老街的夏天')
+    expect(novel.volumes[0].keyTurningPoints).toBe('老船主愿意担保')
+    expect(novel.volumes[0].characterChanges).toBe('林岸：犹豫 → 投标')
     expect(novel.volumes[1].title).toBe('渡船大单')
     expect(wrapper.find('.volume-detail-panel').text()).toContain('老街的夏天')
   })

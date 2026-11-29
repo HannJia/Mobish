@@ -79,9 +79,16 @@
     <GuideBeacon :visible="writeBeacons.includes('write.type')" beacon-id="write.type" />
     <GuideBeacon :visible="writeBeacons.includes('write.margin')" beacon-id="write.margin" />
     <GuideBeacon :visible="writeBeacons.includes('write.candidate')" beacon-id="write.candidate" />
+    <div ref="termControl" class="write-type-control" @click.stop>
+      <button type="button" class="status-it write-type-trigger" :aria-expanded="termOpen" :disabled="locked || busy"
+        aria-label="插入专名（Alt+N）" title="从本书的人物、地点、物品里选名字插到光标处（Alt+N）" @click="termOpen = !termOpen"><V3Icon name="user" size="s" />插入专名</button>
+      <InsertTermPanel v-if="termOpen" :terms="codexTerms" @insert="insertTerm" @close="closeTerm" />
+    </div>
+    <button type="button" class="status-it write-type-trigger" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" />速记</button>
     <span v-if="ai.statusText.value" class="status-it status-note" :title="ai.statusText.value">{{ ai.statusText.value }}</span>
   </Teleport>
 
+  <QuickNotesDialog v-model:show="quickNotesOpen" :novel-id="novelId" />
   <div v-if="session.loading.value" class="write-loading">正在打开写作台…</div>
   <div v-else-if="session.loadError.value" class="write-error" role="alert">{{ session.loadError.value }}</div>
   <div v-else-if="!session.novel.value || !session.chapter.value" class="write-error">作品或章节不存在。</div>
@@ -387,6 +394,9 @@ import { writeCommand } from '../shell'
 import { useMessage } from '../feedback'
 import { MAX_STYLE_SAMPLE_LENGTH } from '@/services/sampleStyle'
 import SampleStyleDialog from './SampleStyleDialog.vue'
+import InsertTermPanel from './InsertTermPanel.vue'
+import QuickNotesDialog from '../components/QuickNotesDialog.vue'
+import { collectCodexTerms } from './codexTerms'
 
 defineOptions({ name: 'V3WriteView' })
 const route = useRoute(), router = useRouter()
@@ -466,6 +476,27 @@ watch(typographyOpen, open => {
   if (open) document.addEventListener('pointerdown', closeTypographyOutside, true)
   else document.removeEventListener('pointerdown', closeTypographyOutside, true)
 })
+const quickNotesOpen = ref(false)
+const termOpen = ref(false), termControl = ref<HTMLElement>()
+// 列出全书的专名（不按当前章截断），写到某人首次出场时也能插入。
+const codexTerms = computed(() => termOpen.value && session.novel.value ? collectCodexTerms(withCurrentStoryEntities(session.novel.value)) : [])
+// 面板里的搜索框被移除时焦点会丢到页面上，等面板关掉后再把焦点还给正文。
+async function insertTerm(text: string) {
+  editor.value?.insertText(text)
+  await closeTerm()
+}
+async function closeTerm() {
+  termOpen.value = false
+  await nextTick()
+  editor.value?.focus()
+}
+function closeTermOutside(event: PointerEvent) {
+  if (!termControl.value?.contains(event.target as Node)) termOpen.value = false
+}
+watch(termOpen, open => {
+  if (open) document.addEventListener('pointerdown', closeTermOutside, true)
+  else document.removeEventListener('pointerdown', closeTermOutside, true)
+})
 const selectionRect = ref<SelectionInfo['rect']>(null)
 const selectionTools = ref<HTMLElement>()
 const selectionToolsSize = ref({ width: 0, height: 0 })
@@ -484,6 +515,7 @@ watch(selectionTools, element => {
 onBeforeUnmount(() => {
   selectionToolsObserver?.disconnect()
   document.removeEventListener('pointerdown', closeTypographyOutside, true)
+  document.removeEventListener('pointerdown', closeTermOutside, true)
 })
 watch([sideOpen, deskOpen, focused], () => { selectionRect.value = null })
 const completionOpen = ref(false), confirmationVersion = ref(''), completionDialog = ref<HTMLElement>()
@@ -1179,6 +1211,10 @@ function onKey(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
     if (!busy.value && !locked.value) void save()
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyN' && !locked.value && !busy.value) {
+    event.preventDefault()
+    termOpen.value = true
   }
   if (event.key === 'Escape' && !completionOpen.value) { selectionRect.value = null; modeInfoOpen.value = false; focused.value = false }
 }

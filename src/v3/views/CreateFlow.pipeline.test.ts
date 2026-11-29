@@ -70,6 +70,10 @@ it('creates a blank project, confirms contract and manual direction, saves a pla
   await wrapper.get('textarea[aria-label="作品类型"]').setValue('悬疑')
   await wrapper.get('[aria-label="编辑主线冲突"]').trigger('click')
   await wrapper.get('textarea[aria-label="主线冲突"]').setValue('黎安追查码头失踪木箱的来源。')
+  await wrapper.get('[aria-controls="contract-origin-drawer"]').trigger('click')
+  await wrapper.get('[aria-label="故事起始日"]').setValue('7.25')
+  await click('保存起点')
+  await vi.waitFor(() => expect(novels.getNovel(novelId)?.storyClock?.origin?.day).toBe(7.25))
   await wrapper.get('[aria-label="编辑结局方向"]').trigger('click')
   await wrapper.get('textarea[aria-label="结局方向"]').setValue('黎安公开交接记录，找回木箱。')
   for (const button of wrapper.findAll('.card-heading .confirm-toggle')) {
@@ -112,6 +116,7 @@ it('creates a blank project, confirms contract and manual direction, saves a pla
   expect(stored.novel!.chapters).toHaveLength(1)
   expect(stored.novel!.chapters[0]).toMatchObject({ id: chapterId, title: '清点木箱', content: '' })
   expect(stored.novel!.chapterPlanConfirmed).toBe(true)
+  expect(stored.novel!.storyClock?.origin?.day).toBe(7.25)
   expect(stored.workspace.creationDraft?.approval).toMatchObject({ contract: 'approved', skeleton: 'approved', 'chapter-outline': 'approved' })
   expect(stored.workspace.canonMutations).toHaveLength(0)
   const workspace = useReconstructionWorkspaceStore()

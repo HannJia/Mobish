@@ -10,8 +10,6 @@
       <div v-if="!choosingCreationOptions" class="wizard-combination-tools">
         <span v-if="setupMethod" class="creation-combination" role="status">{{ form.writingMode === 'ai' ? 'AI 模式' : '作者主笔' }} · {{ setupMethod === 'inspiration' ? '灵感对话' : creationSetupLabels[setupMethod] }}</span>
         <button type="button" class="m-btn ghost" :disabled="creating" @click="openCreationOptions">更换搭配</button>
-        <button v-if="setupMethod === 'inspiration' && reviewingInspiration" type="button"
-          class="m-btn ghost" :disabled="creating" @click="reviewingInspiration = false">返回灵感对话</button>
       </div>
     </Teleport>
 
@@ -44,23 +42,22 @@
         <header class="entry-panel-head">
           <span class="entry-seal" aria-hidden="true">墨</span>
           <div>
-            <h2>{{ reviewingInspiration ? '作品契约' : setupMethod ? creationSetupLabels[setupMethod] : '' }}</h2>
-            <p v-if="reviewingInspiration">确认作品名称与故事起点。创建时会保存本次讨论和已整理的设定，随后进入作品契约细化。</p>
-            <p v-else>保存创建输入后，依次编辑作品契约、比较骨架候选并确认规划。</p>
+            <h2>{{ setupMethod ? creationSetupLabels[setupMethod] : '' }}</h2>
+            <p>保存创建输入后，依次编辑作品契约、比较骨架候选并确认规划。</p>
           </div>
         </header>
 
         <div class="entry-section">
           <div class="entry-section-head">
             <label for="entry-title-field" class="entry-field-label">作品名称（可稍后填写）</label>
-            <button v-if="reviewingInspiration || setupMethod === 'outline' && outlineSaved" type="button" class="m-btn sm"
+            <button v-if="setupMethod === 'outline' && outlineSaved" type="button" class="m-btn sm"
               :disabled="titleBusy || creating || !!createdNovelId" @click="loadTitleOptions()">
               {{ titleBusy ? '正在推荐书名…' : titleOptions.length ? '换一批' : 'AI 推荐书名' }}
             </button>
           </div>
           <V3Input id="entry-title-field" :value="form.workingTitle" :disabled="creating || !!createdNovelId"
             placeholder="可在作品契约中继续修改" aria-label="新作品名称" @update:value="setWorkingTitle" />
-          <div v-if="reviewingInspiration || setupMethod === 'outline' && outlineSaved" class="entry-title-suggestions">
+          <div v-if="setupMethod === 'outline' && outlineSaved" class="entry-title-suggestions">
             <div v-if="titleOptions.length" class="entry-title-options" role="group" aria-label="书名候选">
               <button v-for="option in titleOptions" :key="option.title" type="button" class="m-btn entry-title-card"
                 :aria-pressed="form.workingTitle === option.title" :disabled="creating || !!createdNovelId"
@@ -70,7 +67,7 @@
           </div>
         </div>
 
-        <div v-if="!reviewingInspiration && availableKnowledgeBases.length" class="entry-knowledge">
+        <div v-if="availableKnowledgeBases.length" class="entry-knowledge">
           <span class="entry-knowledge-label">参考知识库（选填）</span>
           <V3Select v-model:value="entryKnowledgeIds" multiple :options="entryKnowledgeOptions" :disabled="creating || !!createdNovelId" aria-label="参考知识库" />
           <small>灵感对话和这部作品共用这里的选择；作品创建后会自动挂载，之后也可以在设定里修改。</small>
@@ -95,14 +92,17 @@
         <footer class="entry-panel-footer">
           <p v-if="createdNovelId" role="status" class="entry-saved-note">作品和输入已保存；再次点击只会打开这部作品。</p>
           <button id="entry-create-btn" data-guide="create.save" type="button" class="m-btn zhu lg" :aria-busy="creating"
-            :disabled="creating || (!createdNovelId && (!canProceed || outlineReading))" @click="handleCreate">
+            :disabled="creating || (!createdNovelId && (!canProceed || outlineReading))" @click="handleCreate()">
             {{ createdNovelId ? '打开已创建的作品' : creating ? '正在创建…' : '保存输入并创建，进入作品契约' }}
           </button>
         </footer>
       </section>
     </div>
     <inspiration-chat v-show="showInspiration"
-      :active="showInspiration" :form="form" :shared-knowledge-ids="entryKnowledgeIds" @knowledge-change="ids => entryKnowledgeIds = ids" @apply="applyInspiration" @draft-change="updateInspirationDraft" @history-change="handleInspirationHistoryChange" @session-change="id => activeInspirationSessionId = id" @session-reset="resetInspirationMeta" />
+      :active="showInspiration" :form="form" :initial-idea="quickNoteIdea" :fresh-session="Boolean(quickNoteIdea)"
+      :shared-knowledge-ids="entryKnowledgeIds" :finishing="creating"
+      :finish-label="createdNovelId ? '打开已创建的作品' : '完成，进入作品契约'"
+      @knowledge-change="ids => entryKnowledgeIds = ids" @apply="applyInspiration" @draft-change="updateInspirationDraft" @history-change="handleInspirationHistoryChange" @session-change="id => activeInspirationSessionId = id" @session-reset="resetInspirationMeta" />
     <div v-show="showSettings" class="wizard-body">
 
 
@@ -590,7 +590,7 @@
         class="m-btn pri lg"
         :aria-busy="creating"
         :disabled="(!createdNovelId && !canProceed) || creating"
-        @click="handleCreate"
+        @click="handleCreate()"
       >{{ createdNovelId ? '打开已创建的作品' : '保存输入并创建，进入作品契约' }}</button>
       </div><!-- /wizard-footer -->
     </div><!-- /wizard-body -->
@@ -600,7 +600,7 @@
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from '@/v3/feedback'
 import { registerWindowCloseGuard } from '@/services/windowClose'
 import V3Icon from '@/v3/components/V3Icon.vue'
@@ -620,6 +620,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { prepareStoryCreation, suggestStoryCreationTitles } from '@/services/storyCreation'
 import type { CreateWizardForm } from '@/types/novel'
 import InspirationChat from '@/components/InspirationChat.vue'
+import { findQuickNote } from '@/services/quickNotes'
 import CreationModePicker from '@/v3/create/CreationModePicker.vue'
 import CreationOutlineInput from '@/components/CreationOutlineInput.vue'
 import { creationSetupLabels, type CreationSetupMethod, type CreationOutlineInput as OutlineInput, type CreationEntryInput } from '@/types/creationEntry'
@@ -644,7 +645,9 @@ const importJsonText = ref('')
 const previewData = ref<Record<string, any> | null>(null)
 const choosingCreationOptions = ref(true)
 const setupMethod = ref<CreationSetupMethod | null>(null)
-const reviewingInspiration = ref(false)
+// 从灵感速记进来：预选灵感对话，新开一个会话并把速记内容带进输入框。
+const quickNoteIdea = findQuickNote(knowledgeStore.knowledgeBases, String(useRoute().query.quickNote || ''))?.content || ''
+if (quickNoteIdea) setupMethod.value = 'inspiration'
 const outlineInput = ref<OutlineInput>(), savedOutlineInput = ref<OutlineInput>(), outlineReading = ref(false)
 const outlineSaved = computed(() => !!savedOutlineInput.value && creationOutlineInputSignature(outlineInput.value) === creationOutlineInputSignature(savedOutlineInput.value))
 const creationId = crypto.randomUUID()
@@ -652,7 +655,6 @@ let committedCreation: ReturnType<typeof prepareStoryCreation> | undefined
 const creating = ref(false)
 const createdNovelId = ref('')
 const inspirationHistory = ref<InspirationMessage[]>([])
-const appliedInspirationHistory = ref<InspirationMessage[]>([])
 const activeInspirationSessionId = ref<string | null>(null)
 const LAST_CREATED_INSPIRATION_SESSION_KEY = 'mojian-last-created-inspiration-session-id'
 const titleOptions = ref<TitleSuggestion[]>([])
@@ -662,10 +664,9 @@ let titleRequest: AbortController | undefined
 const previousCreationState = ref<{
   setupMethod: CreationSetupMethod | null
   writingMode: CreateWizardForm['writingMode']
-  reviewingInspiration: boolean
   currentStep: number
 } | null>(null)
-const showInspiration = computed(() => !choosingCreationOptions.value && setupMethod.value === 'inspiration' && !reviewingInspiration.value)
+const showInspiration = computed(() => !choosingCreationOptions.value && setupMethod.value === 'inspiration')
 const showEntry = computed(() => !choosingCreationOptions.value && !!setupMethod.value && setupMethod.value !== 'custom' && !showInspiration.value)
 const showSettings = computed(() => !choosingCreationOptions.value && setupMethod.value === 'custom')
 const availableKnowledgeBases = computed(() => knowledgeStore.knowledgeBases)
@@ -681,7 +682,6 @@ function openCreationOptions() {
   previousCreationState.value = {
     setupMethod: setupMethod.value,
     writingMode: form.writingMode,
-    reviewingInspiration: reviewingInspiration.value,
     currentStep: currentStep.value,
   }
   choosingCreationOptions.value = true
@@ -693,10 +693,8 @@ function startCreation() {
   choosingCreationOptions.value = false
   if (previous?.setupMethod === setupMethod.value) {
     currentStep.value = previous.currentStep
-    reviewingInspiration.value = previous.reviewingInspiration
   } else {
     currentStep.value = 0
-    reviewingInspiration.value = false
     if (previous?.setupMethod !== setupMethod.value) resetTitleOptions()
   }
   previousCreationState.value = null
@@ -732,12 +730,10 @@ function updateInspirationDraft(settings: InspirationSettingsDraft) {
 
 function applyInspiration(settings: InspirationSettingsDraft, history: InspirationMessage[]) {
   if (!showInspiration.value || creating.value) return
+  if (createdNovelId.value) return handleCreate()
   updateInspirationDraft(settings)
   inspirationHistory.value = history
-  appliedInspirationHistory.value = history
-  resetTitleOptions()
-  titleOptions.value = settings.titleSuggestions || []
-  reviewingInspiration.value = true
+  return handleCreate(settings.titleSuggestions)
 }
 
 function resetTitleOptions() {
@@ -759,8 +755,7 @@ async function loadTitleOptions(automatic = false) {
   titleBusy.value = true
   titleError.value = ''
   try {
-    const source = setupMethod.value === 'outline' ? savedOutlineInput.value?.text
-      : inspirationHistory.value.filter(item => item.role === 'user').map(item => item.content).join('\n')
+    const source = savedOutlineInput.value?.text
     const avoid = [...titleOptions.value.map(item => item.title), form.workingTitle || ''].filter(Boolean)
     const options = await suggestStoryCreationTitles(model, form, source, avoid, request.signal)
     if (!request.signal.aborted) titleOptions.value = options
@@ -1277,7 +1272,6 @@ function handleBack() {
     const previous = previousCreationState.value
     setupMethod.value = previous.setupMethod
     form.writingMode = previous.writingMode
-    reviewingInspiration.value = previous.reviewingInspiration
     currentStep.value = previous.currentStep
     choosingCreationOptions.value = false
     previousCreationState.value = null
@@ -1287,19 +1281,22 @@ function handleBack() {
 }
 
 // 创建小说
-async function handleCreate() {
-  if ((!showSettings.value && !showEntry.value) || !setupMethod.value || (!createdNovelId.value && !canProceed.value) || creating.value) return
+async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
+  if ((!showSettings.value && !showEntry.value && !showInspiration.value) || !setupMethod.value || (!createdNovelId.value && !canProceed.value) || creating.value) return
   creating.value = true
   try {
     if (!createdNovelId.value) {
       const now = new Date().toISOString()
       const input: CreationEntryInput = { method: setupMethod.value, savedAt: now,
-        ...(setupMethod.value === 'inspiration' ? { idea: inspirationHistory.value.find(item => item.role === 'user')?.content.slice(0, 4000), includeDiscussion: true } : {}),
+        ...(setupMethod.value === 'inspiration' ? {
+          idea: inspirationHistory.value.find(item => item.role === 'user')?.content.slice(0, 4000), includeDiscussion: true,
+          ...(inspirationTitles?.length ? { titleSuggestions: inspirationTitles } : {}),
+        } : {}),
         ...(setupMethod.value === 'outline' ? { outline: savedOutlineInput.value } : {}) }
       assertCreationEntryInput(input)
       const prepared = prepareStoryCreation({ ...form, creationInput: input,
         storyTimeOrigin: { day: storyOriginDay.value ?? undefined, label: storyOriginLabel.value.trim() } },
-        appliedInspirationHistory.value, setupMethod.value, now, creationId)
+        setupMethod.value === 'inspiration' ? inspirationHistory.value : [], setupMethod.value, now, creationId)
       await reconstructionWorkspaceStore.persistInitialCreation(prepared.novel, prepared.workspace)
       try { useOnboardingStore().recordAchievement('first_book_created') } catch { /* ignore */ }
       // Commit identity before publishing or navigating: a retry must reuse this saved novel.

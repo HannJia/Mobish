@@ -1,5 +1,5 @@
 // Electron 主进程 - CommonJS 格式
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, net, powerMonitor, nativeImage, clipboard } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, net, powerMonitor, nativeImage, clipboard, Menu } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const crypto = require('crypto')
@@ -16,6 +16,7 @@ const { createProjectKernelHandler, validateBackup } = require('./projectKernelR
 const { finishWindowClose, approveWindowUnload } = require('./windowClose.cjs')
 const { createClipboardWriter } = require('./clipboard.cjs')
 const { createWebSearchProxy } = require('./webSearchProxy.cjs')
+const { macMenuTemplate } = require('./macMenu.cjs')
 
 const isSmokeTest = process.env.AI_NOVEL_WRITER_SMOKE_TEST === '1'
 // 开发模式下的 Vite 服务器地址
@@ -79,7 +80,7 @@ const updateHandshake = createUpdateHandshake(requestId => {
 
 function getUpdates() {
   if (updates) return updates
-  const supported = app.isPackaged && process.platform === 'win32' && !isSmokeTest
+  const supported = app.isPackaged && ['win32', 'darwin'].includes(process.platform) && !isSmokeTest
   const preferencePath = supported ? path.join(app.getPath('userData'), 'novel-writer-update.json') : ''
   let autoCheck = true
   if (preferencePath) {
@@ -88,6 +89,7 @@ function getUpdates() {
   const fetchImpl = createElectronUpdateFetch(net)
   updates = createUpdateController({
     supported, autoCheck, currentVersion: app.getVersion(), arch: process.arch,
+    manualOnly: process.platform === 'darwin',
     getUpdater: () => require('electron-updater').autoUpdater,
     fetchLatest: signal => fetchReleaseJson(LATEST_API, 'github', signal, fetchImpl),
     fetchOfficial: signal => fetchOfficialManifest(new URL('latest.yml', OFFICIAL_UPDATE_BASE).href, signal, fetchImpl),
@@ -1146,6 +1148,7 @@ for (const method of ['read', 'write']) {
 }
 
 if (hasInstanceLock) app.whenReady().then(() => {
+  if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(macMenuTemplate('墨笔生花')))
   powerMonitor.on('resume', () => { void updates?.wake() })
   createWindow()
 })

@@ -16,6 +16,12 @@ Windows 安装版从 1.0.2 开始支持自动检查和手动检查。1.0.0 / 1.0
 
 下载完成后，主导航栏左侧的版本号旁显示“更新已准备好”卡片，提供版本、可滚动的更新说明，以及“安装并重启”和“稍后”。卡片避开版本入口，不主动打开模态框或抢占输入焦点；“稍后”收起本次提示，设置页仍能安装。安装按钮仍需明确确认，随后先保存内容，再启动安装程序并重新打开软件。关闭自动下载不会中断已经开始的下载，可使用“取消下载”单独停止；检查期间关闭开关则不会开始自动下载。自动下载关闭时，发现新版后版本号旁显示红点，收起顶部通知后仍保留，点击版本号可查看更新。
 
+### macOS 版（1.2.0 起）
+
+Mac 安装包未签名、未公证，不能用 Squirrel.Mac 自动安装，因此 Mac 版只提醒、不下载：启动约 12 秒后和每 6 小时检查一次正式版本（同样 GitHub 优先，失败时读官网 `dl.mobish.cn/latest.yml`），发现新版后版本号旁显示红点和提示，「去官网下载」打开 `https://mobish.cn/download/`，由用户下载 dmg 覆盖安装。设置里不显示「自动更新」开关。实现见 `app-main/updater.cjs` 的 `manualOnly`。
+
+macOS 测试包尚未进行 Apple Developer ID 签名和公证。首次打开时可能提示无法验证开发者。确认下载来源与 SHA-256 后，可参考苹果说明。 [Apple 安装提示说明](https://support.apple.com/zh-cn/102445)
+
 ## 当前开发调整
 
 1.0.11 将软件更新整合到“设置 → 关于”，保留启动、定时、联网恢复与退避重试的版本检查。关闭“自动更新”后，发现新版会在左下角版本号旁显示红点，由用户手动下载。红点在收起更新通知后继续显示，下载完成后可再次点击版本号查看并安装。
@@ -55,6 +61,17 @@ node scripts/audit-release.cjs
 | `latest.yml` | 必需，包含版本、相对文件名、大小和 SHA-512 |
 | `mobish-1.1.0.exe.blockmap` | 构建产生的分块信息，当前版本使用完整下载 |
 | `mobish-1.1.0.exe.sha256` | 供用户手动核对的 SHA-256 文件 |
+
+   **macOS 安装包。** 在私有仓库 Actions 手动运行「Build macOS Test Package」（`.github/workflows/build-macos.yml`），分支选与公开提交内容一致的私有提交。两个架构都通过（含打包版启动冒烟）后下载产物，和 Windows 文件一起上传到同一个 Release 草稿：
+
+| 文件 | 用途 |
+| --- | --- |
+| `mobish-1.2.0-mac-apple-silicon.dmg` | Apple 芯片（M 系列）Mac |
+| `mobish-1.2.0-mac-intel.dmg` | Intel Mac |
+| `mobish-1.2.0-mac-*.zip` | 同一构建的 zip 包，供以后接入 Mac 自动更新，当前可不上传 |
+| `mobish-1.2.0-mac-*.dmg.sha256` | 供用户手动核对的 SHA-256 文件 |
+
+   CI 构建时用 `-c.productName=墨笔生花`，Mac 上应用叫 `墨笔生花.app`；Windows 仍为 `mobish`。官网镜像同时上传两个 dmg 和校验文件，下载页的 Mac 入口指向官网地址。Mac 包不写进 `latest.yml`，Windows 的自动更新不受影响。
 
 5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
 6. 填写更新说明，确认全部附件上传完成后再公开 Release，并设为 Latest。不要勾选预发布。

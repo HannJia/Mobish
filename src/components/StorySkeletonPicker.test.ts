@@ -21,6 +21,28 @@ function mountPicker(props: Record<string, unknown> = {}) {
 }
 
 describe('故事骨架三视图与方案台换写法', () => {
+  it('逐张展示正式卡片样式，在收到全部方案后等待结束并在底栏保留停止操作', async () => {
+    const first = skeleton('甲', { complete: false })
+    const wrapper = mountPicker({ skeletons: [], busy: true, generation: { previews: [first], chars: 80, saving: false } })
+    expect(wrapper.findAll('.cards svg.shape')).toHaveLength(1)
+    expect(wrapper.findAll('.pending-card')).toHaveLength(2)
+    expect(wrapper.get('.c-logline').text()).toBe('甲的主线')
+    expect(wrapper.get('.generation-footer').text()).toContain('已收到 1/3 个方案')
+    await wrapper.get('.generation-footer button').trigger('click')
+    expect(wrapper.emitted('stop')).toHaveLength(1)
+    const previews = [first, skeleton('乙'), skeleton('丙')]
+    await wrapper.setProps({ generation: { previews, chars: 240, saving: false } })
+    expect(wrapper.findAll('.cards svg.shape')).toHaveLength(3)
+    expect(wrapper.get('.generation-footer').text()).toContain('已收到 3 个方案，等待模型结束本次输出')
+    expect(wrapper.find('.f-empty-hint').exists()).toBe(false)
+    await wrapper.setProps({ generation: { previews, chars: 240, saving: true } })
+    expect(wrapper.get('.generation-footer').text()).toContain('正在保存故事骨架候选')
+    expect(wrapper.find('.generation-footer button').exists()).toBe(false)
+    await wrapper.setProps({ generation: undefined, busy: false, skeletons: previews })
+    expect(wrapper.find('.generation-footer').exists()).toBe(false)
+    expect(wrapper.find('.toolbar').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
   it('默认展示三列方案对照卡片、主线在前与情节曲线，并支持切换情节结构泳道视图', async () => {
     const wrapper = mountPicker()
     expect(wrapper.findAll('.cards .card')).toHaveLength(3)

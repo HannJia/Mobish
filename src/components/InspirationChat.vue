@@ -150,8 +150,9 @@
     </div>
 
       </main>
-      <InspirationSettingsSummary v-show="!settingsCollapsed" :form="discussionSettings" :busy="busy" :extracting="extracting"
+      <InspirationSettingsSummary v-show="!settingsCollapsed" :form="discussionSettings" :busy="busy || finishing" :extracting="extracting"
         :can-extract="canExtract" :can-finish="hasSettingsDraft || canExtract" :settings-status="settingsStatus"
+        :finishing="finishing" :finish-label="finishLabel"
         @draft-change="updateDiscussionSettings" @extract="extract" @finish="finish" @collapse="collapseSettingsPanel" />
     </div>
     <SaveChatKnowledge :key="selectedSessionId || 'new'" v-model:show="showKnowledgeDraft" :content="knowledgeDraft"
@@ -207,8 +208,12 @@ import { stopInspirationKnowledgeIndexing } from '@/services/inspirationKnowledg
 const props = defineProps<{
   form: CreateWizardForm
   active: boolean
+  finishing?: boolean
+  finishLabel?: string
   initialIdea?: string
   initialSessionId?: string
+  /** 不恢复最近的会话，从空白会话开始（例如从灵感速记进入）。 */
+  freshSession?: boolean
   startRequest?: { id: number; idea: string }
   /** 创建入口选的知识库；提供时与入口共用同一份选择 */
   sharedKnowledgeIds?: string[]
@@ -408,7 +413,7 @@ function lastCreatedInspirationSessionId(): string | null {
 }
 
 const latestSavedSession = savedSessions.value[0]
-const initialSession = props.initialSessionId
+const initialSession = props.freshSession ? undefined : props.initialSessionId
   ? savedSessions.value.find(session => session.id === props.initialSessionId)
   : latestSavedSession && latestSavedSession.id !== lastCreatedInspirationSessionId()
     ? latestSavedSession
@@ -773,7 +778,7 @@ function commitExtractionInput() {
 }
 
 function finish() {
-  if (!props.active || busy.value || (!hasSettingsDraft.value && !canExtract.value)) return
+  if (!props.active || busy.value || props.finishing || (!hasSettingsDraft.value && !canExtract.value)) return
   commitExtractionInput()
   persistCurrentHistory()
   emit('apply', JSON.parse(JSON.stringify(discussionSettings.value)), cloneHistory(history.value))

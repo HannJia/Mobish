@@ -6,7 +6,7 @@ import { appUpdateInstalling } from '@/services/appLifecycle'
 
 export const useAppUpdateStore = defineStore('app-update', () => {
   const state = ref<AppUpdateState>({
-    supported: false, currentVersion: version, phase: 'unsupported', autoCheck: true,
+    supported: false, manualOnly: false, currentVersion: version, phase: 'unsupported', autoCheck: true,
     release: null, checkedAt: '', error: '', percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, revision: -1,
   })
   const detailsOpen = ref(false)
@@ -38,7 +38,7 @@ export const useAppUpdateStore = defineStore('app-update', () => {
     return initialization
   }
   const noticeKey = computed(() => `${state.value.release?.version}:${state.value.phase}`)
-  const hasUpdate = computed(() => state.value.supported && !state.value.autoCheck && !!state.value.release
+  const hasUpdate = computed(() => state.value.supported && (state.value.manualOnly || !state.value.autoCheck) && !!state.value.release
     && !['unsupported', 'current'].includes(state.value.phase))
   const showNotice = computed(() => state.value.supported && ['available', 'downloaded', 'error'].includes(state.value.phase)
     && !(state.value.phase === 'available' && state.value.autoCheck && state.value.release?.canDownload && !state.value.error)

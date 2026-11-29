@@ -18,6 +18,7 @@ export interface CreationEntryInput {
   method: CreationSetupMethod
   idea?: string
   includeDiscussion?: boolean
+  titleSuggestions?: import('@/services/titleSuggestions').TitleSuggestion[]
   outline?: CreationOutlineInput
   savedAt: string
 }

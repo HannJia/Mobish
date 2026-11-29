@@ -177,8 +177,13 @@ async function main() {
   }
 
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-writer-smoke-'))
+  const mac = process.platform === 'darwin'
+  const packagedDir = process.env.AI_NOVEL_WRITER_SMOKE_PACKAGED_DIR
+    || path.join(projectRoot, 'release', mac ? (process.arch === 'arm64' ? 'mac-arm64' : 'mac') : 'win-unpacked')
+  // Mac 包名随产品名（墨笔生花.app），取目录里唯一的 .app，可执行文件与包同名。
+  const macApp = packaged && mac ? fs.readdirSync(path.resolve(packagedDir)).find(name => name.endsWith('.app')) : undefined
   const electronPath = packaged
-    ? path.join(path.resolve(process.env.AI_NOVEL_WRITER_SMOKE_PACKAGED_DIR || path.join(projectRoot, 'release', 'win-unpacked')), 'mobish.exe')
+    ? path.join(path.resolve(packagedDir), mac ? path.join(macApp || 'mobish.app', 'Contents/MacOS', path.basename(macApp || 'mobish.app', '.app')) : 'mobish.exe')
     : require('electron')
   if (!fs.existsSync(electronPath)) throw new Error(`找不到 Electron 可执行文件：${electronPath}`)
   let output = ''

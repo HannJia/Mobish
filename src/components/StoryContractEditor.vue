@@ -54,7 +54,8 @@
       </div>
       <div class="origin-grid">
         <label class="origin-field"><span>起始故事日（留空保持待定）</span>
-          <input class="text-input" type="number" min="0" step="0.01" v-model="originDayDraft" :disabled="busy || exploring"
+          <input class="text-input" type="number" min="0" step="0.01" :value="originDayDraft" :disabled="busy || exploring"
+            @input="originDayDraft = ($event.target as HTMLInputElement).value"
             aria-label="故事起始日" placeholder="不确定可留空" />
         </label>
         <label class="origin-field"><span>起点名称（可独立填写）</span>
@@ -192,6 +193,7 @@ const props = defineProps<{
   exploration?: ContractExploration
   knowledgeIds?: string[]
   storyClock?: StoryClock
+  initialTitleSuggestions?: TitleSuggestion[]
   busy?: boolean
   cancelable?: boolean
   flush?: () => Promise<void>
@@ -257,12 +259,12 @@ function applyOrigin() {
   }
   adoptionError.value = ''
   emit('update-origin', { day, label: originLabelDraft.value.trim() })
-  feedbackText.value = '故事起点已保存'
   openDrawer.value = ''
 }
 
 const config = useConfigStore()
-const titleOptions = ref<TitleSuggestion[]>([])
+const newTitleOptions = ref<TitleSuggestion[]>()
+const titleOptions = computed(() => newTitleOptions.value ?? props.initialTitleSuggestions ?? [])
 const titleBusy = ref(false)
 const titleError = ref('')
 const titleHistory: string[] = []
@@ -271,9 +273,10 @@ async function loadTitles() {
   if (!model) { titleError.value = '请先在设置中配置对话模型'; return }
   titleBusy.value = true; titleError.value = ''
   try {
-    const titles = await suggestTitles(model, clone(form.value), titleHistory.slice(-20))
+    const previousTitles = new Set([...(props.initialTitleSuggestions || []).map(item => item.title), ...titleHistory])
+    const titles = await suggestTitles(model, clone(form.value), [...previousTitles].slice(-20))
     titleHistory.push(...titles.map(item => item.title))
-    titleOptions.value = titles
+    newTitleOptions.value = titles
   } catch (error) { titleError.value = errorText(error, '推荐书名失败') }
   finally { titleBusy.value = false }
 }

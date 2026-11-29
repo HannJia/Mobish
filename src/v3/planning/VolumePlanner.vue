@@ -724,7 +724,7 @@ import { renderMd } from '@/utils/markdown'
 import type { ChapterPlan, ChapterPlanHorizon, Volume } from '@/types/novel'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { comparePlanningVersions } from '@/services/planningVersions'
-import { normalizeVolumeTitle, normalizeVolumeTurningPoints, parseVolumeEstimates, parseVolumesFromText, volumeChapterRanges, volumeForChapterPlan, volumeOrdinalMismatches } from '@/services/volumeParsing'
+import { normalizeVolumeTitle, normalizeVolumeTurningPoints, parseVolumeEstimates, parseVolumesFromText, recoverVolumeNarrativeFields, volumeChapterRanges, volumeForChapterPlan, volumeOrdinalMismatches } from '@/services/volumeParsing'
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { resolveChapterLengthPolicy } from '@/services/chapterLength'
@@ -850,7 +850,8 @@ watch(() => streamingVolumes.value.length, len => {
 const displayedVolumes = computed<DisplayVolume[]>(() => generating.value ? streamingVolumes.value : volumes.value)
 const displayedSelectedVolume = computed<DisplayVolume | undefined>(() => {
   if (generating.value) return streamingVolumes.value[streamingSelectedIdx.value] || streamingVolumes.value[streamingVolumes.value.length - 1]
-  return selectedVolume.value
+  const volume = selectedVolume.value
+  return volume && { ...volume, ...recoverVolumeNarrativeFields(volume) }
 })
 const displayedSelectedIndex = computed(() => {
   if (!displayedSelectedVolume.value) return -1
@@ -1486,6 +1487,7 @@ const volumeDrafts = reactive(new Map<string, { form: typeof editForm.value; bas
 const hasDrafts = computed(() => !!editingId.value || volumeDrafts.size > 0)
 
 function buildEditFormFromVolume(vol: Volume): typeof editForm.value {
+  const narrative = recoverVolumeNarrativeFields(vol)
   const target = volumeCardField(vol, 'target')
   const conflict = volumeCardField(vol, 'conflict')
   const closure = volumeCardField(vol, 'closure')
@@ -1495,9 +1497,9 @@ function buildEditFormFromVolume(vol: Volume): typeof editForm.value {
     theme: vol.theme,
     goal: target === '未填写' ? '' : target,
     conflict: conflict === '未填写' ? '' : conflict,
-    turnsText: turningPointLines(vol).join('\n'),
+    turnsText: turningPointLines({ ...vol, ...narrative }).join('\n'),
     closure: closure === '未填写' ? '' : closure,
-    characterChanges: vol.characterChanges,
+    characterChanges: narrative.characterChanges,
     seedsText: seeds.map(item => `${item.scope}：${item.text}`).join('\n'),
     extraSummary: extraNarrativeSummary(vol),
     estimatedChapters: vol.estimatedChapters || 1,

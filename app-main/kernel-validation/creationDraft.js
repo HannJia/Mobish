@@ -39,12 +39,16 @@ function captureSkeletonBaselines(draft, now, id) {
 }
 function saveSkeletonRevision(draft, skeleton, kind, now, id, source = {}) {
     const next = captureSkeletonBaselines(draft, now, id);
-    const old = next.skeletons.find(item => item.id === skeleton.id);
+    const index = next.skeletons.findIndex(item => item.id === skeleton.id);
+    const old = next.skeletons[index];
     const saved = copy({ ...skeleton, revisionId: id(), updatedAt: now });
     next.skeletonHistory.push({ id: saved.revisionId, skeletonId: saved.id, kind, snapshot: copy(saved),
         parentRevisionId: source.parentRevisionId || old?.revisionId, attemptId: source.attemptId,
         sources: copy(source.sources || []), createdAt: now });
-    next.skeletons = [...next.skeletons.filter(item => item.id !== saved.id), saved];
+    if (index === -1)
+        next.skeletons.push(saved);
+    else
+        next.skeletons[index] = saved;
     next.editingSkeletonId = saved.id;
     next.updatedAt = now;
     return next;

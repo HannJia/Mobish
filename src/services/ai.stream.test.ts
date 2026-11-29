@@ -50,6 +50,23 @@ describe('AI stream completion', () => {
       'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}')))
     expect((await callAI({ model, messages: [], stream: true, onChunk: vi.fn() })).content).toBe('结尾')
   })
+  it('finishes when the relay keeps the stream open after finish_reason and preserves optional usage', async () => {
+    vi.useFakeTimers()
+    const encoder = new TextEncoder()
+    const cancel = vi.fn()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(event('结尾') + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'))
+        setTimeout(() => controller.enqueue(encoder.encode('data: {"choices":[],"usage":{"total_tokens":5}}\n\n')), 200)
+      },
+      cancel,
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)))
+    const request = callAI({ model, messages: [], stream: true, onChunk: vi.fn(), timeoutMs: 10_000 })
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(request).resolves.toMatchObject({ content: '结尾', finishReason: 'stop', usage: { total_tokens: 5 } })
+    expect(cancel).toHaveBeenCalledOnce()
+  })
   it.each(['data: not-json\n\n', 'data: {"error":{"message":"private provider detail"}}\n\n'])('fails on corrupt or error events without exposing their raw body', async body => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(body)))
     await expect(callAI({ model, messages: [], stream: true, onChunk: vi.fn() })).rejects.toThrow(/无效|返回错误/)

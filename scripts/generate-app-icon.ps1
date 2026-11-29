@@ -1,5 +1,7 @@
 param(
-  [string]$OutputPath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')) 'build\icon.ico')
+  [string]$OutputPath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')) 'build\icon.ico'),
+  # macOS icon: electron-builder builds .icns from a 1024 PNG; artwork is 824/1024 per the Apple icon grid.
+  [string]$MacPngPath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')) 'build\icon.png')
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -123,3 +125,14 @@ $parent = Split-Path -Parent $OutputPath
 New-Item -ItemType Directory -Path $parent -Force | Out-Null
 [System.IO.File]::WriteAllBytes($OutputPath, $header + $directoryBytes + $payloadBytes)
 Write-Output (ConvertTo-Json @{ outputPath = $OutputPath; sizes = $sizes; bytes = (Get-Item $OutputPath).Length } -Compress)
+
+$macArt = [System.Drawing.Image]::FromStream([System.IO.MemoryStream]::new((New-IconPng -Size 824)))
+$macCanvas = [System.Drawing.Bitmap]::new(1024, 1024, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$macGraphics = [System.Drawing.Graphics]::FromImage($macCanvas)
+$macGraphics.Clear([System.Drawing.Color]::Transparent)
+$macGraphics.DrawImage($macArt, 100, 100, 824, 824)
+$macCanvas.Save($MacPngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+$macGraphics.Dispose()
+$macCanvas.Dispose()
+$macArt.Dispose()
+Write-Output (ConvertTo-Json @{ macPngPath = $MacPngPath; size = 1024; bytes = (Get-Item $MacPngPath).Length } -Compress)

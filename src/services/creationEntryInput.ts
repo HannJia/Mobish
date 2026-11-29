@@ -33,6 +33,16 @@ export function assertCreationEntryInput(value: unknown, path = 'initialInput'):
   date(input.savedAt, path + '.savedAt')
   if (input.idea !== undefined && (typeof input.idea !== 'string' || input.idea.length > 4000)) fail(path + '.idea')
   if (input.includeDiscussion !== undefined && typeof input.includeDiscussion !== 'boolean') fail(path + '.includeDiscussion')
+  if (input.titleSuggestions !== undefined) {
+    const suggestions = input.titleSuggestions
+    const suggestionsPath = path + '.titleSuggestions'
+    if (input.method !== 'inspiration' || !Array.isArray(suggestions) || suggestions.length > 5) throw new Error('创建输入无效：' + suggestionsPath)
+    for (const suggestion of suggestions) {
+      const { title, reason } = record(suggestion, suggestionsPath)
+      if (typeof title !== 'string' || title.trim().length < 2 || title.length > 20
+        || typeof reason !== 'string' || !reason.trim() || reason.length > 60) fail(suggestionsPath)
+    }
+  }
   if (input.method === 'outline') assertCreationOutlineInput(input.outline, path + '.outline', true)
   else if (input.outline !== undefined) fail(path + '.outline')
   if (input.method !== 'inspiration' && (input.idea !== undefined || input.includeDiscussion === true)) fail(path + '.idea')

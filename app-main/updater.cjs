@@ -95,7 +95,7 @@ function publicRelease(release) {
 function createUpdateController(options) {
   const { supported, currentVersion, fetchLatest, getUpdater, publish, prepareInstall,
     allowQuit, savePreference, openExternal, fetchOfficial, officialBase, fetchGitee, giteeStaticBase, makeTransport,
-    verifyDownload, checkTimeoutMs = 15000, arch = 'x64' } = options
+    verifyDownload, checkTimeoutMs = 15000, arch = 'x64', manualOnly = false } = options
   let release = null
   let updater = null
   let operation = null
@@ -112,7 +112,7 @@ function createUpdateController(options) {
   let disposed = false
   let revision = 0
   let state = {
-    supported, currentVersion, phase: supported ? 'idle' : 'unsupported',
+    supported, manualOnly, currentVersion, phase: supported ? 'idle' : 'unsupported',
     autoCheck: options.autoCheck !== false, release: null, checkedAt: '', error: '',
     percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, revision,
   }
@@ -241,20 +241,21 @@ function createUpdateController(options) {
       try {
         try {
           release = parseRelease(await lookup(fetchLatest), currentVersion, arch)
-          if (release && arch === 'x64') await prepareRelease(release)
+          if (release && !manualOnly && arch === 'x64') await prepareRelease(release)
         } catch (error) {
           await tryFallback(release, error, async fallback => {
             release ||= fallback
-            if (arch === 'x64') await prepareRelease(fallback)
+            if (!manualOnly && arch === 'x64') await prepareRelease(fallback)
             release = fallback
           })
         }
+        if (release && manualOnly) release.canDownload = false
         set({
           phase: release ? 'available' : 'current', release: publicRelease(release),
           checkedAt: new Date().toISOString(), percent: 0,
         })
         retryCount = 0
-        if (release && !ready) scheduleRetry()
+        if (release && !manualOnly && !ready) scheduleRetry()
       } catch (error) {
         set({ release: publicRelease(release ? { ...release, canDownload: false } : null),
           checkedAt: new Date().toISOString() })
@@ -347,7 +348,7 @@ function createUpdateController(options) {
   }
   function wake() {
     if (disposed || !supported || !lastAttempt || operation) return snapshot()
-    const retryable = state.phase === 'error' || (state.phase === 'available' && !ready)
+    const retryable = state.phase === 'error' || (state.phase === 'available' && !manualOnly && !ready)
     const stale = ['idle', 'current'].includes(state.phase)
     if ((retryable || stale) && Date.now() - lastAttempt >= (retryable ? 60000 : 6 * 60 * 60 * 1000)) return check()
     return snapshot()
@@ -374,7 +375,7 @@ function createUpdateController(options) {
   return {
     snapshot, check, download, cancel, install, start, wake,
     dispose: () => { disposed = true; stopTimers() }, setAutoCheck,
-    openRelease: () => openExternal(release?.url || RELEASES_URL),
+    openRelease: () => openExternal(manualOnly ? OFFICIAL_DOWNLOAD_URL : release?.url || RELEASES_URL),
   }
 }
 

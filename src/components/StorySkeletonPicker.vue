@@ -1,6 +1,6 @@
 <template>
-  <section v-show="!(hideEmpty && !skeletons.length && !busy)" class="skeleton-picker" aria-label="选择和编辑故事骨架">
-    <div v-if="skeletons.length" class="toolbar">
+  <section v-show="!hideEmpty || skeletons.length || generation" class="skeleton-picker" aria-label="选择和编辑故事骨架">
+    <div v-if="skeletons.length && !generation" class="toolbar">
       <div class="seg" role="group" aria-label="视图切换">
         <button type="button" :aria-pressed="activeView === 'cards'" @click="activeView = 'cards'">方案对照</button>
         <button type="button" :aria-pressed="activeView === 'lanes'" @click="activeView = 'lanes'">情节结构</button>
@@ -25,23 +25,7 @@
       </div>
     </div>
 
-    <div v-else-if="busy" class="gen-placeholder" role="status" aria-live="polite" aria-label="正在生成故事骨架候选">
-      <template v-for="n in 3" :key="n">
-        <article v-if="streaming?.[n - 1]" class="ph-card arrived">
-          <div class="ph-head"><span class="mini-seal">{{ slotTag(n - 1) }}</span><strong>{{ streaming[n - 1].title || '未命名方案' }}</strong></div>
-          <p class="ph-logline">{{ streaming[n - 1].logline || streaming[n - 1].premise }}</p>
-          <ol class="ph-beats"><li v-for="beat in streaming[n - 1].beats.slice(0, 7)" :key="beat.id">{{ beat.title }}</li></ol>
-        </article>
-        <article v-else class="ph-card" aria-hidden="true">
-          <i class="ph w40" /><i class="ph" /><i class="ph w70" />
-          <div class="ph-curve" />
-          <i class="ph" /><i class="ph" /><i class="ph w55" />
-        </article>
-      </template>
-      <p class="gen-hint">AI 正在生成候选<template v-if="streamChars"> · 已收到 {{ streamChars.toLocaleString() }} 字</template> · 第 {{ Math.min((streaming?.length || 0) + 1, 3) }} / 3 个方案；每个方案生成完就会先出现在这里。</p>
-    </div>
-
-    <div v-else-if="!hideEmpty" class="start-empty">
+    <div v-else-if="!generation && !hideEmpty" class="stage start-empty">
       <div class="start-inner">
         <h3>尚未生成故事骨架候选</h3>
         <p>可以让 AI 根据已确认的作品契约生成 3 个不同方向的故事骨架，或直接手写一个方案。</p>
@@ -54,18 +38,19 @@
 
 
     <!-- 视图 1：方案对照（三列 subgrid 卡片，主线在前 + SVG 情节起伏曲线） -->
-    <div v-if="skeletons.length && activeView === 'cards'" class="stage">
-      <div class="cards" :class="{ full: fullCards }" tabindex="0" aria-label="方案对照卡片">
-        <article v-for="(item, idx) in skeletons" :key="item.id" class="card"
-          :class="{ confirmed: item.id === confirmedId, editing: item.id === selectedId && item.id !== confirmedId }">
+    <div v-if="generation || (skeletons.length && activeView === 'cards')" class="stage">
+      <div ref="comparison" class="cards" :class="{ full: fullCards }" tabindex="0" aria-label="方案对照卡片">
+        <article v-for="(item, idx) in comparisonCards" :key="item.id" class="card"
+          :class="{ confirmed: !generation && item.id === confirmedId, editing: !generation && item.id === selectedId && item.id !== confirmedId }">
           <header class="c-head">
             <span class="seal">{{ slotTag(idx) }}</span>
             <div class="c-name">
               <h4 class="c-title">{{ item.title || '未命名方案' }}</h4>
               <div class="c-meta">
-                <span v-if="item.id === confirmedId" class="tag official">✓ 正式方向</span>
-                <span v-if="item.id === selectedId" class="tag zhu">方案台编辑中</span>
-                <span v-if="item.complete === false" class="tag jin">未完整，需要补齐后保存</span>
+                <span v-if="!generation && item.id === confirmedId" class="tag official">✓ 正式方向</span>
+                <span v-else-if="!generation && item.id === selectedId" class="tag zhu">方案台编辑中</span>
+                <span v-if="generation" class="tag">已收到 · 待保存</span>
+                <span v-else-if="item.complete === false" class="tag jin">未完整，需要补齐后保存</span>
                 <span>{{ item.beats.length }} 个关键节点</span>
               </div>
             </div>
@@ -101,12 +86,25 @@
           <div class="c-field"><b>结局方向</b><p>{{ item.ending || '未填写' }}</p></div>
 
           <div class="c-actions">
-            <button type="button" class="m-btn sm pri" :disabled="busy"
-              @click="openDeskOn(item.id)">{{ item.id === selectedId ? '进入方案台精修' : '选用并精修' }}</button>
-            <button v-if="item.id !== confirmedId" type="button" class="m-btn sm" :disabled="busy || !item.revisionId"
-              :aria-label="'整列选用：' + (item.title || '未命名方案')" @click="pickForDesk(item)">带入方案台混编</button>
-            <span v-else class="note">当前正式方向</span>
+            <span v-if="generation" class="note">保存后可选用</span>
+            <template v-else>
+              <button type="button" class="m-btn sm pri" :disabled="busy"
+                @click="openDeskOn(item.id)">{{ item.id === selectedId ? '进入方案台精修' : '选用并精修' }}</button>
+              <button v-if="item.id !== confirmedId" type="button" class="m-btn sm" :disabled="busy || !item.revisionId"
+                :aria-label="'整列选用：' + (item.title || '未命名方案')" @click="pickForDesk(item)">带入方案台混编</button>
+              <span v-else class="note">当前正式方向</span>
+            </template>
           </div>
+        </article>
+        <article v-for="slot in pendingCards" :key="'pending-' + slot" class="card pending-card">
+          <header class="c-head">
+            <span class="seal">{{ slotTag(comparisonCards.length + slot - 1) }}</span>
+            <h4 class="c-title">{{ slot === 1 ? '正在接收…' : '等待生成' }}</h4>
+          </header>
+          <div class="c-logline" aria-hidden="true"><i class="ph w70" /><i class="ph" /></div>
+          <div class="c-struct" aria-hidden="true"><i class="ph ph-curve" /><i class="ph w70" /></div>
+          <div v-for="label in placeholderFields" :key="label" class="c-field" aria-hidden="true"><i class="ph w70" /></div>
+          <div class="c-actions"></div>
         </article>
       </div>
     </div>
@@ -305,7 +303,18 @@
       </div>
     </div>
 
-    <footer class="footer">
+    <footer v-if="generation" class="footer generation-footer">
+      <div class="f-status" data-tone="warn" role="status">
+        <span class="lamp" aria-hidden="true"></span>
+        <span>{{ generationStatus }}</span>
+      </div>
+      <span v-if="generation.chars" class="generation-chars" aria-hidden="true">已收到 {{ generation.chars.toLocaleString() }} 字</span>
+      <progress v-if="!generation.saving" class="generation-progress" :max="generationTarget" :value="generation.previews.length" aria-label="已收到的方案进度" />
+      <div class="f-actions" v-if="!generation.saving">
+        <button type="button" class="m-btn" @click="emit('stop')"><V3Icon name="stop" size="s" />停止生成并保留输出</button>
+      </div>
+    </footer>
+    <footer v-else class="footer">
       <div class="f-status" :data-tone="footerTone" role="status">
         <span class="lamp" aria-hidden="true"></span>
         <span class="txt">{{ footerStatusText }}</span>
@@ -315,10 +324,16 @@
       </div>
       <div class="f-actions">
         <template v-if="selected">
-          <button type="button" class="m-btn" :disabled="busy" @click="emit('save')">
+          <button type="button" class="m-btn" :disabled="busy || (isMixed && !dirty)" @click="emit('save')">
             {{ selected.complete === false ? '已核对补齐，保存作者版本' : '保存作者版本' }}
           </button>
-          <button type="button" class="m-btn zhu" data-guide="create.direction" :disabled="busy || dirty || !canConfirm" @click="emit('confirm')">
+          <button v-if="selectedIsConfirmed && !dirty && !isMixed" type="button" class="m-btn zhu" data-guide="create.direction"
+            :disabled="busy" @click="hasOutline ? emit('review-outline') : emit('generate-outline')">
+            <V3Icon v-if="!hasOutline" name="spark" size="s" />
+            {{ hasOutline ? '检查大纲候选' : '按已确认方向生成大纲' }}
+          </button>
+          <button v-else type="button" class="m-btn zhu" data-guide="create.direction"
+            :disabled="busy || dirty || isMixed || !canConfirm" @click="emit('confirm')">
             确认此方案为正式方向
           </button>
         </template>
@@ -328,24 +343,48 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { PlotSkeleton, SkeletonField, SkeletonSourceSelection, StoryBeat } from '@/types/reconstruction'
 import { skeletonCompletionIssues } from '@/services/creationDraft'
 import { useConfigStore } from '@/stores/config'
 import { errorText } from '@/services/userFacingError'
 import { mixExcerpts, reviewStoryMix, type MixConflict, type MixExcerpt, type MixReview } from '@/services/storyCreationMix'
+import V3Icon from '@/v3/components/V3Icon.vue'
 
-const props = defineProps<{ skeletons: PlotSkeleton[]; selectedId?: string; confirmedId?: string; busy?: boolean; dirty?: boolean; hasOutline?: boolean; streaming?: PlotSkeleton[]; streamChars?: number; hideEmpty?: boolean }>()
-const emit = defineEmits<{ select: [id: string]; edit: [skeleton: PlotSkeleton]; confirm: []; save: []; create: []; regenerate: []; mix: [sources: SkeletonSourceSelection[], review?: MixReview] }>()
+const props = defineProps<{ skeletons: PlotSkeleton[]; selectedId?: string; confirmedId?: string; busy?: boolean; dirty?: boolean; hasOutline?: boolean; generation?: { previews: PlotSkeleton[]; chars: number; saving: boolean }; hideEmpty?: boolean }>()
+const emit = defineEmits<{ select: [id: string]; edit: [skeleton: PlotSkeleton]; confirm: []; 'generate-outline': []; 'review-outline': []; save: []; create: []; regenerate: []; stop: []; mix: [sources: SkeletonSourceSelection[], review?: MixReview] }>()
 
-const activeView = ref<'cards' | 'lanes' | 'desk'>(props.skeletons.length <= 1 ? 'desk' : 'cards')
+const generationTarget = 3
+const placeholderFields = ['premise', 'promise', 'ending']
+const comparisonCards = computed(() => props.generation?.previews ?? props.skeletons)
+const pendingCards = computed(() => props.generation && !props.generation.saving ? Math.max(0, generationTarget - props.generation.previews.length) : 0)
+const generationStatus = computed(() => {
+  const received = props.generation?.previews.length ?? 0
+  if (props.generation?.saving) return '正在保存故事骨架候选…'
+  if (received >= generationTarget) return `已收到 ${received} 个方案，等待模型结束本次输出…`
+  return `正在生成故事骨架 · 已收到 ${received}/${generationTarget} 个方案`
+})
+
+const activeView = ref<'cards' | 'lanes' | 'desk'>(props.skeletons.length <= 1 && !props.confirmedId ? 'desk' : 'cards')
+const comparison = ref<HTMLElement>()
+async function showConfirmedComparison() {
+  activeView.value = 'cards'
+  await nextTick()
+  const view = comparison.value
+  const card = view?.querySelector('.card.confirmed')
+  if (!view || !card) return
+  const bounds = view.getBoundingClientRect()
+  const target = card.getBoundingClientRect()
+  view.scrollLeft += target.left < bounds.left ? target.left - bounds.left : Math.max(0, target.right - bounds.right)
+}
+defineExpose({ showConfirmedComparison })
 const fullCards = ref(false)
 const hoveredBeatKey = ref('')
 const expandedLaneBeat = ref('')
 const borrowOpen = ref(false)
 
-const deskId = ref<string | undefined>(props.selectedId)
-const selected = computed(() => props.skeletons.find(item => item.id === (deskId.value || props.selectedId)) || props.skeletons[0])
+const selected = computed(() => props.skeletons.find(item => item.id === props.selectedId) || props.skeletons[0])
+const selectedIsConfirmed = computed(() => !!selected.value && selected.value.id === props.confirmedId)
 const otherSkeletons = computed(() => props.skeletons.filter(item => item.id !== selected.value?.id))
 
 const SWAP_TIP_KEY = 'mobish.skeleton.swapTipDismissed'
@@ -423,12 +462,9 @@ function initSourcesFrom(item?: PlotSkeleton) {
     : []
 }
 
-watch(() => props.selectedId, (id, prev) => {
-  deskId.value = id
-  if (id !== prev) initSourcesFrom(props.skeletons.find(item => item.id === id) || props.skeletons[0])
-}, { immediate: true })
+watch([() => selected.value?.id, () => selected.value?.revisionId], () => initSourcesFrom(selected.value), { immediate: true })
 watch(() => props.skeletons.length, (len, prev) => {
-  if (len === 1 && prev === 0) activeView.value = 'desk'
+  if (len === 1 && prev === 0) activeView.value = props.confirmedId ? 'cards' : 'desk'
   else if (len > 1 && prev === 0) activeView.value = 'cards'
 })
 
@@ -437,18 +473,15 @@ function openDesk() {
   activeView.value = 'desk'
 }
 function openDeskOn(id: string) {
-  deskId.value = id
-  if (id !== props.selectedId) emit('select', id)
+  selectAndFocus(id)
   activeView.value = 'desk'
 }
 function selectAndFocus(id: string) {
-  deskId.value = id
   if (id !== props.selectedId) emit('select', id)
 }
 function pickForDesk(item: PlotSkeleton) {
-  deskId.value = item.id
-  initSourcesFrom(item)
-  activeView.value = 'desk'
+  if (item.id === selected.value?.id) initSourcesFrom(item)
+  openDeskOn(item.id)
 }
 
 const mixSources = computed<SkeletonSourceSelection[]>(() =>
@@ -637,15 +670,13 @@ function mix() {
 
 const footerTone = computed(() => {
   if (!selected.value) return ''
-  if (props.dirty) return 'warn'
-  if (selected.value.id === props.confirmedId) return 'ok'
-  if (!canConfirm.value) return 'warn'
-  return 'ok'
+  return props.dirty || isMixed.value || !canConfirm.value ? 'warn' : 'ok'
 })
 const footerStatusText = computed(() => {
   if (!selected.value) return '请选择一个方案或手写新方案'
   if (props.dirty) return '方案台有未保存修改，请先保存作者版本'
-  if (selected.value.id === props.confirmedId) return `已确认「${selected.value.title || '当前方案'}」为正式方向`
+  if (isMixed.value) return '请先将混编内容组合为新的候选'
+  if (selectedIsConfirmed.value) return `已确认「${selected.value.title || '当前方案'}」为正式方向`
   if (!canConfirm.value) return '当前方案有未填写项，请进入方案台补齐后保存'
   return `当前选中「${selected.value.title || '未命名方案'}」，可保存或确认正式方向`
 })
@@ -659,7 +690,7 @@ const footerStatusText = computed(() => {
   row-gap: 10px;
   width: 100%;
 }
-.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.toolbar { grid-row: 1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); flex: none; }
 .seg button { height: 26px; padding: 0 11px; border-radius: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
 .seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-1); font-weight: 600; }
@@ -673,21 +704,14 @@ const footerStatusText = computed(() => {
 .index .is-confirmed .mini-seal { background: var(--zhu); color: #fff; }
 .toolbar-right { display: flex; align-items: center; gap: 6px; flex: none; }
 
-.stage { min-height: 0; min-width: 0; position: relative; }
-.gen-placeholder { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.ph-card { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); min-height: 260px; }
+.stage { grid-row: 2; min-height: 0; min-width: 0; position: relative; }
+.pending-card { border-style: dashed; }
+.pending-card .c-title { color: var(--ink-3); }
 .ph { display: block; height: 12px; margin: 10px 0; border-radius: 6px; background: linear-gradient(90deg, var(--panel-2), var(--line), var(--panel-2)); background-size: 200% 100%; animation: ph-shimmer 1.4s infinite; }
-.ph.w40 { width: 40%; height: 16px; }.ph.w70 { width: 70%; }.ph.w55 { width: 55%; }
-.ph-card.arrived { animation: ph-in .35s ease both; }
-.ph-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }.ph-head strong { font: 600 16px var(--f-serif); }
-.ph-logline { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
-.ph-beats { margin: 0; padding-left: 20px; color: var(--ink-3); font-size: 13px; line-height: 1.9; }
-@keyframes ph-in { from { opacity: 0; transform: translateY(6px); } }
-.ph-curve { height: 70px; margin: 14px 0; border-radius: 8px; background: var(--panel-2); opacity: .6; }
-.gen-hint { grid-column: 1 / -1; margin: 0; color: var(--ink-3); font-size: 13px; text-align: center; }
+.ph.w70 { width: 70%; }
+.ph-curve { height: 64px; }
 @keyframes ph-shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .ph { animation: none; } }
-@media (max-width: 900px) { .gen-placeholder { grid-template-columns: minmax(0, 1fr); } }
 .start-empty { display: grid; place-items: center; min-height: 280px; border: 1px dashed var(--line-2); border-radius: 12px; background: var(--paper); }
 .start-inner { display: grid; gap: 10px; justify-items: center; text-align: center; max-width: 480px; padding: 20px; }
 .start-inner h3 { margin: 0; font: 600 18px var(--f-serif); }
@@ -849,6 +873,7 @@ const footerStatusText = computed(() => {
 .empty-beats { margin: 0; color: var(--ink-3); font-size: 12.5px; }
 
 .footer {
+  grid-row: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -871,6 +896,10 @@ const footerStatusText = computed(() => {
 .checks span.ok { background: var(--qing); }
 .f-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .f-empty-hint { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.generation-footer { justify-content: flex-start; flex-wrap: wrap; }
+.generation-footer .f-actions { margin-inline-start: auto; }
+.generation-chars { color: var(--ink-3); font-size: 12px; }
+.generation-progress { width: 72px; height: 8px; accent-color: var(--jin); }
 
 @media (max-width: 960px) {
   .desk { grid-template-columns: minmax(0, 1fr); }
