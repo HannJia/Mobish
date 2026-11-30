@@ -4,6 +4,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { type ModelConfig } from '@/stores/config'
 import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import { useStyleLearningStore } from '@/stores/styleLearning'
 import { executeAutonomousRun } from '@/services/reconstructionAutonomous'
 import { createAutonomousEmptyChapterProcessor } from '@/services/reconstructionAutonomousChapter'
 import { extractAutonomousChapterCandidates } from '@/services/reconstructionAutonomousReview'
@@ -18,6 +19,8 @@ export interface DesktopAutoWorkflowInput {
   chapterIds?: readonly string[]
   /** Keep this stable when the caller runs phases across process restarts. */
   runId?: string
+  /** 附上作者写法（学习作者文风），并统计带【作者写法】的写作请求。 */
+  personalStyle?: boolean
 }
 
 export interface DesktopAutoWorkflowResult {
@@ -37,12 +40,14 @@ export interface DesktopAutoWorkflowResult {
   resumed: boolean
   staleRejected?: boolean
   pauseCheckpoint?: string
+  personalStyleRequests?: number
 }
 
 interface ResolvedInput {
   novelId: string
   chapterIds?: readonly string[]
   runId: string
+  personalStyle?: boolean
 }
 
 interface ResolvedTarget {
@@ -56,6 +61,7 @@ type PhaseCounts = Record<FixturePhase, number>
 
 export interface FixtureStats {
   fetchPhaseCounts: PhaseCounts
+  personalStyleRequests?: number
 }
 
 const fixtureEndpoint = 'http://127.0.0.1:1/v3-desktop-auto-fixture'
@@ -72,6 +78,7 @@ function normalizeInput(input: DesktopAutoWorkflowInput | string): ResolvedInput
     novelId: input.novelId,
     chapterIds: input.chapterIds,
     runId: input.runId?.trim() || defaultRunId(input.novelId),
+    personalStyle: input.personalStyle,
   }
 }
 
@@ -193,8 +200,11 @@ export function installDeterministicFetch(stats: FixtureStats, options: { holdWr
     let payload: { messages?: Array<{ content?: unknown }>; stream?: boolean }
     try { payload = JSON.parse(String(init?.body || '{}')) as typeof payload } catch { throw new Error('确定性自动任务请求不是合法 JSON') }
     const prompt = (payload.messages || []).map(message => String(message.content || '')).join('\n')
-    const phase: FixturePhase = payload.stream ? 'review' : prompt.includes('knowledgeChanges') ? 'analysis' : 'writing'
+    // 自 1.1.8 起写作请求也是流式的，不能再用 stream 区分写作与批审：按审查提示词的固定开头判断。
+    const isReview = String(payload.messages?.[0]?.content || '').startsWith('你是一位经验丰富的网文编辑和内容审查专家')
+    const phase: FixturePhase = isReview ? 'review' : prompt.includes('knowledgeChanges') ? 'analysis' : 'writing'
     stats.fetchPhaseCounts[phase] += 1
+    if (phase === 'writing' && prompt.includes('【作者写法】')) stats.personalStyleRequests = (stats.personalStyleRequests || 0) + 1
     if (phase === 'writing') activeChapterNumber = chapterNumber(prompt)
     assert(activeChapterNumber > 0, '批审和分析必须对应本阶段已生成的章节')
     const number = activeChapterNumber
@@ -229,7 +239,7 @@ export function installDeterministicFetch(stats: FixtureStats, options: { holdWr
   return () => { window.fetch = previousFetch }
 }
 
-function runtimeFor(novelId: string, writingModel: ModelConfig, progress: unknown[]) {
+function runtimeFor(novelId: string, writingModel: ModelConfig, progress: unknown[], personalStyle = false) {
   const novels = useNovelStore()
   const workspace = useReconstructionWorkspaceStore()
   const knowledge = () => {
@@ -245,6 +255,10 @@ function runtimeFor(novelId: string, writingModel: ModelConfig, progress: unknow
     writingModel,
     reviewModel: writingModel,
     analysisModel: writingModel,
+    getPersonalStyle: personalStyle
+      ? (novel: import('@/types/novel').Novel, chapterIndex: number) => useStyleLearningStore().personalStyleFor(novel,
+        novel.chapters.find(item => item.chapterIndex === chapterIndex - 1)?.content.slice(-800) || '')
+      : undefined,
     onReviewProgress: (_bookId: string, _chapterId: string, coverage: unknown) => progress.push(coverage),
     extractCandidates: async (input: { novel: import('@/types/novel').Novel; chapterId: string; model: ModelConfig; signal?: AbortSignal; requestLifecycle: import('@/services/ai').AiRequestLifecycle }) => {
       const chapter = input.novel.chapters.find(row => row.id === input.chapterId)
@@ -297,6 +311,7 @@ function summarize(phase: DesktopAutoWorkflowPhase, target: ResolvedTarget, run:
     requestCount: run.requests?.length || 0,
     requestCounts,
     fetchPhaseCounts: { ...stats.fetchPhaseCounts },
+    personalStyleRequests: stats.personalStyleRequests || 0,
     usedTokens: run.usedTokens || 0,
     draftCount: drafts.length,
     draftStages: drafts.map(draft => draft.stage),
@@ -306,10 +321,10 @@ function summarize(phase: DesktopAutoWorkflowPhase, target: ResolvedTarget, run:
   }
 }
 
-function runtimeAndProcessor(target: ResolvedTarget, progress: unknown[]) {
+function runtimeAndProcessor(target: ResolvedTarget, progress: unknown[], personalStyle = false) {
   const writingModel = desktopAutoFixtureModel()
   return {
-    processor: createAutonomousEmptyChapterProcessor(runtimeFor(target.novelId, writingModel, progress)),
+    processor: createAutonomousEmptyChapterProcessor(runtimeFor(target.novelId, writingModel, progress, personalStyle)),
     writingModel,
   }
 }
@@ -329,7 +344,7 @@ export async function write(input: DesktopAutoWorkflowInput | string): Promise<D
   const stats: FixtureStats = { fetchPhaseCounts: emptyPhaseCounts() }
   const restoreFetch = installDeterministicFetch(stats)
   try {
-    const { processor } = runtimeAndProcessor(target, progress)
+    const { processor } = runtimeAndProcessor(target, progress, normalized.personalStyle)
     const run = createAiRun({ id: normalized.runId, mode: 'autonomous', taskType: 'draft', targetId: target.novelId,
       chapterStart: target.chapterIndexes[0], chapterEnd: target.chapterIndexes[1], tokenBudget: 120000,
       requestLimit: 20, checkpointEvery: 1, now: new Date().toISOString() })

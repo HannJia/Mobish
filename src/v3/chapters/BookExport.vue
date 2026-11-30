@@ -34,11 +34,11 @@ async function exportBook() {
     await novels.flushPendingSaves()
     if (novel.value?.id !== owner) throw new Error('作品已切换，请重新选择要导出的作品。')
     const snapshot = JSON.parse(JSON.stringify(novel.value))
-    if (format === 'epub') await exportToEpub(snapshot)
-    else if (format === 'docx' || format === 'docx-body') await exportToDocx(snapshot, { bodyOnly: format === 'docx-body' })
-    else if (format === 'word' || format === 'word-body') exportToWordHtml(snapshot, { bodyOnly: format === 'word-body' })
-    else exportToTXT(snapshot, { bodyOnly: format === 'txt-body' })
-    toast('作品已导出')
+    const removed = format === 'epub' ? await exportToEpub(snapshot)
+      : format === 'docx' || format === 'docx-body' ? await exportToDocx(snapshot, { bodyOnly: format === 'docx-body' })
+        : format === 'word' || format === 'word-body' ? exportToWordHtml(snapshot, { bodyOnly: format === 'word-body' })
+          : exportToTXT(snapshot, { bodyOnly: format === 'txt-body' })
+    toast(removed ? `作品已导出，清理了 ${removed} 处隐形字符（只影响导出文件，正文不变）` : '作品已导出')
   } catch (cause) { exportError.value = errorText(cause, '导出失败，请重试。') }
   finally { exporting.value = false }
 }

@@ -1,7 +1,7 @@
 <template>
   <Teleport defer to="#v3-crumb">
     <router-link v-if="session.novel.value" class="crumb-link" to="/" :title="session.novel.value.title">《{{ session.novel.value.title }}》</router-link>
-    <template v-if="currentGroup"><span class="crumb-sep">/</span><span class="crumb-volume">{{ currentGroup.label }}</span></template>
+    <template v-if="currentGroup"><span class="crumb-sep crumb-volume-sep">/</span><span class="crumb-volume" :title="currentGroup.label">{{ currentGroup.label }}</span></template>
     <span class="crumb-sep">/</span><span class="crumb-b" :title="session.title.value">第{{ (session.chapter.value?.chapterIndex ?? 0) + 1 }}章 {{ chapterTitleForDisplay(session.title.value, session.chapter.value?.chapterIndex ?? 0) }}</span>
   </Teleport>
   <Teleport defer to="#v3-lifecycle">
@@ -129,6 +129,7 @@
         <router-link v-if="previousPendingCanon.route" class="m-btn xs" :to="previousPendingCanon.route">去确认上一章入典</router-link>
       </div>
       <div v-if="displayStatus === 'finalized'" class="write-banner finalized-banner"><V3Icon :name="locked ? 'lock' : 'check'" size="s" /><span>{{ locked ? '本章已锁定，正文只读。' : '本章已定稿。仍可修订，保存修改后需要重新审校。' }}</span></div>
+      <ImportSummaryBar :novel-id="novelId" />
       <section ref="paper" class="paper" :class="{ 'with-margins': showMargins, 'mobile-preview': mobilePreview }">
         <div v-if="mobilePreview" class="mobile-preview-bar" role="status">
           <span>手机阅读宽度预览（390px）· 便于检查段落长度与换行</span>
@@ -136,7 +137,7 @@
         </div>
         <header class="paper-head">
           <div class="paper-kicker" :aria-label="'第' + (session.chapter.value.chapterIndex + 1) + '章'">{{ chapterHeading(session.chapter.value.chapterIndex) }}</div>
-          <input v-model="session.title.value" class="chapter-title" :readonly="locked || busy" aria-label="章节标题" placeholder="章节标题" @blur="saveTitle">
+          <input v-model="session.title.value" class="chapter-title" :readonly="editorReadonly" aria-label="章节标题" placeholder="章节标题" @blur="saveTitle">
           <div class="paper-meta">
             <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} / {{ lengthPolicy.minWords }}–{{ lengthPolicy.maxWords }} 字</span>
             <span v-if="scenes.length"><V3Icon name="layers" size="s" />{{ scenes.length }} 个计划场景</span>
@@ -157,7 +158,7 @@
           </div>
         </div>
         <div ref="editorHost" class="editor-host" :style="typographyStyle">
-          <PlainTextEditor ref="editor" v-model="session.content.value" :readonly="locked || busy" :marks="ai.currentMarks.value" placeholder="从这里开始写下本章……" @selection="onSelection" @scroll="onEditorHostScroll" @mark-click="onMarkClick" @layout="scheduleMargins" @ready="revealRouteEvidence" />
+          <PlainTextEditor ref="editor" v-model="session.content.value" :readonly="editorReadonly" :marks="editorMarks" placeholder="从这里开始写下本章……" @selection="onSelection" @scroll="onEditorHostScroll" @mark-click="onMarkClick" @layout="scheduleMargins" @ready="revealRouteEvidence" />
         </div>
         <div v-if="showMargins" class="paper-margins" aria-label="页边批注与候选" :style="{ top: marginViewport.top + 'px', height: marginViewport.height + 'px' }">
           <button v-if="marginOff.above.length" type="button" class="margin-edge top" @click="revealMargin(marginOff.above[marginOff.above.length - 1])">↑ 上方还有 {{ marginOff.above.length }} 项</button>
@@ -246,10 +247,19 @@
           <div class="revision-diff"><del v-if="item.before">{{ item.before }}</del><ins>{{ item.after || '（删除此段）' }}</ins></div>
           <div class="finding-actions">
             <button class="m-btn xs zhu" type="button" :disabled="busy || locked || !item.current" @click="acceptRevision(item.id)">采纳入正文</button>
+            <button class="m-btn xs" type="button" :disabled="busy || locked || !item.current" title="先在下面改好这段候选文字，再采纳" @click="startEditAccept(item.id)">改后采纳</button>
             <button class="m-btn xs" type="button" :disabled="busy || locked" @click="regenerateRevision(item.id)">换一版</button>
             <button class="m-btn xs" type="button" :disabled="!item.current" @click="editor?.revealRange(item.start, item.end)">定位</button>
             <button v-if="parkedRevisions.has(item.id)" class="m-btn xs" type="button" @click="unparkRevision(item.id)">放回页边</button>
             <button class="m-btn xs" type="button" :disabled="busy" @click="rejectRevision(item.id)">不用</button>
+          </div>
+          <div v-if="editAccept?.id === item.id" class="edit-accept" role="group" aria-label="改后采纳">
+            <textarea v-model="editAccept.text" class="m-in" rows="5" aria-label="修改候选文字后采纳"></textarea>
+            <p class="m-muted m-tiny">只改这段候选文字；采纳后，「AI 原稿 → 你的改法」会记入文风学习。</p>
+            <div class="edit-accept-actions">
+              <button class="m-btn xs zhu" type="button" :disabled="busy || locked || !editAccept.text.trim()" @click="confirmEditAccept">采纳改后的文字</button>
+              <button class="m-btn xs" type="button" @click="editAccept = undefined">取消</button>
+            </div>
           </div>
         </article>
         <div class="candidate-section-title">故事变化 · 逐条确认后入典</div>
@@ -289,6 +299,13 @@
         <section v-if="session.chapter.value.sceneNotes?.length" class="context-section"><h4>本章笔记 · {{ session.chapter.value.sceneNotes.length }} 条</h4><article v-for="note in session.chapter.value.sceneNotes" :key="note.id" class="memory-scene"><strong>{{ note.title }}</strong><p class="memory-note-body">{{ note.content }}</p></article></section>
         <ChapterTimePanel :novel="session.novel.value" :chapter="session.chapter.value" :busy="busy" :save-content="session.saveNow" @saved="session.markChanged" />
         <div class="context-isolation"><V3Icon name="lock" size="s" /><span>伏笔与剧情记忆只取本章之前已确认的记录。</span></div>
+      </section>
+
+      <section v-else-if="activeTab === 'style'" id="desk-panel-style" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-style">
+        <StyleCheckPanel :novel-id="novelId" :chapter-id="chapterId" :content="session.stableContent.value" :model="styleCheckModel"
+          :style-rules="session.novel.value?.writingStyle.sampleRules || ''" :replacements="styleReplacements" :selection="selection"
+          :rewrite-disabled="busy || locked" @locate="range => editor?.revealRange(range.start, range.end)"
+          @rewrite="(range, instruction) => runStyleRewrite(range, instruction)" @marks="marks => { styleEditorMarks = marks }" />
       </section>
 
       <section v-if="chatMounted" v-show="activeTab === 'chat'" id="desk-panel-chat" class="desk-panel chat-panel" role="tabpanel" aria-labelledby="desk-tab-chat">
@@ -363,7 +380,12 @@ import V3Icon from '../components/V3Icon.vue'
 import GuideBeacon from '../components/GuideBeacon.vue'
 import { useOnboardingStore } from '@/stores/onboarding'
 import type { GuideBeaconId } from '@/services/onboardingGuide'
-import PlainTextEditor, { type SelectionInfo } from '../editor/PlainTextEditor.vue'
+import PlainTextEditor, { type EditorMark, type SelectionInfo } from '../editor/PlainTextEditor.vue'
+import StyleCheckPanel from './StyleCheckPanel.vue'
+import ImportSummaryBar from './ImportSummaryBar.vue'
+import { useStyleLearningStore } from '@/stores/styleLearning'
+import { revisionSegments } from '@/services/styleLearning'
+import { useConfigStore } from '@/stores/config'
 import BookChat from '@/v3/write/BookChat.vue'
 import CharacterDeskPanel from '@/v3/write/CharacterDeskPanel.vue'
 import EditorRecoveryPicker from '@/components/EditorRecoveryPicker.vue'
@@ -522,8 +544,8 @@ const completionOpen = ref(false), confirmationVersion = ref(''), completionDial
 const sealVisible = ref(false)
 let completionTrigger: HTMLElement | null = null
 let sealTimer: ReturnType<typeof setTimeout> | undefined
-type DeskTab = 'review' | 'candidate' | 'memory' | 'character' | 'chat'
-const deskTabIds: DeskTab[] = ['chat', 'character', 'memory', 'candidate', 'review']
+type DeskTab = 'review' | 'candidate' | 'memory' | 'character' | 'chat' | 'style'
+const deskTabIds: DeskTab[] = ['chat', 'character', 'memory', 'candidate', 'review', 'style']
 function routeTab(): DeskTab | undefined {
   const tab = route.query.tab
   if (tab === 'advisor') return 'chat'
@@ -541,6 +563,17 @@ const causalityCandidateId = ref('')
 const chatMounted = ref(activeTab.value === 'chat')
 watch(activeTab, tab => { if (tab === 'chat') chatMounted.value = true })
 const selection = ref({ start: 0, end: 0, text: '' })
+/** 文风体检的标注只在「文风」标签打开时叠加到稿纸上，避免与审校批注混在一起。 */
+const configStore = useConfigStore()
+const styleEditorMarks = ref<EditorMark[]>([])
+const editorMarks = computed(() => activeTab.value === 'style' && styleEditorMarks.value.length
+  ? [...ai.currentMarks.value, ...styleEditorMarks.value] : ai.currentMarks.value)
+const styleCheckModel = computed(() => configStore.getModelForTask('review') || configStore.getModelForTask('writing'))
+const styleLearning = useStyleLearningStore()
+const styleReplacements = computed(() => styleLearning.confirmedReplacements())
+async function runStyleRewrite(range: { start: number; end: number }, instruction: string) {
+  try { await proposeRevision('rewrite', instruction, range) } catch (cause) { ai.error.value = errorText(cause, String(cause)) }
+}
 const chatPrefill = ref('')
 const chatPrefillVersion = ref(0)
 const advisorSelection = computed(() => ({ selectionStart: selection.value.start, selectionEnd: selection.value.end }))
@@ -658,6 +691,12 @@ const pendingCandidates = computed(() => session.candidates.value.filter(row => 
 // 做修订；保存后由工作流重新要求审校并使旧记忆失效。只有明确锁定才禁用正文。
 const locked = computed(() => session.chapter.value?.status === 'locked')
 const busy = computed(() => ai.reviewBusy.value || ai.selectionBusy.value || ai.completeBusy.value || session.saving.value || decisionBusy.value || versionBusy.value)
+/**
+ * 正文和标题只在会改写或离开当前正文的操作期间只读（完成本章、恢复版本或草稿、采纳修订、切章、定稿）。
+ * 保存、选区 AI、全章审校期间照常可写：它们的结果按提交时的正文版本核对。
+ */
+const bodyBusy = ref(false)
+const editorReadonly = computed(() => locked.value || bodyBusy.value || ai.completeBusy.value || versionBusy.value)
 const primaryLabel = computed(() => session.workflow.value?.primary === 'finalize' ? '定稿' : session.workflow.value?.primary === 'complete' ? '完成本章' : '已定稿')
 const reviewCoverage = computed(() => ai.reviewCoverage.value || session.chapter.value?.contentReviewCoverage)
 const deskReview = computed(() => deriveDeskReview({ signature: session.reviewSignature.value, characters: session.content.value.length,
@@ -784,6 +823,7 @@ const tabs = computed(() => [
   { id: 'memory' as const, label: '记忆', count: 0 },
   { id: 'candidate' as const, label: '候选', count: pendingCandidates.value.length + revisionViews.value.length },
   { id: 'review' as const, label: '审校', count: openFindings.value.length },
+  { id: 'style' as const, label: '文风', count: 0 },
 ])
 function onTabKey(event: KeyboardEvent) {
   const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
@@ -901,14 +941,14 @@ async function addChapter() {
     if (!chapter) throw new Error('章节创建失败。')
     await novels.saveNovelNow(novelId.value)
     await router.push(`/write/${novelId.value}/${chapter.id}`)
-  })
+  }, true)
 }
 async function openChapter(id: string) {
   if (id === chapterId.value || busy.value) return
   await runDecision(async () => {
     if (!session.saved.value && !await session.saveNow()) return
     await router.push(`/write/${novelId.value}/${id}`)
-  })
+  }, true)
 }
 function openVersionPanel() {
   selectedVersionId.value = versionOptions.value[0]?.id || ''
@@ -967,7 +1007,7 @@ async function primaryAction() {
     else if (session.workflow.value?.primary === 'complete') await ai.completeChapter()
     finished = true
     finalized = session.chapter.value?.status === 'finalized'
-  })
+  }, true)
   if (!finished) return
   closeCompletion()
   if (finalized) {
@@ -1055,7 +1095,7 @@ async function regenerateRevision(id: string) {
   const instruction = [revisionInstructions.get(id), '请给出与上一版明显不同的写法。'].filter(Boolean).join('\n')
   await runDecision(async () => {
     await proposeRevision(mode, instruction, range)
-    await session.rejectRevision(id)
+    await session.rejectRevision(id, 'rerolled')
     revisionInstructions.delete(id)
   })
 }
@@ -1084,7 +1124,7 @@ function openSelectionDirections() {
   requestChatDirections(focus)
 }
 async function restoreDraft(draft: EditorDraft) {
-  await runDecision(async () => { await session.restoreDraft(draft); selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null })
+  await runDecision(async () => { await session.restoreDraft(draft); selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null }, true)
 }
 async function discardDraft(draft: EditorDraft) { await runDecision(() => session.discardDraft(draft)) }
 function showCandidate(id: string) {
@@ -1096,6 +1136,7 @@ function showCandidate(id: string) {
   })
 }
 function onMarkClick(id: string) {
+  if (id.startsWith('style:')) { showDesk('style'); return }
   const recordId = id.slice(2)
   let anchor: Anchor | null | undefined
   if (id.startsWith('f:')) {
@@ -1127,11 +1168,13 @@ function previewCandidate(candidate: CandidateChange) {
   const novel = session.novel.value
   return candidatePreview(candidate, novel?.characters || [], novel?.eventLog || [])
 }
-async function runDecision(action: () => Promise<unknown>) {
+/** lockBody：会改写或离开当前正文的操作，在第一次等待之前就锁住编辑器。 */
+async function runDecision(action: () => Promise<unknown>, lockBody = false) {
   if (decisionBusy.value) return
   decisionBusy.value = true
+  if (lockBody) bodyBusy.value = true
   try { await action() } catch (cause) { ai.error.value = errorText(cause, String(cause)) }
-  finally { decisionBusy.value = false }
+  finally { decisionBusy.value = false; bodyBusy.value = false }
 }
 async function resolveFinding(finding: ReviewFinding, status: 'accepted' | 'intentional' | 'deferred') { await runDecision(() => ai.resolveFinding(finding, status)) }
 async function acceptCandidate(candidate: CandidateChange) { await runDecision(async () => { await ai.acceptCandidate(candidate); activeTab.value = pendingCandidates.value.length ? 'candidate' : 'memory' }) }
@@ -1157,7 +1200,26 @@ async function acceptRevision(id: string) {
       revisionInstructions.delete(id)
       ai.statusText.value = '修订已采纳。改动处的批注待重审，其余批注仍在原处。'
     }
-  })
+  }, true)
+}
+/** 改后采纳：先改候选里 AI 生成的那段文字，再采纳。 */
+const editAccept = ref<{ id: string; text: string }>()
+function startEditAccept(id: string) {
+  const row = revisionMap.value[id]?.row
+  if (row) editAccept.value = { id, text: revisionSegments(row).aiText }
+}
+async function confirmEditAccept() {
+  const target = editAccept.value
+  if (!target) return
+  await runDecision(async () => {
+    if (!session.saved.value && !await session.saveNow()) return
+    if (await session.acceptRevision(target.id, target.text)) {
+      editAccept.value = undefined
+      selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null
+      revisionInstructions.delete(target.id)
+      ai.statusText.value = '已采纳改后的文字，改动处的批注待重审。'
+    }
+  }, true)
 }
 async function rejectRevision(id: string) {
   await runDecision(async () => { await session.rejectRevision(id); revisionInstructions.delete(id) })
@@ -1284,6 +1346,7 @@ const previousPendingCanon = computed(() => {
 .selection-tools { position: fixed; z-index: 60; display: flex; flex-wrap: wrap; width: max-content; box-sizing: border-box; align-items: center; justify-content: center; gap: 3px; padding: 5px 8px; border-radius: 8px; background: var(--rail); color: var(--rail-hi); box-shadow: var(--shadow-3); font: 12px/1.5 var(--f-ui); }
 .selection-tools > span { color: var(--rail-ink); font: 11px var(--f-num); padding: 0 6px; }.selection-tools button { padding: 6px 7px; border-radius: 4px; white-space: nowrap; }.selection-tools button:hover { background: #ffffff18; }.selection-tools button:disabled { opacity: .4; cursor: not-allowed; }.selection-tools i { height: 16px; border-left: 1px solid #ffffff30; margin: 0 3px; }
 .focus-hint { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); font-size: 13px; color: var(--ink-3); background: var(--paper); padding: 6px 12px; border-radius: 20px; box-shadow: var(--shadow-1); z-index: 30; }.is-focused .paper-margins { opacity: .4; transition: opacity .2s; }.is-focused .paper-margins:hover { opacity: 1; }
+.edit-accept { display: grid; gap: 6px; margin-top: 8px; }.edit-accept textarea { width: 100%; box-sizing: border-box; font: 14px/1.8 var(--f-serif); resize: vertical; }.edit-accept p { margin: 0; }.edit-accept-actions { display: flex; gap: 6px; }
 .candidate-section-title { font-size: 12px; color: var(--ink-3); margin: 18px 0 10px; }.revision-diff { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.8 var(--f-serif); max-height: 440px; overflow: auto; margin: 10px 0; }.revision-diff del { padding: 7px; background: var(--zhu-soft); margin-bottom: 8px; }.revision-diff ins { padding: 7px; }.revision-stale { color: var(--zhu) !important; font-size: 12px; line-height: 1.6; }
 .context-note { margin: 0 0 18px; font-size: 13px; color: var(--ink-3); line-height: 1.7; }.context-section { margin-bottom: 20px; }.context-section h4 { font: 600 12px var(--f-ui); color: var(--ink-3); margin: 0 0 10px; letter-spacing: .06em; }.memory-person { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); margin-bottom: 6px; }.memory-person > div { min-width: 0; }.memory-person strong { font-size: 13px; }.memory-person small { display: block; font-size: 13px; color: var(--ink-3); }.knowledge-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }.knowledge-chips span { padding: 2px 6px; font-size: 11px; background: var(--panel-2); color: var(--ink-3); border-radius: 4px; overflow-wrap: anywhere; }.knowledge-chips .knows { background: var(--qing-soft); color: var(--qing); }.knowledge-chips .suspects { background: var(--jin-soft); color: var(--jin); }.knowledge-chips .false_belief { background: var(--zi-soft); color: var(--zi); }.context-warning { font-size: 13px; color: var(--zi); }.memory-promise { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }.memory-promise i { background: var(--qing); }.memory-promise small { margin-left: auto; white-space: nowrap; color: var(--ink-4); font-size: 11px; }.memory-beat { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 8px 0; color: var(--ink-2); }.memory-beat .icon { color: var(--ink-4); margin-top: 3px; }.memory-scene { padding: 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; background: var(--paper); }.memory-scene.on { border-color: var(--zhu); }.memory-scene p { margin: 5px 0; color: var(--ink-2); }.memory-scene small { color: var(--ink-3); }.context-isolation { display: flex; gap: 8px; padding: 10px; border: 1px dashed var(--line-2); border-radius: 8px; font-size: 13px; color: var(--ink-3); line-height: 1.65; }.memory-panel :deep(.time-box) { margin: 0 0 18px; }.m-link { color: var(--dai); text-decoration: none; font-size: 13px; }.panel-title .m-link { display: inline-flex; align-items: center; }
 .completion-overlay .gate-list { padding: 0; }.completion-overlay .gate-row { grid-template-columns: 9px 110px 1fr; }.completion-changes { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }.completion-changes h4 { margin: 0 0 8px; font: 600 14px var(--f-serif); }.completion-changes p { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.65; }.completion-changes .m-tag { flex: none; margin-top: 1px; }.completion-note { padding: 10px; background: var(--panel); color: var(--ink-3); font-size: 12px; line-height: 1.7; }
@@ -1391,9 +1454,15 @@ const previousPendingCanon = computed(() => {
 .candidate .quote { margin: 6px 0 8px !important; padding: 6px 10px; background: var(--panel); border-left-color: var(--zhu-mid); border-radius: 0 4px 4px 0; font: 13px/1.7 var(--f-serif); }
 .write-loading, .write-error { padding: 60px; color: var(--ink-2); }.write-error { color: var(--zhu); }.write-toast { position: fixed; right: 24px; bottom: 52px; z-index: 30; display: flex; align-items: center; gap: 10px; max-width: 520px; padding: 10px 14px; background: var(--rail); color: var(--rail-hi); border-radius: 8px; box-shadow: var(--shadow-3); font-size: 12.5px; }
 @media (min-width: 1600px) { .write-page { --side-w: 248px; --desk-w: 410px; }.write-page.no-side { --side-w: 0px; }.write-page.no-desk { --desk-w: 0px; }.paper { --paper-inset: 64px; --margin-w: 214px; padding-left: 64px; } }
-@media (max-width: 1120px) { .write-page { --desk-w: 340px; }.write-page.no-desk { --desk-w: 0px; }.top-save { font-size: 0; gap: 0; }.top-save i { margin: 0; }.top-gate-status { display: none; }.crumb-volume { display: none; } }
+@media (max-width: 1280px) {
+  .top-save { font-size: 0; gap: 0; }
+  .top-save i { margin: 0; }
+  .lifecycle { gap: 3px; }
+  .lc-bar { width: 6px; }
+}
+@media (max-width: 1120px) { .write-page { --desk-w: 340px; }.write-page.no-desk { --desk-w: 0px; }.top-gate-status { display: none; }.crumb-volume, .crumb-volume-sep { display: none; } }
 @media (min-width: 801px) and (max-width: 1000px) { .write-page:not(.no-desk) .paper { --margin-w: 0px; }.write-page:not(.no-desk) .paper::before, .write-page:not(.no-desk) .paper-mnote, .write-page:not(.no-desk) .paper-margins { display: none; }.write-page:not(.no-desk) .paper :deep(.pte-doc) { padding-right: 0; } }
-@media (max-width: 800px) { .write-page { --side-w: 0px; --desk-w: 0px; }.desk-side { grid-area: auto; position: absolute; z-index: 25; right: 0; top: 0; bottom: 0; width: min(390px, 88%); box-shadow: var(--shadow-3); }.tree-side { grid-area: auto; position: absolute; z-index: 26; left: 0; top: 0; bottom: 0; width: 235px; box-shadow: var(--shadow-3); }.write-main { padding: 18px 16px 24px; }.paper { --paper-inset: 32px; --margin-w: 170px; padding-left: 32px; padding-top: 40px; }.paper-meta { gap: 5px 8px; }.chapter-title { font-size: 26px; }.gate-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }.lifecycle { gap: 3px; }.lc-bar { width: 6px; } }
+@media (max-width: 800px) { .write-page { --side-w: 0px; --desk-w: 0px; }.desk-side { grid-area: auto; position: absolute; z-index: 25; right: 0; top: 0; bottom: 0; width: min(390px, 88%); box-shadow: var(--shadow-3); }.tree-side { grid-area: auto; position: absolute; z-index: 26; left: 0; top: 0; bottom: 0; width: 235px; box-shadow: var(--shadow-3); }.write-main { padding: 18px 16px 24px; }.paper { --paper-inset: 32px; --margin-w: 170px; padding-left: 32px; padding-top: 40px; }.paper-meta { gap: 5px 8px; }.chapter-title { font-size: 26px; }.gate-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .paper { --paper-inset: 24px; --margin-w: 0px; padding: 30px 24px 40px; min-height: 0 !important; }.paper::before, .paper-mnote, .paper-margins { display: none; }.write-main { padding: 12px 10px 20px; }.paper :deep(.pte-doc) { padding-right: 0; }.top-save { display: none; }.top-sep, .top-review-btn { display: none; }.mode-info { display: none; }.selection-tools { flex-wrap: wrap; height: auto; padding: 6px; }.selection-tools span { display: none; }.completion-overlay .m-modal-f { flex-wrap: wrap; }.completion-overlay .m-modal-f .l { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .chapter-seal { animation: none; }.margin-note:hover { transform: none; } }
 </style>

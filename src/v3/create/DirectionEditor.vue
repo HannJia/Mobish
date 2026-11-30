@@ -37,8 +37,13 @@
 
     <!-- 2. 故事骨架阶段（含空白起步/手动大纲或方案对照/泳道/方案台） -->
     <template v-else-if="showSkeleton">
-      <div v-if="generationBusy && !skeletonGeneration" class="ready-outline-bar">
-        <button type="button" class="m-btn" @click="cancelGeneration"><V3Icon name="stop" size="s" />停止生成并保留输出</button>
+      <!-- 点「按已确认方向生成大纲」后、首段内容到达前：方案对照区中央的等待提示。首段到达后切到大纲页，由那里的停止按钮接管。 -->
+      <div v-if="generationBusy && !skeletonGeneration" class="outline-wait" role="dialog" aria-modal="false" aria-labelledby="outline-wait-title">
+        <div class="outline-wait-card">
+          <p id="outline-wait-title" class="outline-wait-title" role="status"><i class="outline-wait-spin" aria-hidden="true" />正在生成大纲</p>
+          <p class="outline-wait-hint">按已确认的方向生成，模型开始输出后会自动切到大纲页。</p>
+          <button type="button" class="m-btn" @click="cancelGeneration"><V3Icon name="stop" size="s" />停止生成</button>
+        </div>
       </div>
       <StorySkeletonPicker v-if="creationDraft" ref="skeletonPicker"
         :skeletons="skeletonOptions" :selected-id="selectedSkeletonId"
@@ -372,6 +377,7 @@ function reopenSkeleton() {
 defineExpose({ reopenContract, reopenSkeleton })
 
 const streamContent = ref('')
+const streamingOutline = ref('')
 const isDone = ref(false)
 const skeletonPicker = ref<InstanceType<typeof StorySkeletonPicker>>()
 const hasError = ref(false)
@@ -379,7 +385,8 @@ const errorMessage = ref('')
 const acceptingOutline = ref(false)
 const editingOutline = ref(false)
 const viewingSkeleton = ref(false)
-const showSkeleton = computed(() => viewingSkeleton.value || (!isDone.value && !streamContent.value && !editingOutline.value))
+const showSkeleton = computed(() => !streamingOutline.value
+  && (viewingSkeleton.value || (!isDone.value && !streamContent.value && !editingOutline.value)))
 const hasOutlineForDirection = computed(() => {
   const outlineSkeletonId = creationDraft.value?.outlineCandidate?.skeletonId
   return isDone.value && (!outlineSkeletonId || outlineSkeletonId === selectedSkeleton.value?.id)
@@ -532,7 +539,7 @@ async function retryRecoverySaves() {
 function cancelGeneration() { abortController?.abort(new DOMException('作者停止生成', 'AbortError')) }
 
 // Markdown 渲染
-const visibleOutlineContent = computed(() => sanitizeOutlineContent(streamContent.value))
+const visibleOutlineContent = computed(() => streamingOutline.value || sanitizeOutlineContent(streamContent.value))
 const outlineSections = computed(() => splitOutlineTitleSection(visibleOutlineContent.value))
 const renderedContent = computed(() => renderMd(outlineSections.value.body))
 const refreshedTitles = ref<TitleSuggestion[]>()
@@ -881,6 +888,7 @@ async function startGenerate() {
       onChunk: chunk => {
         generated += chunk
         // Keep the existing candidate visible until a complete replacement is saved.
+        if (!isDone.value) streamingOutline.value = sanitizeOutlineContent(generated)
         if (!outlineCheckpointTimer) outlineCheckpointTimer = setTimeout(() => {
           outlineCheckpointTimer = undefined
           void saveOutlinePartial().catch(() => abortController?.abort())
@@ -914,6 +922,7 @@ async function startGenerate() {
       catch (error) { if (!disposed) { hasError.value = true; errorMessage.value = '这部分大纲还没保存成功：' + safeAiErrorMessage(error) } }
     }
     if (activity) finishAiActivity(activity)
+    streamingOutline.value = ''
     generationBusy.value = false
     if (disposed && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
   }
@@ -1340,18 +1349,33 @@ onUnmounted(() => {
 .m-btn.zhu-outline { border-color: var(--zhu); color: var(--zhu); background: var(--paper); font-weight: 600; }
 .m-btn.zhu-outline:hover:not(:disabled) { background: var(--zhu-soft); }
 
-.ready-outline-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
+.generate-page { position: relative; }
+.outline-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--paper) 62%, transparent);
+}
+.outline-wait-card {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(360px, 100%);
+  padding: 22px 24px 18px;
+  border: 1px solid var(--line-2);
   border-radius: 10px;
   background: var(--paper);
-  font-size: 13px;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 14%, transparent);
+  text-align: center;
 }
+.outline-wait-title { display: inline-flex; align-items: center; gap: 10px; margin: 0; font: 600 17px var(--f-serif); color: var(--ink); }
+.outline-wait-spin { width: 18px; height: 18px; flex: none; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--zhu); animation: spin .9s linear infinite; }
+.outline-wait-hint { margin: 0; color: var(--ink-3); font-size: 13px; line-height: 1.6; }
+@media (prefers-reduced-motion: reduce) { .outline-wait-spin { animation-duration: 2.4s; } }
+
 .skeleton-start { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 12px 4px 20px; }
 .skeleton-start-head { text-align: center; }
 .skeleton-start-head h3 { margin: 0 0 8px; font: 600 22px var(--f-serif); letter-spacing: .06em; }

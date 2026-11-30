@@ -33,6 +33,42 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+describe('写作技能', () => {
+  it('adds the enabled built-in prose checklist when loading legacy settings', async () => {
+    local.setItem('mojian-v3-config', JSON.stringify({ models: [], assignments: {}, skills: [] }))
+    const store = useConfigStore()
+    expect(await store.loadConfig()).toBe(true)
+    expect(store.skills.find(skill => skill.id === 'builtin-prose-style')).toMatchObject({
+      name: '文风清单（内置）', task: 'writing', enabled: true, builtIn: true,
+    })
+  })
+
+  it('preserves author edits to the checklist on reload', async () => {
+    const store = useConfigStore()
+    store.updateSkill('builtin-prose-style', { instructions: '作者自己的文风规则。', enabled: false })
+    await store.flushPendingSaves()
+    setActivePinia(createPinia())
+    const restored = useConfigStore()
+    expect(await restored.loadConfig()).toBe(true)
+    expect(restored.skills.find(skill => skill.id === 'builtin-prose-style')).toMatchObject({
+      instructions: '作者自己的文风规则。', enabled: false,
+    })
+  })
+
+  it('persists an imported skill and sends only the first 4000 of its 5000 characters', async () => {
+    const store = useConfigStore()
+    const instructions = '字'.repeat(4000) + '后'.repeat(1000)
+    const skill = store.importSkill({ name: '导入规则', description: '说明', instructions }, 'writing')
+    expect(skill).toMatchObject({ task: 'writing', builtIn: false, enabled: true, instructions })
+    await store.flushPendingSaves()
+    setActivePinia(createPinia())
+    const restored = useConfigStore()
+    expect(await restored.loadConfig()).toBe(true)
+    expect(restored.skills.find(item => item.id === skill.id)).toEqual(skill)
+    expect(restored.getSkillPrompt('writing').split('\n\n').pop()).toBe('【导入规则】\n' + '字'.repeat(4000))
+  })
+})
+
 describe('模型密钥存储', () => {
   it('defaults PDF vision to off for new and legacy configurations and persists explicit choices', async () => {
     const store = useConfigStore()

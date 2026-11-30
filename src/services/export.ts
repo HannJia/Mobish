@@ -3,6 +3,7 @@ import type { Novel } from '@/types/novel'
 import { escapeHtml, renderMd } from '@/utils/markdown'
 import { formatChatReply, chatSourceTitle } from '@/utils/chatPresentation'
 import { safeSourceUrl } from '@/services/chatSearch'
+import { cleanNovelForExport } from './invisibleChars'
 
 // Export only the creative discussion archive, never assistant chat, credentials,
 // manuscript or current settings that could be mistaken for the original proposal.
@@ -35,7 +36,8 @@ export function exportInspirationArchive(novel: Novel, format: 'markdown' | 'jso
 }
 
 // 导出为 TXT 文本
-export function exportToTXT(novel: Novel, options: { bodyOnly?: boolean } = {}): void {
+export function exportToTXT(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): number {
+  const { novel, removed } = cleanNovelForExport(sourceNovel)
   const lines: string[] = []
   
   // 标题和基本信息
@@ -82,10 +84,12 @@ export function exportToTXT(novel: Novel, options: { bodyOnly?: boolean } = {}):
 
   const text = lines.join('\n')
   downloadFile(`${novel.title}.txt`, text, 'text/plain;charset=utf-8')
+  return removed
 }
 
 // Word-compatible HTML, deliberately labelled .doc (not a DOCX archive).
-export function exportToWordHtml(novel: Novel, options: { bodyOnly?: boolean } = {}): void {
+export function exportToWordHtml(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): number {
+  const { novel, removed } = cleanNovelForExport(sourceNovel)
   const html: string[] = []
   
   html.push(`<!DOCTYPE html><html><head><meta charset="utf-8">`)
@@ -134,6 +138,7 @@ export function exportToWordHtml(novel: Novel, options: { bodyOnly?: boolean } =
   const content = html.join('\n')
   // 使用 Word 兼容的 MIME 类型
   downloadFile(`${novel.title}.doc`, content, 'application/msword')
+  return removed
 }
 
 // 通用下载函数
@@ -153,7 +158,8 @@ function downloadFile(filename: string, content: string, mimeType: string): void
 }
 
 // 导出为 EPUB（纯前端，使用 JSZip）
-export async function exportToEpub(novel: Novel): Promise<void> {
+export async function exportToEpub(sourceNovel: Novel): Promise<number> {
+  const { novel, removed } = cleanNovelForExport(sourceNovel)
   // 动态加载 JSZip
   const JSZip = (await import('jszip')).default
   const zip = new JSZip()
@@ -250,6 +256,7 @@ ${tocItems}
   // 生成并下载
   const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/epub+zip' })
   downloadBlob(`${novel.title}.epub`, blob)
+  return removed
 }
 
 // XML 转义

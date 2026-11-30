@@ -15,6 +15,8 @@ import { buildChapterReviewInput, mergeLocalChapterReview } from './chapterRevie
 import { ChapterReviewCoverageError } from './chapterReviewCoverage'
 import { buildAutonomousDraftNovel } from './autonomousDrafts'
 import { structuredOutputDiagnostic } from './aiDiagnostics'
+import { cleanInvisibleChars } from './invisibleChars'
+import { appendPersonalStyle } from './stylePersonalization'
 
 export interface AutonomousChapterRuntime {
   novelId: string
@@ -23,6 +25,7 @@ export interface AutonomousChapterRuntime {
   getCreationDraft?: () => CreationDraft | undefined
   getCanonMutations?: () => CanonMutationRecord[]
   getStoryMemories?: () => StoryMemoryRecord[]
+  getPersonalStyle?: (novel: Novel, chapterIndex: number) => string
   writingModel: ModelConfig
   reviewModel: ModelConfig
   analysisModel?: ModelConfig
@@ -77,19 +80,21 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       let context = buildWritingContext(novel, target, runtime.writingModel.contextWindow, runtime.getCreationDraft?.(), runtime.getCanonMutations?.(), runtime.getStoryMemories?.())
       context = await augmentWritingContextWithVectorMemory(novel, target, context, undefined, runtime.getStoryMemories)
       ensureCurrent(); signal?.throwIfAborted()
+      const messages = buildChapterPrompt(novel, context.outlineContext, context.chapterGuidance || '第' + (chapterIndex + 1) + '章', context.previousSummary, context.lastParagraph, '', buildChapterFactCard(novel, target, context))
       const result = await callAI({ model: runtime.writingModel, skillTask: 'writing', taskName: '自动写作第' + (chapterIndex + 1) + '章',
-        messages: buildChapterPrompt(novel, context.outlineContext, context.chapterGuidance || '第' + (chapterIndex + 1) + '章', context.previousSummary, context.lastParagraph, '', buildChapterFactCard(novel, target, context)),
+        messages: appendPersonalStyle(messages, runtime.getPersonalStyle?.(novel, chapterIndex)),
         maxTokens: chapterOutputTokenBudget(runtime.writingModel.maxTokens, resolveChapterLengthPolicy(novel.chapterLengthPolicy).targetWords),
         stream: true, onChunk: () => {}, signal, noAutomaticRetry: true, requestLifecycle: requestLifecycle('writing') })
-      if (!result.content.trim()) return { status: 'needs_author', message: '模型没有返回可保存的正文（' + structuredOutputDiagnostic(result) + '）' }
+      const content = cleanInvisibleChars(result.content).text
+      if (!content.trim()) return { status: 'needs_author', message: '模型没有返回可保存的正文（' + structuredOutputDiagnostic(result) + '）' }
       ensureCurrent()
       const now = new Date().toISOString()
       // Once generated, bind the candidate's actual slices rather than the formerly empty chapter.
       const candidateView = { ...novel, chapters: novel.chapters.map(row => row.id === chapter.id
-        ? { ...row, content: result.content, summary: '', summarySource: undefined } : row) }
+        ? { ...row, content, summary: '', summarySource: undefined } : row) }
       const candidateVersion = version(candidateView)
       const generationFinishReason = result.finishReason && result.finishReason !== 'stop' ? result.finishReason : undefined
-      await persist({ id: getRun().id + ':draft:' + chapter.id, chapterId: chapter.id, chapterIndex, baseContent: base, content: result.content,
+      await persist({ id: getRun().id + ':draft:' + chapter.id, chapterId: chapter.id, chapterIndex, baseContent: base, content,
         contextVersion: candidateVersion, status: 'pending', stage: 'generated', generationFinishReason, createdAt: now, updatedAt: now, history: [] })
       planningVersion = candidateVersion
       signal?.throwIfAborted()

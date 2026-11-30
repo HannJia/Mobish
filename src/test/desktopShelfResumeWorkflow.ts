@@ -22,6 +22,8 @@ export async function seedDesktopShelfResumeWorkflow() {
   })
   if (!chapter) throw new Error('书架导航夹具无法创建章节。')
 
+  // 11-26 起书架把「创建中」的作品送回创作流程；本验收针对已在写作的作品，显式设为 writing。
+  novel.status = 'writing'
   const updatedAt = '2026-11-13T00:00:00.000Z'
   chapter.updatedAt = updatedAt
   novel.updatedAt = updatedAt

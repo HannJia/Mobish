@@ -2,6 +2,7 @@
 // 结构：书名（标题）→ 简介、总纲（可选）→ 每章一个“标题 1”并另起一页，正文段落首行缩进两字。
 import type { Novel } from '@/types/novel'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
+import { cleanNovelForExport } from './invisibleChars'
 
 // XML 1.0 不允许的控制字符要去掉，否则 Word 打不开
 const INVALID_XML = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g
@@ -97,7 +98,8 @@ export async function buildDocx(novel: Novel, options: { bodyOnly?: boolean } = 
   return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', compression: 'DEFLATE' })
 }
 
-export async function exportToDocx(novel: Novel, options: { bodyOnly?: boolean } = {}): Promise<void> {
+export async function exportToDocx(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): Promise<number> {
+  const { novel, removed } = cleanNovelForExport(sourceNovel)
   const blob = await buildDocx(novel, options)
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -107,4 +109,5 @@ export async function exportToDocx(novel: Novel, options: { bodyOnly?: boolean }
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
+  return removed
 }

@@ -808,7 +808,7 @@ function createWindow() {
                   await deep.applyV3DeepVisualState(${JSON.stringify(fixture.novelId)}, ${JSON.stringify(state)})
                   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
                   if (${JSON.stringify(route)} === 'write') {
-                    const action = document.querySelector('.chapter-gate .gate-actions button.zhu')
+                    const action = document.querySelector('.top-gate-status:not([disabled])') // 11-26 起核对入口移到顶栏；状态按钮在任何门槛状态下都能打开核对弹窗
                     if (!action) throw new Error('写作台未找到定稿核对按钮：' + ${JSON.stringify(state)})
                     action.click()
                     for (let attempt = 0; attempt < 80 && !document.querySelector('.completion-overlay'); attempt++) await new Promise(resolve => setTimeout(resolve, 25))
@@ -840,7 +840,7 @@ function createWindow() {
           if (!isDev || (workflowKind === 'selection'
             ? workflow !== 'selection'
             : !['write', 'reopen', 'verify-stale'].includes(workflow))) throw new Error('Unsupported development smoke workflow')
-          if (!['integrated', 'creation', 'selection'].includes(workflowKind)) throw new Error('Unsupported development smoke workflow kind')
+          if (!['integrated', 'creation', 'selection', 'batch'].includes(workflowKind)) throw new Error('Unsupported development smoke workflow kind')
           mainWindow.showInactive()
           if (workflowKind === 'selection') {
             const states = []

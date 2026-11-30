@@ -51,6 +51,22 @@ describe('buildCreationOutlineImport', () => {
     expect(second.volumes[0].id).toBe(first.volumes[0].id)
   })
 
+  it('matches a title that differs only by a zero-width space', () => {
+    const outline = '## 第一卷：启程\n主题：调查'
+    const [volume] = buildCreationOutlineImport(makeNovel(), outline).volumes
+    const novel = makeNovel({ volumes: [{ ...volume, id: 'volume-author', title: '第一卷：启\u200B程' }] })
+
+    expect(buildCreationOutlineImport(novel, outline).volumes[0].id).toBe('volume-author')
+  })
+
+  it('keeps titles that differ by an ideographic variation selector distinct', () => {
+    const outline = '## 第一卷：启程\n主题：调查'
+    const [volume] = buildCreationOutlineImport(makeNovel(), outline).volumes
+    const novel = makeNovel({ volumes: [{ ...volume, id: 'volume-author', title: '第一卷：启\u{E0100}程' }] })
+
+    expect(buildCreationOutlineImport(novel, outline).volumes[0].id).not.toBe('volume-author')
+  })
+
   it('does not mutate the input novel', () => {
     const novel = makeNovel({ volumes: [{ id: 'volume-1', volumeIndex: 0, title: '第一卷：旧名', theme: '作者主题', summary: '作者摘要', keyTurningPoints: '', characterChanges: '', estimatedChapters: 1, estimatedWordCount: 1 }] })
     const before = JSON.stringify(novel)

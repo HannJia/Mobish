@@ -62,10 +62,10 @@ export interface BreakdownJob {
 
 export const EMPTY_BREAKDOWN_USAGE: BreakdownUsage = { input: 0, output: 0, charged: 0, estimated: false }
 
-export function breakdownRequestEstimate(messages: ChatMessage[]) {
+export function breakdownRequestEstimate(messages: ChatMessage[], output = BREAKDOWN_OUTPUT_TOKENS) {
   // Conservative estimate for CJK and mixed prose without assuming a provider tokenizer.
   const input = messages.reduce((sum, item) => sum + [...item.content.replace(/[\x00-\x7f]+/g, run => ' '.repeat(Math.ceil(run.length / 2)))].length + 12, 24)
-  return { input, output: BREAKDOWN_OUTPUT_TOKENS, charged: input + BREAKDOWN_OUTPUT_TOKENS, estimated: true }
+  return { input, output, charged: input + output, estimated: true }
 }
 
 export function breakdownUsage(result: ChatCompletionResult | undefined, estimate: BreakdownUsage): BreakdownUsage {
@@ -165,7 +165,7 @@ export function breakdownReportInput(job: BreakdownJob, source: BreakdownSource,
     })
     entries.push({ section: sections.get(item.unit.part.sectionKey), title: card.title,
       explanation: card.interpretation.slice(0, 120), evidence })
-    if (breakdownRequestEstimate(messages()).charged > tokenLimit) {
+    if (breakdownRequestEstimate(messages(), BREAKDOWN_OUTPUT_TOKENS).charged > tokenLimit) {
       entries.pop()
       used.forEach(id => references.delete(id))
       break

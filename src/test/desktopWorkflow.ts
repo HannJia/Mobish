@@ -152,7 +152,9 @@ async function verifyContractRecovery(novelId: string) {
     const input = document.querySelector<HTMLTextAreaElement>('[aria-label="探索对话输入"]')
     return input?.value === contractRecoveryInput && !input.disabled
   }, 'Contract recovery not restored in the creation page')
-  assert(document.querySelector('.confirmation-count')?.textContent?.includes('8 / 8'), 'Restored card count not visible')
+  // 契约从 1.1.8 起是 9 张卡；按实际卡片数核对，避免卡片增减后断言过时。
+  const cardCount = `${contractCards.length} / ${contractCards.length}`
+  assert(document.querySelector('.confirmation-count')?.textContent?.includes(cardCount), 'Restored card count not visible: ' + document.querySelector('.confirmation-count')?.textContent)
   assert(document.querySelector('.explore')?.textContent?.includes('本轮中断'), 'Interrupted conversation not shown')
   const restored = workspace.getCreationDraft(novelId)?.editorDrafts?.find(item => item.id === recovery.id)
   assert(restored?.baseline === baseline, 'Reopening rebound the recovery baseline')
@@ -208,9 +210,10 @@ function installSyntheticModel() {
   return phases
 }
 
-export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-stale', kind: 'integrated' | 'creation' = 'integrated') {
+export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-stale', kind: 'integrated' | 'creation' | 'batch' = 'integrated') {
   assert(import.meta.env.DEV && window.electronAPI?.projectRequest, 'Requires the development desktop and real project IPC')
   if (kind === 'creation') return (await import('./desktopCreationWorkflow')).runDesktopCreationWorkflow(phase)
+  if (kind === 'batch') return (await import('./desktopBatchWorkflow')).runDesktopBatchWorkflow(phase)
   // The preceding IPC smoke deliberately appends an unchanged snapshot outside
   // the renderer cache. Reconcile its revision before testing application writes.
   await readProjectLibrary(true)

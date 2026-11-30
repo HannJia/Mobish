@@ -94,7 +94,7 @@ http.createServer((request, response) => {
       else if (system.includes('作者的新书策划搭档')) content = promptText.includes('滚动阅读回归') ? longReply
         : `可以围绕第一笔订单的诚信选择展开。陈安不重生，也不使用系统。你更想写修理铺还是小型工厂？\n\n当前模拟模型：${payload.model}。`
       else if (system.includes('本轮未启用联网搜索')) content = `这是普通对话的本地模拟回复，本轮没有调用搜索工具。\n\n当前模拟模型：${payload.model}。`
-      else if (system.includes('将作者对话整理')) content = JSON.stringify(settings)
+      else if (system.includes('整理为小说设定')) content = JSON.stringify(settings)
       else if (system.includes('中文网络小说的起名编辑')) content = JSON.stringify({ titles: [
         { title: '旧厂新路', reason: '围绕老工厂的创业转折' },
         { title: '第一张订单', reason: '突出开篇的两难选择' },

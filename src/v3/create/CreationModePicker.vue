@@ -17,10 +17,10 @@
       <legend>作品创建起点</legend>
       <div class="choice-grid">
         <label v-for="option in setupOptions" :key="option.value" class="mode-option"
-          :class="{ selected: setupMethod === option.value }">
+          :class="{ selected: isSelected(option.value) }">
           <input type="radio" name="creation-setup-method" :value="option.value"
-            :checked="setupMethod === option.value" :disabled="disabled"
-            @change="emit('update:setupMethod', option.value)" />
+            :checked="isSelected(option.value)" :disabled="disabled"
+            @change="choose(option.value)" />
           <span class="mode-icon" aria-hidden="true"><V3Icon :name="option.icon" size="l" /></span>
           <span><strong>{{ option.label }}</strong><small>{{ option.description }}</small></span>
         </label>
@@ -29,21 +29,22 @@
     <div class="choice-actions">
       <p class="choice-summary" aria-live="polite">
         {{ writingMode === 'ai' ? 'AI 模式' : '作者主笔 · 写作辅助' }}
-        ＋ {{ setupOptions.find(option => option.value === setupMethod)?.label || '请选择创建起点' }}
+        ＋ {{ setupOptions.find(option => isSelected(option.value))?.label || '请选择创建起点' }}
       </p>
-      <button id="start-creation-btn" type="button" class="m-btn" :disabled="disabled || !writingMode || !setupMethod"
-        @click="emit('start')">
-        {{ setupMethod === 'inspiration' ? '进入灵感对话 →' : setupMethod === 'outline' ? '读取或粘贴大纲 →' : setupMethod === 'blank' ? '准备空白作品 →' : setupMethod === 'custom' ? '填写小说设定 →' : '选择后继续' }}
+      <button id="start-creation-btn" type="button" class="m-btn" :disabled="disabled || !writingMode || (!setupMethod && !importing)"
+        @click="importing ? emit('import') : emit('start')">
+        {{ importing ? '选择作品文件 →' : setupMethod === 'inspiration' ? '进入灵感对话 →' : setupMethod === 'outline' ? '读取或粘贴大纲 →' : setupMethod === 'blank' ? '准备空白作品 →' : setupMethod === 'custom' ? '填写小说设定 →' : '选择后继续' }}
       </button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import type { CreationSetupMethod } from '@/types/creationEntry'
 
-defineProps<{
+const props = defineProps<{
   writingMode?: 'ai' | 'manual'
   setupMethod: CreationSetupMethod | null
   disabled?: boolean
@@ -52,7 +53,16 @@ const emit = defineEmits<{
   'update:writingMode': [mode: 'ai' | 'manual']
   'update:setupMethod': [method: CreationSetupMethod]
   start: []
+  /** 「导入已有作品续写」只是导航入口，不写进创建方式，避免旧客户端严格校验的 CreationSetupMethod 出现新值。 */
+  import: []
 }>()
+const importing = ref(false)
+type SetupChoice = CreationSetupMethod | 'import'
+function isSelected(value: SetupChoice) { return value === 'import' ? importing.value : !importing.value && props.setupMethod === value }
+function choose(value: SetupChoice) {
+  importing.value = value === 'import'
+  if (value !== 'import') emit('update:setupMethod', value)
+}
 const writingOptions = [
   { value: 'manual' as const, label: '作者主笔 · 写作辅助', icon: 'edit' as const, description: '默认由你写正文，按需使用 AI 提供思路、规划和审查。' },
   { value: 'ai' as const, label: 'AI 模式', icon: 'spark' as const, description: '允许 AI 生成候选正文，由你编辑、调整和确认。' },
@@ -60,6 +70,7 @@ const writingOptions = [
 const setupOptions = [
   { value: 'inspiration' as const, label: '灵感对话 · 输入你的想法', icon: 'bulb' as const, description: '写下一个想法即可开始契约，也可继续已有灵感讨论。' },
   { value: 'outline' as const, label: '已有大纲文件 / 粘贴', icon: 'sliders' as const, description: '本地读取 TXT、Markdown、DOCX，预览编辑并保存为候选。' },
+  { value: 'import' as const, label: '导入已有作品续写', icon: 'file' as const, description: '导入自己写了一半的小说（TXT、Markdown、DOCX、EPUB、PDF、HTML），自动分章后接着写下一章。' },
   { value: 'blank' as const, label: '空白模板', icon: 'edit' as const, description: '无需模型或预设题材，从空白作品契约手工设计。' },
   { value: 'custom' as const, label: '自选设定', icon: 'sliders' as const, description: '保留详细类型、人物、世界和风格设置，再确认作品契约。' },
 ]
@@ -87,7 +98,7 @@ const setupOptions = [
 .creation-mode-picker { margin: 0 auto; box-sizing: border-box; width: 100%; overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; max-width: none; overflow: visible; padding: 0; }
 .picker-intro { line-height: 1.75; font-size: 15px; color: var(--ink-2); margin: 0 0 32px; display: none; }.choice-group { border: 0; padding: 0; min-width: 0; margin: 0; }
 .origin-choice { order: 1; }.origin-choice legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.origin-choice .choice-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.origin-choice .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .origin-choice .mode-option { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 24px; position: relative; }
 .mode-option { cursor: pointer; border: 1px solid var(--line-2); padding: 20px 18px; gap: 12px; align-items: start; grid-template-columns: auto auto minmax(0, 1fr); display: grid; border-color: var(--line); border-radius: var(--r-m); background: var(--paper); transition: border-color .2s, box-shadow .2s; }
 .mode-option:hover { border-color: var(--ink-3); box-shadow: var(--shadow-1); }

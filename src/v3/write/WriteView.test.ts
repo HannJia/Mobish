@@ -69,6 +69,7 @@ async function mountDesk(query: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.removeItem("mojian-style-ignored-terms-v1")
   document.body.innerHTML = ['v3-crumb', 'v3-lifecycle', 'v3-tools', 'v3-view-tools', 'v3-status'].map(id => `<div id="${id}"></div>`).join('')
   localStorage.removeItem('mojian-v3-writing-typography')
   revealRange.mockReset().mockReturnValue(true)
@@ -91,6 +92,7 @@ beforeEach(() => {
   state.session = { novel: ref(novel), chapter: ref(currentChapter), title: ref(currentChapter.title), content,
     loading: ref(false), loadError: ref(''), saveError: ref(''), saving: ref(false),
     saved: computed(() => content.value === currentChapter.content),
+    stableContent: computed(() => content.value),
     contentVersion: computed(() => buildAnalysisSourceVersionId(content.value)), contextVersion: ref('ctx'), reviewSourceVersion: ref('review-source'),
     reviewSignature: ref('signature'), findings: ref([]), candidates: ref([]), latestReview: ref(undefined),
     storyTime: ref({ known: true, startDay: 0, endDay: 1, elapsedDays: 1 }), workflow, drafts: ref([]), pendingRevision: ref(undefined), hasPlan: ref(false),
@@ -115,7 +117,7 @@ describe('V3 写作台原型交互', () => {
 
   it('默认打开最前面的对话，没有批注时不预留空批注栏', async () => {
     await mountDesk()
-    expect(wrapper.findAll('.desk-tabs button').map(tab => tab.text())).toEqual(['对话', '角色', '记忆', '候选', '审校'])
+    expect(wrapper.findAll('.desk-tabs button').map(tab => tab.text())).toEqual(['对话', '角色', '记忆', '候选', '审校', '文风'])
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('对话')
     expect(wrapper.get('.desk-tabs button.on').attributes('aria-selected')).toBe('true')
     expect(wrapper.get('.paper').classes()).not.toContain('with-margins')
@@ -279,6 +281,40 @@ describe('V3 写作台原型交互', () => {
     expect(state.ai.generateSelection).not.toHaveBeenCalled()
     expect(state.ai.completeChapter).not.toHaveBeenCalled()
   })
+  it('自动保存、选区 AI、全章审校期间正文和标题仍可编辑，完成本章时才锁住', async () => {
+    await mountDesk()
+    const editor = () => wrapper.getComponent(EditorDouble).props('readonly')
+    const titleInput = () => wrapper.get<HTMLInputElement>('input.chapter-title').element.readOnly
+    for (const flag of [state.session.saving, state.ai.selectionBusy, state.ai.reviewBusy]) {
+      flag.value = true; await flushPromises()
+      expect(editor()).toBe(false)
+      expect(titleInput()).toBe(false)
+      flag.value = false
+    }
+    state.ai.completeBusy.value = true; await flushPromises()
+    expect(editor()).toBe(true)
+    expect(titleInput()).toBe(true)
+    state.ai.completeBusy.value = false
+  })
+  it('文风标签本地体检：列出命中、点一条定位原句，改写此处走选区候选，对白命中默认折叠', async () => {
+    state.session.content.value = '她不由得低头。\n“我不禁想笑。”他说。'
+    await mountDesk()
+    await button('文风').trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '本地体检')!.trigger('click')
+    await flushPromises()
+    const items = wrapper.findAll('.style-panel > .style-list li')
+    expect(items.map(item => item.get('.style-quote').text())).toEqual([expect.stringContaining('「不由得」')])
+    expect(wrapper.get('.style-dialogue summary').text()).toContain('对白里的命中 1 处')
+    const editor = wrapper.getComponent(EditorDouble)
+    expect((editor.props('marks') as Array<{ id: string }>).some(mark => mark.id.startsWith('style:'))).toBe(true)
+    await items[0].get('.style-quote').trigger('click')
+    await items[0].findAll('button').find(item => item.text() === '改写此处')!.trigger('click')
+    await flushPromises()
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.any(String), { start: 1, end: 4 })
+    await items[0].findAll('button').find(item => item.text().startsWith('本书忽略'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.style-panel > .style-list li')).toHaveLength(0)
+  })
   it('切换章节前先保存未保存正文', async () => {
     const novels = useNovelStore()
     const second = novels.addChapter(novels.novels[0].id, { title: '旧河', content: '第二章正文。' })!
@@ -439,8 +475,23 @@ describe('V3 写作台原型交互', () => {
     await mountDesk()
     await button('换一版').trigger('click'); await flushPromises()
     expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', expect.stringContaining('不同'), { start: 0, end: 2 })
-    expect(state.session.rejectRevision).toHaveBeenCalledWith('r1')
+    expect(state.session.rejectRevision).toHaveBeenCalledWith('r1', 'rerolled')
     expect(state.session.content.value).toBe(original)
+  })
+  it('改后采纳：编辑框预填 AI 生成的片段，改好后按改后的文字采纳', async () => {
+    const original = state.session.content.value
+    const base = { novelId: state.session.novel.value!.id, chapterId: currentChapter.id, baseContent: original, source: 'ai' as const, status: 'pending' as const,
+      diff: '', reason: '选区候选', createdAt: '', updatedAt: '', selection: { mode: 'polish' as const, startOffset: 0, endOffset: 2, contextVersion: 'ctx' } }
+    ;(state.session.pendingRevision as unknown as Ref<ChapterRevision | undefined>).value = { ...base, id: 'r1', proposedContent: '晨雾' + original.slice(2) }
+    await mountDesk()
+    await wrapper.get('#desk-tab-candidate').trigger('click')
+    await button('改后采纳').trigger('click')
+    const box = wrapper.get('textarea[aria-label="修改候选文字后采纳"]')
+    expect((box.element as HTMLTextAreaElement).value).toBe('晨雾')
+    await box.setValue('薄雾')
+    await button('采纳改后的文字').trigger('click'); await flushPromises()
+    expect(state.session.acceptRevision).toHaveBeenCalledWith('r1', '薄雾')
+    expect(wrapper.find('textarea[aria-label="修改候选文字后采纳"]').exists()).toBe(false)
   })
   it('已有修订候选时仍可对新选区生成候选，不切换案头标签', async () => {
     const original = state.session.content.value

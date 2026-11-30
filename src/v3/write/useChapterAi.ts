@@ -4,9 +4,11 @@ import { useConfigStore, type ModelConfig } from '@/stores/config'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { useNovelStore } from '@/stores/novel'
+import { useStyleLearningStore } from '@/stores/styleLearning'
 import { useChapterAnalysis } from '@/composables/useChapterAnalysis'
 import { requestSelectionReplacement } from '@/services/selectionAssistant'
 import { buildSelectionRevision, captureSelectionSnapshot, type SelectionRevisionMode } from '@/services/selectionRevision'
+import { cleanInvisibleChars } from '@/services/invisibleChars'
 import { buildWritingContext, buildChapterFactCard, augmentWritingContextWithVectorMemory } from '@/services/context'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import { requestCoveredContentReview } from '@/services/chapterReview'
@@ -128,17 +130,20 @@ export function useChapterAi(options: ChapterAiOptions) {
       writingContext = await augmentWritingContextWithVectorMemory(novel, { ...chapter, content: baseContent }, writingContext,
         config.embedding, () => workspace.getStoryMemories(novel.id), () => workspace.getCanonMutations(novel.id))
       const replacement = await requestSelectionReplacement({ model, snapshot, authorInstruction,
-        styleRules: novel.writingStyle.sampleRules,
+        styleRules: useStyleLearningStore().personalStyleFor(novel,
+          baseContent.slice(Math.max(0, snapshot.startOffset - 1200), snapshot.endOffset + 1200)),
         factCard: buildChapterFactCard(novel, { ...chapter, content: baseContent }, writingContext),
         guidance: writingContext.chapterGuidance, signal: undefined })
       ensureCurrent(baseContent, baseContext)
       if (!session.saved.value) await session.saveNow()
-      const proposed = buildSelectionRevision(snapshot, replacement, { novelId: novel.id, chapterId: chapter.id, content: session.content.value, contextVersion: session.contextVersion.value })
+      const cleaned = cleanInvisibleChars(replacement)
+      const proposed = buildSelectionRevision(snapshot, cleaned.text, { novelId: novel.id, chapterId: chapter.id, content: session.content.value, contextVersion: session.contextVersion.value })
       await novels.proposeChapterRevision(novel.id, chapter.id, proposed, 'ai', '选区候选：' + mode,
         { selection: { mode, startOffset: snapshot.startOffset, endOffset: snapshot.endOffset, contextVersion: baseContext }, expectedBaseContent: baseContent })
       await session.refreshRevision()
       lastSelection.value = { start: snapshot.startOffset, end: snapshot.endOffset, text: snapshot.selectedText }
       statusText.value = '候选已保存，正文尚未改变。'
+      if (cleaned.removed > 0) statusText.value += `（已清理生成片段中的 ${cleaned.removed} 处隐形字符）`
       session.markChanged()
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause)
@@ -214,14 +219,15 @@ export function useChapterAi(options: ChapterAiOptions) {
     const { novel, chapter } = requireChapter()
     const model = config.getModelForTask('review') || config.getModelForTask('writing')
     if (!model) throw new Error('请先在设置页配置 AI 模型。')
-    await session.saveNow()
-    const policy = resolveChapterLengthPolicy(novel.chapterLengthPolicy)
-    const length = inspectChapterLength(session.content.value, policy)
-    if (length.status !== 'within') throw new Error(length.status === 'short' ? `正文还差 ${length.deficit} 字。` : `正文超出篇幅上限 ${length.excess} 字。`)
-    const time = projectStoryTime(novel, { ...chapter, content: session.content.value })
-    if (!time.known) throw new Error('请先确认本章经过的故事天数。')
+    // 完成本章会基于当前正文生成补全候选并提交，先锁住编辑器再保存，避免中途输入与提交的正文错开。
     completeBusy.value = true; error.value = ''; statusText.value = '正在完成本章…'
     try {
+      await session.saveNow()
+      const policy = resolveChapterLengthPolicy(novel.chapterLengthPolicy)
+      const length = inspectChapterLength(session.content.value, policy)
+      if (length.status !== 'within') throw new Error(length.status === 'short' ? `正文还差 ${length.deficit} 字。` : `正文超出篇幅上限 ${length.excess} 字。`)
+      const time = projectStoryTime(novel, { ...chapter, content: session.content.value })
+      if (!time.known) throw new Error('请先确认本章经过的故事天数。')
       const latestNovel = session.novel.value, latestChapter = session.chapter.value
       if (!latestNovel || !latestChapter) throw new Error('作品或章节已不存在。')
       if (getChapterSummaryStatus(latestChapter) !== 'current') {
@@ -238,16 +244,22 @@ export function useChapterAi(options: ChapterAiOptions) {
         workspace.getCreationDraft(latestNovel.id), workspace.getCanonMutations(latestNovel.id), workspace.getStoryMemories(latestNovel.id), knowledge.knowledgeBases)
       const endingCheck = await ending.requestChapterEndingCheck(model, session.content.value, writingContext.chapterGuidance)
       if (!chapterEndingPasses(endingCheck)) {
+        let message = '章节结尾尚未收束，请调整正文后再完成本章。'
         if (latestNovel.writingMode === 'ai') {
           const continuation = await ending.generateEndingContinuation(model, session.content.value, endingCheck,
-            writingContext.chapterGuidance, '', buildChapterFactCard(latestNovel, { ...latestChapter, content: session.content.value }, writingContext))
-          if (continuation.trim()) {
-            await novels.proposeChapterRevision(latestNovel.id, latestChapter.id, session.content.value + '\n' + continuation.trim(), 'ai', '整章候选：章节结尾补全',
+            writingContext.chapterGuidance, '', buildChapterFactCard(latestNovel, { ...latestChapter, content: session.content.value }, writingContext),
+            undefined, undefined, useStyleLearningStore().personalStyleFor(latestNovel, session.content.value.slice(-1200)))
+          const cleaned = cleanInvisibleChars(continuation)
+          const addition = cleaned.text.trim()
+          if (addition) {
+            await novels.proposeChapterRevision(latestNovel.id, latestChapter.id, session.content.value + '\n' + addition, 'ai', '整章候选：章节结尾补全',
               { expectedBaseContent: session.content.value })
             await session.refreshRevision()
+            message = '章节结尾尚未收束，已生成修订候选，请先核对。'
           }
+          if (cleaned.removed > 0) statusText.value = message + `（已清理生成片段中的 ${cleaned.removed} 处隐形字符）`
         }
-        throw new Error(latestNovel.writingMode === 'ai' ? '章节结尾尚未收束，已生成修订候选，请先核对。' : '章节结尾尚未收束，请调整正文后再完成本章。')
+        throw new Error(message)
       }
       if (!current?.reviewCurrent) await runReviewChapter(true)
       const prepared = await workspace.prepareChapterAnalysis(latestNovel.id)

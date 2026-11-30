@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import type { Novel } from '@/types/novel'
-import { buildDocx, docxBlocks } from './exportDocx'
+import { buildDocx, docxBlocks, exportToDocx } from './exportDocx'
+
+afterEach(() => vi.restoreAllMocks())
 
 const novel = {
   title: '驿路<春>', genreLabel: '历史', subGenreLabel: '架空', synopsis: '一个驿卒的故事。', outline: '# 第一卷\n- **起**：入驿',
@@ -29,5 +31,24 @@ describe('docx export', () => {
     expect(document).not.toContain('\u0001')
     expect(document.match(/<w:pageBreakBefore\/>/g)).toHaveLength(2)
     expect(() => new DOMParser().parseFromString(document, 'application/xml')).not.toThrow()
+  })
+
+  it('removes invisible characters from the downloaded DOCX without changing the novel', async () => {
+    const source = { ...novel, chapters: [
+      { ...novel.chapters[0], content: '晨\u200B雾未散。' },
+      novel.chapters[1],
+    ] }
+    const before = JSON.stringify(source)
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => { blobs.push(blob as Blob); return 'blob:synthetic' })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    expect(await exportToDocx(source)).toBe(1)
+    const zip = await JSZip.loadAsync(await blobs[0].arrayBuffer())
+    const document = await zip.file('word/document.xml')!.async('string')
+    expect(document).toContain('晨雾未散。')
+    expect(document).not.toContain('\u200B')
+    expect(JSON.stringify(source)).toBe(before)
   })
 })

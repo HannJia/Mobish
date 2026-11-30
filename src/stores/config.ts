@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, reactive } from 'vue'
 import type { WritingSkill, WritingSkillTask } from '@/types/skill'
+import type { ParsedSkill } from '@/services/skillImport'
 import { createBuiltInSkills, upgradeSavedBuiltInSkill } from '@/data/skills'
 import { normalizeAiWorkflowMode, type AiWorkflowMode } from '@/services/aiWorkflow'
 import type { ChatSearchProtocol } from '@/types/chat'
@@ -85,6 +86,9 @@ export interface ConfigSecurityStatus {
 
 const STORAGE_KEY = 'mojian-v3-config'
 const SESSION_SECRET_KEY = 'mojian-v3-session-secrets'
+
+export const SKILL_SEND_LIMIT = 4000
+export const SKILL_PROMPT_TOTAL_LIMIT = 10000
 
 function hasElectronConfig(): boolean {
   return !!window.electronAPI?.configRead && !!window.electronAPI?.configWrite
@@ -646,6 +650,10 @@ export const useConfigStore = defineStore('config', () => {
     return skill
   }
 
+  function importSkill(parsed: ParsedSkill, task: WritingSkillTask): WritingSkill {
+    return addSkill({ ...parsed, task })
+  }
+
   function updateSkill(id: string, updates: Partial<Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'enabled'>>) {
     const skill = skills.value.find(item => item.id === id)
     if (!skill) return
@@ -667,9 +675,9 @@ export const useConfigStore = defineStore('config', () => {
       .slice(0, 12)
     if (active.length === 0) return ''
     return active
-      .map(skill => `【${skill.name.slice(0, 80)}】\n${skill.instructions.trim().slice(0, 1500)}`)
+      .map(skill => `【${skill.name.slice(0, 80)}】\n${skill.instructions.trim().slice(0, SKILL_SEND_LIMIT)}`)
       .join('\n\n')
-      .slice(0, 6000)
+      .slice(0, SKILL_PROMPT_TOTAL_LIMIT)
   }
 
   return {
@@ -703,6 +711,7 @@ export const useConfigStore = defineStore('config', () => {
     setAiWorkflowMode,
     setPdfVisionEnabled,
     addSkill,
+    importSkill,
     updateSkill,
     deleteSkill,
     getSkillPrompt,

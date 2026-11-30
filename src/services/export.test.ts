@@ -67,4 +67,29 @@ describe('reader-facing exports', () => {
     expect(await zip.file('OEBPS/toc.xhtml')!.async('text')).toContain('chapter_4.xhtml')
     expect(zip.file('OEBPS/chapter_4.xhtml')).not.toBeNull()
   })
+
+  it('cleans the TXT, Word and EPUB export copies and reports the total without editing the novel', async () => {
+    setActivePinia(createPinia())
+    const store = useNovelStore()
+    const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    store.addChapter(book.id, { title: '开\u200B门', content: '窗外\u200B下起雨。' })
+    const live = store.getNovel(book.id)!
+    live.title = '雾\u200B港'
+    live.synopsis = '简\u200B介'
+    live.outline = '大\u200B纲'
+    const before = JSON.stringify(live)
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => { blobs.push(blob as Blob); return 'blob:synthetic' })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    expect([exportToTXT(live), exportToWordHtml(live), await exportToEpub(live)]).toEqual([5, 5, 5])
+    const zip = await JSZip.loadAsync(await blobs[2].arrayBuffer())
+    for (const text of [await blobs[0].text(), await blobs[1].text(), await zip.file('OEBPS/chapter_1.xhtml')!.async('text')]) {
+      expect(text).toContain('窗外下起雨。')
+      expect(text).not.toContain('\u200B')
+    }
+    expect(JSON.stringify(live)).toBe(before)
+  })
 })

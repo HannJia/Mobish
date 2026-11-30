@@ -405,8 +405,13 @@
             <h2 class="section-title">写作技能</h2>
             <p class="section-desc section-desc-inline">按任务自动注入的可复用写作规则</p>
           </div>
-          <button type="button" class="m-btn pri" @click="openSkillModal()"><V3Icon name="plus" size="s" />添加技能<span v-if="dirtySkillKeys.has(null)" class="draft-badge">（未保存）</span></button>
+          <div class="skill-head-actions">
+            <label class="m-btn"><V3Icon name="file" size="s" />导入 SKILL.md<input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden @change="importSkillFile"></label>
+            <button type="button" class="m-btn" @click="skillPasteOpen = true">粘贴 SKILL.md</button>
+            <button type="button" class="m-btn pri" @click="openSkillModal()"><V3Icon name="plus" size="s" />添加技能<span v-if="dirtySkillKeys.has(null)" class="draft-badge">（未保存）</span></button>
+          </div>
         </div>
+        <p class="skill-style-note">「文风清单（内置）」默认开启，参考你亲写的段落和改稿习惯，尽量让生成文字更接近你的写法。平台常使用文本分类器辅助判断，结果因平台而异，文风优化无法保证通过检测；藏在用词选择中的厂商统计水印通常需要厂商的验证方法，软件无法可靠验证或移除。</p>
         <div class="skill-workbench">
         <div class="skill-list">
           <div v-for="skill in configStore.skills" :key="skill.id" class="skill-row" :class="{ selected: showSkillModal && editingSkill === skill.id }" @click="openSkillModal(skill)">
@@ -438,8 +443,24 @@
           <V3Input v-model:value="skillForm.description" placeholder="说明这个技能解决什么问题" />
         </V3Field>
         <V3Field label="执行规则">
-          <V3Input v-model:value="skillForm.instructions" aria-label="技能执行规则" type="textarea" :rows="8" :maxlength="1500" show-count />
+          <V3Input v-model:value="skillForm.instructions" aria-label="技能执行规则" type="textarea" :rows="8" :maxlength="16000" show-count />
         </V3Field>
+        <p class="skill-stats" :class="{ warn: skillStats.truncated }" role="status">
+          约 {{ skillStats.chars.toLocaleString() }} 字 · 估算 {{ skillStats.tokens.toLocaleString() }} Token。Skill 正文每次调用都会随请求发送，越长费用越高。
+          <template v-if="skillStats.truncated">每次只发送前 {{ SKILL_SEND_LIMIT.toLocaleString() }} 字，后面的部分不会发给模型，建议删减到这个长度以内。</template>
+        </p>
+        <p v-if="skillImportSource" class="skill-import-note">来自「{{ skillImportSource }}」。只读取了文件里的文字：正文里提到的其他文件不会读取，也不会执行任何脚本。</p>
+        <details v-if="editingSkill === 'builtin-prose-style'" class="style-checklist-ref">
+          <summary>逐条反例与参考来源</summary>
+          <ol>
+            <li v-for="item in STYLE_CHECKLIST" :key="item.id"><span class="m-tag">{{ item.category }}</span>{{ item.instruction }}<small>反例：{{ item.example }}（参考：{{ item.sources.map(code => STYLE_CHECKLIST_SOURCES[code]?.name || code).join('、') }}）</small></li>
+          </ol>
+          <p>清单用我们自己的话重写，例句自拟，思路参考以下开源项目：<template v-for="(source, code, index) in STYLE_CHECKLIST_SOURCES" :key="code"><a :href="source.url" target="_blank" rel="noopener">{{ source.name }}</a>（{{ source.license }}）<template v-if="index < Object.keys(STYLE_CHECKLIST_SOURCES).length - 1">、</template></template>。</p>
+          <p>想用更完整的规则，可以下载这些项目的 SKILL.md 后用上方「导入 SKILL.md」导入：
+            <a href="https://github.com/deedeekong07-alt/fiction-humanizer-zh" target="_blank" rel="noopener">fiction-humanizer-zh</a>（小说场景、对白和转折）、
+            <a href="https://github.com/op7418/Humanizer-zh" target="_blank" rel="noopener">Humanizer-zh</a>（中文句段润色）、
+            <a href="https://github.com/MrGeDiao/shuorenhua" target="_blank" rel="noopener">shuorenhua</a>（原位删赘、只标问题）。</p>
+        </details>
       </div>
 
         <div class="section-actions">
@@ -451,6 +472,14 @@
           </section>
           <div v-else class="skill-editor-empty">选择一项技能查看和编辑规则，或添加新的写作技能。</div>
         </div>
+        <StyleLearningPanel />
+        <V3Modal v-model:show="skillPasteOpen" title="粘贴 SKILL.md" size="wide">
+          <V3Input v-model:value="skillPasteText" type="textarea" :rows="14" aria-label="粘贴 SKILL.md 全文" placeholder="把 SKILL.md 的全部文字粘贴到这里，包括开头的 --- 部分。" />
+          <template #footer>
+            <button type="button" class="m-btn" @click="skillPasteOpen = false">取消</button>
+            <button type="button" class="m-btn pri" :disabled="!skillPasteText.trim()" @click="importPastedSkill">读取并预览</button>
+          </template>
+        </V3Modal>
       </section>
 
       <!-- 关于 -->
@@ -543,7 +572,12 @@ import V3Number from '@/v3/components/form/V3Number.vue'
 import V3Select from '@/v3/components/form/V3Select.vue'
 import V3Switch from '@/v3/components/form/V3Switch.vue'
 import { getAiWorkflowPolicy } from '@/services/aiWorkflow'
+import V3Modal from '@/v3/components/V3Modal.vue'
+import StyleLearningPanel from '@/v3/components/StyleLearningPanel.vue'
 import { createBuiltInSkills } from '@/data/skills'
+import { STYLE_CHECKLIST, STYLE_CHECKLIST_SOURCES } from '@/data/styleChecklist'
+import { parseSkillMarkdown, skillTextStats } from '@/services/skillImport'
+import { SKILL_SEND_LIMIT } from '@/stores/config'
 import { useThemeStore, type ThemeName } from '@/stores/theme'
 import { useConfigStore, type ModelConfig, type ModelConnectionTestRecord, type ModelConnectionTestStatus } from '@/stores/config'
 import { listAvailableModels, openAiV1BaseUrl, testConnection, type AvailableModel } from '@/services/ai'
@@ -771,6 +805,30 @@ const workflowSteps = computed(() => [
   { title: '结尾复核', description: '检查章尾完整性，再进入后续审查。' },
 ])
 const skillForm = reactive({ name: '', description: '', task: 'writing' as WritingSkillTask, instructions: '' })
+const skillStats = computed(() => skillTextStats(skillForm.instructions))
+/** 刚从 SKILL.md 读入、尚未保存时显示来源；只在本次编辑中提示，不另存字段。 */
+const skillImportSource = ref('')
+const skillPasteOpen = ref(false)
+const skillPasteText = ref('')
+function startSkillImport(text: string, source: string, filename?: string) {
+  const parsed = parseSkillMarkdown(text, filename)
+  openSkillModal()
+  Object.assign(skillForm, { name: parsed.name.slice(0, 80), description: parsed.description.slice(0, 2000), task: 'writing', instructions: parsed.instructions })
+  skillImportSource.value = source
+  message.info(parsed.name ? '已读取，请核对后保存' : '已读取，请先填写技能名称再保存')
+}
+async function importSkillFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try { startSkillImport(await file.text(), file.name, file.name) }
+  catch (cause) { message.error(errorText(cause, 'SKILL.md 读取失败')) }
+}
+function importPastedSkill() {
+  try { startSkillImport(skillPasteText.value, '粘贴'); skillPasteOpen.value = false; skillPasteText.value = '' }
+  catch (cause) { message.error(errorText(cause, 'SKILL.md 读取失败')) }
+}
 
 // 模型表单
 const aiProtocolOptions = [{ value: 'auto', label: '自动识别' }, ...Object.entries(AI_PROTOCOL_LABELS).map(([value, label]) => ({ value, label }))]
@@ -1310,6 +1368,7 @@ function skillTaskLabel(task: WritingSkillTask) {
 function openSkillModal(skill?: WritingSkill) {
   const id = skill?.id ?? null
   if (showSkillModal.value && editingSkill.value === id) return
+  skillImportSource.value = ''
   if (skillDirty.value) skillDrafts.set(editingSkill.value, { form: { ...skillForm }, baseline: skillBaseline.value })
   editingSkill.value = id
   const draft = skillDrafts.get(id)
@@ -1381,6 +1440,7 @@ function clearSkillEditor() {
   skillDrafts.delete(editingSkill.value)
   showSkillModal.value = false
   editingSkill.value = null
+  skillImportSource.value = ''
   Object.assign(skillForm, { name: '', description: '', task: 'writing', instructions: '' })
 }
 
@@ -1917,6 +1977,20 @@ function handleDeleteSkill(id: string) {
 .skill-editor h3 { font-size: 20px; margin-bottom: 20px; }
 .skill-editor .section-actions { margin-top: 20px; }
 .skill-editor-empty { padding: 32px; color: var(--ink-2); border: 1px dashed var(--line-2); border-radius: 9px; }
+.skill-head-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.skill-head-actions label.m-btn { cursor: pointer; }
+.skill-style-note { margin: 0 0 12px; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
+.skill-stats { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
+.skill-stats.warn { color: var(--jin); }
+.skill-import-note { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--panel); color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+.style-checklist-ref { font-size: 12px; color: var(--ink-2); }
+.style-checklist-ref summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.style-checklist-ref ol { display: grid; gap: 6px; margin: 10px 0; padding-left: 20px; }
+.style-checklist-ref li { line-height: 1.6; }
+.style-checklist-ref li .m-tag { margin-right: 6px; }
+.style-checklist-ref small { display: block; color: var(--ink-3); }
+.style-checklist-ref p { margin: 8px 0 0; line-height: 1.7; }
+.style-checklist-ref a { color: var(--zhu); }
 @media (max-width: 1000px) { .skill-workbench { grid-template-columns: 1fr; } .skill-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .skill-list { grid-template-columns: 1fr; } .settings-nav-item { gap: 8px; } }
 .settings-header { display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 8px; margin: 0 0 22px; padding: 8px 12px; }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { SKILL_SEND_LIMIT } from '@/stores/config'
 import { createBuiltInSkills, upgradeSavedBuiltInSkill } from './skills'
+import { STYLE_CHECKLIST } from './styleChecklist'
 
 const oldScene = {
   id: 'builtin-scene-causality', name: '场景因果链', task: 'writing' as const, builtIn: true,
@@ -23,6 +25,11 @@ describe('built-in writing skills', () => {
   })
 
   it('keeps each instruction short enough for the injected skill block', () => {
-    for (const skill of createBuiltInSkills()) expect(skill.instructions.length).toBeLessThan(300)
+    for (const skill of createBuiltInSkills()) expect(skill.instructions.length).toBeLessThanOrEqual(SKILL_SEND_LIMIT)
+  })
+
+  it('uses only the checklist instructions in the built-in prose skill', () => {
+    const skill = createBuiltInSkills().find(item => item.id === 'builtin-prose-style')!
+    expect(skill.instructions).toBe(STYLE_CHECKLIST.map(item => item.instruction).join('\n'))
   })
 })

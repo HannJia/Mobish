@@ -51,7 +51,9 @@ async function click(text: string) {
 
 it('generates and mixes directions, confirms AI outline and plans, then opens one durable empty chapter through ordinary controls', async () => {
   const requests: Array<{ stream?: boolean; messages: Array<{ content: string }> }> = []
-  const outputs = [JSON.stringify({ skeletons }), outline, volume, planResponse]
+  const outputs = [JSON.stringify({ skeletons }), outline, outline, volume, planResponse]
+  let releaseOutline!: () => void
+  const outlineGate = new Promise<void>(resolve => { releaseOutline = resolve })
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     expect(url).toBe(endpoint + '/v1/chat/completions')
@@ -59,15 +61,25 @@ it('generates and mixes directions, confirms AI outline and plans, then opens on
     const content = outputs[requests.length]
     expect(content, '出现了未授权的额外请求').toBeDefined()
     requests.push(payload)
+    if (requests.length === 2) await outlineGate
     const usage = { prompt_tokens: 200, completion_tokens: 150, total_tokens: 350 }
     if (payload.stream) {
       const middle = Math.floor(content.length / 2)
-      return new Response([
+      const events = [
         ...[content.slice(0, middle), content.slice(middle)].map(chunk =>
           'data: ' + JSON.stringify({ choices: [{ delta: { content: chunk }, finish_reason: null }] })),
         'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage }),
         'data: [DONE]', '',
-      ].join('\n\n'), { headers: { 'Content-Type': 'text/event-stream' } })
+      ]
+      const headers = { 'Content-Type': 'text/event-stream' }
+      if (requests.length !== 2) return new Response(events.join('\n\n'), { headers })
+      const encoder = new TextEncoder()
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events[0] + '\n\n'))
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason), { once: true })
+        },
+      }), { headers })
     }
     return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage }),
       { headers: { 'Content-Type': 'application/json' } })
@@ -146,7 +158,7 @@ it('generates and mixes directions, confirms AI outline and plans, then opens on
   expect(wrapper.get('.cards .card.confirmed').text()).toContain('✓ 正式方向')
   expect(wrapper.get('.cards .card.confirmed').text()).not.toContain('方案台编辑中')
   expect(wrapper.get('.skeleton-picker .footer .zhu').text()).toBe('按已确认方向生成大纲')
-  expect(wrapper.find('.ready-outline-bar').exists()).toBe(false)
+  expect(wrapper.find('.outline-wait').exists()).toBe(false)
   await click('方案台')
   expect(wrapper.get('.skeleton-picker .footer .zhu').text()).toBe('按已确认方向生成大纲')
   await click('返回对照')
@@ -170,9 +182,26 @@ it('generates and mixes directions, confirms AI outline and plans, then opens on
   expect(confirmed.novel!.outline).toBe('')
   expect(requests).toHaveLength(1)
   await click('按已确认方向生成大纲')
+  // 首段内容到达前：方案对照区中央弹出等待提示，顶部不再有单独的停止栏。
+  await vi.waitFor(() => expect(wrapper!.find('.outline-wait').exists()).toBe(true))
+  expect(wrapper.get('.outline-wait').text()).toContain('正在生成大纲')
+  expect(wrapper.get('.outline-wait button').text()).toBe('停止生成')
+  expect(wrapper.findAll('button').some(item => item.text().includes('停止生成并保留输出'))).toBe(false)
+  releaseOutline()
+  await vi.waitFor(() => expect(wrapper!.get('.output-content').text()).toContain('黎安发现码头'))
+  expect(wrapper.find('.outline-wait').exists()).toBe(false)
+  expect(wrapper.findAll('button').some(item => item.text() === '停止生成并保留输出')).toBe(true)
+  expect(workspace.getCreationDraft(novelId)?.outlineCandidate).toBeUndefined()
+  await click('停止生成并保留输出')
+  await vi.waitFor(() => expect(wrapper!.get('.skeleton-picker .footer .zhu').attributes('disabled')).toBeUndefined())
+  expect(workspace.getCreationDraft(novelId)?.outlineCandidate).toBeUndefined()
+  expect((await readStoryAggregate(novelId)).workspace.creationDraft?.editorDrafts)
+    .toEqual(expect.arrayContaining([expect.objectContaining({ surface: 'outline', outlineText: outline.slice(0, Math.floor(outline.length / 2)) })]))
+  await click('按已确认方向生成大纲')
   await vi.waitFor(() => expect(workspace.getCreationDraft(novelId)?.outlineCandidate?.complete).toBe(true), { timeout: 10000 })
-  expect(requests).toHaveLength(2)
-  const outlinePrompt = requests[1].messages.map(row => row.content).join('\n')
+  expect(wrapper.find('.outline-wait').exists()).toBe(false)
+  expect(requests).toHaveLength(3)
+  const outlinePrompt = requests[2].messages.map(row => row.content).join('\n')
   expect(outlinePrompt).toContain(mixed.title)
   expect(outlinePrompt).toContain(second.ending)
   expect(outlinePrompt).not.toContain(first.ending)
@@ -185,9 +214,9 @@ it('generates and mixes directions, confirms AI outline and plans, then opens on
   expect(novels.getNovel(novelId)?.outline).toBe(outline)
   expect(novels.getNovel(novelId)?.volumes).toHaveLength(1)
   expect(novels.getNovel(novelId)?.chapters).toHaveLength(0)
-  expect(requests).toHaveLength(2)
+  expect(requests).toHaveLength(3)
   await click('AI 重新规划全部')
-  await vi.waitFor(() => expect(requests).toHaveLength(3), { timeout: 10000 })
+  await vi.waitFor(() => expect(requests).toHaveLength(4), { timeout: 10000 })
   await vi.waitFor(() => expect(novels.getNovel(novelId)?.volumes[0].theme).toBe('共同核对证据'), { timeout: 10000 })
   await click('AI 生成本卷章纲')
   await vi.waitFor(() => expect(wrapper!.find('[aria-label="待确认章节计划建议"]').exists()).toBe(true), { timeout: 10000 })
@@ -226,7 +255,7 @@ it('generates and mixes directions, confirms AI outline and plans, then opens on
   expect((wrapper.get('input[aria-label="章节标题"]').element as HTMLInputElement).value).toBe('清点木箱·作者核对')
   expect(wrapper.get('.pte-doc').text()).toBe('')
   expect(novels.getNovel(novelId)?.chapters).toHaveLength(1)
-  expect(fetch).toHaveBeenCalledTimes(4)
-  expect(requests.map(row => Boolean(row.stream))).toEqual([true, true, true, false])
+  expect(fetch).toHaveBeenCalledTimes(5)
+  expect(requests.map(row => Boolean(row.stream))).toEqual([true, true, true, true, false])
   expect(messages.error).not.toHaveBeenCalled()
 }, 60_000) // 完整走一遍创建流程（真实存储），单独运行约 5 秒，并行时需要更多时间

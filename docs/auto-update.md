@@ -18,9 +18,29 @@ Windows 安装版从 1.0.2 开始支持自动检查和手动检查。1.0.0 / 1.0
 
 ### macOS 版（1.2.0 起）
 
-Mac 安装包未签名、未公证，不能用 Squirrel.Mac 自动安装，因此 Mac 版只提醒、不下载：启动约 12 秒后和每 6 小时检查一次正式版本（同样 GitHub 优先，失败时读官网 `dl.mobish.cn/latest.yml`），发现新版后版本号旁显示红点和提示，「去官网下载」打开 `https://mobish.cn/download/`，由用户下载 dmg 覆盖安装。设置里不显示「自动更新」开关。实现见 `app-main/updater.cjs` 的 `manualOnly`。
+Mac 安装包没有 Developer ID 签名、未公证，不能用 Squirrel.Mac 自动安装，因此 Mac 版只提醒、不下载：启动约 12 秒后和每 6 小时检查一次正式版本（同样 GitHub 优先，失败时读官网 `dl.mobish.cn/latest.yml`），发现新版后版本号旁显示红点和提示，「去官网下载」打开 `https://mobish.cn/download/`，由用户下载 dmg 覆盖安装。设置里不显示「自动更新」开关。实现见 `app-main/updater.cjs` 的 `manualOnly`。
 
 macOS 测试包尚未进行 Apple Developer ID 签名和公证。首次打开时可能提示无法验证开发者。确认下载来源与 SHA-256 后，可参考苹果说明。 [Apple 安装提示说明](https://support.apple.com/zh-cn/102445)
+
+**签名方式（issue #2，下一版起）。** CI 默认对整个 `.app` 做临时签名（ad-hoc），首次打开提示「无法验证开发者」，用户在「系统设置 → 隐私与安全性」点「仍要打开」即可。1.2.0 的 Mac 包完全没签名，`.app` 只有 Electron 链接器留下的签名，没有 `_CodeSignature` 封印，浏览器下载后 Gatekeeper 直接报「已损坏，无法打开」，系统设置里也没有放行按钮。CI 现在会在打包后检查签名封印和 `codesign --verify --deep --strict`，缺了就构建失败。
+
+已安装 1.2.0 而打不开的用户，确认下载来源和 SHA-256 后，可在「终端」执行下面这行，去掉下载隔离标记后再打开：
+
+```bash
+xattr -cr /Applications/墨笔生花.app
+```
+
+**以后改用 Developer ID 签名和公证。** 有 Apple Developer Program 账号后，在私有仓库 Settings → Secrets and variables → Actions 添加下面五项，CI 自动改用证书签名并提交公证，用户首次打开不再被拦截：
+
+| Secret | 内容 |
+| --- | --- |
+| `MAC_CERT_P12_BASE64` | 「Developer ID Application」证书连同私钥导出的 `.p12`，再 `base64` 编码 |
+| `MAC_CERT_PASSWORD` | 导出 `.p12` 时设的密码 |
+| `APPLE_ID` | 开发者账号的 Apple ID |
+| `APPLE_APP_SPECIFIC_PASSWORD` | 在 account.apple.com 为该 Apple ID 生成的 App 专用密码 |
+| `APPLE_TEAM_ID` | 开发者账号的 Team ID（10 位） |
+
+只配前两项时只签名不公证，首次打开仍会被拦截。配齐五项后，CI 的签名检查会额外用 `spctl` 确认 Gatekeeper 放行。
 
 ## 当前开发调整
 

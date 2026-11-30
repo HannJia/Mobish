@@ -16,7 +16,7 @@
         <p v-if="loading">正在打开记录…</p>
         <p v-else-if="route.params.jobId && !job">找不到这条拆书记录。</p>
         <template v-else-if="!job">
-          <header class="page-title"><h2>新建拆书</h2><p>选原文、定范围，拆出可以回到原句的写法。</p></header>
+          <header class="page-title"><h2>新建拆书</h2><p>选原文、定范围，拆出可以回到原句的写法。<RouterLink class="own-book-link" to="/import">这是你自己写的书？导入为作品继续写 →</RouterLink></p></header>
           <section class="breakdown-panel">
             <div class="bd-sec-head"><h3>原文</h3><GuideBeacon :visible="breakdownBeacons.includes('breakdown.source')" beacon-id="breakdown.source" /></div>
             <div class="actions" data-guide="breakdown.source">
@@ -496,6 +496,8 @@ async function confirmHandoff() {
 </script>
 
 <style scoped>
+.own-book-link { margin-left: 10px; color: var(--zhu); font-size: 12px; text-decoration: none; white-space: nowrap; }
+.own-book-link:hover { text-decoration: underline; }
 .breakdown-page { position: absolute; inset: 0; overflow: auto; background: var(--desk); color: var(--ink); }
 .breakdown-workbench { display: grid; grid-template-columns: 218px minmax(0, 1fr); max-width: 1460px; min-height: 100%; margin: 0 auto; }
 .breakdown-history { padding: 24px 16px; border-right: 1px solid var(--line); background: var(--panel); }

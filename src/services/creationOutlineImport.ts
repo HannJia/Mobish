@@ -1,6 +1,7 @@
 import type { EntityDefinitionEdit } from './entityDefinitionEditing'
 import type { Novel, Volume } from '@/types/novel'
 import { normalizeVolumeTitle, parseVolumesFromText } from './volumeParsing'
+import { cleanInvisibleChars } from './invisibleChars'
 
 export interface CreationOutlineImport {
   volumes: Volume[]
@@ -11,8 +12,7 @@ const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 /** Names and titles are compared as display text, with formatting whitespace ignored. */
 function identityKey(value: string): string {
-  return value
-    .replace(/[\u200B\uFEFF]/g, '')
+  return cleanInvisibleChars(value).text
     .replace(/[\s\u00A0]+/g, '')
     .toLocaleLowerCase()
 }

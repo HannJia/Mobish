@@ -1,0 +1,72 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { callAI } from './ai'
+
+const options = {
+  model: { id: 'model', name: 'Model', baseUrl: 'https://example.test/v1', apiKey: 'test', modelName: 'model',
+    maxTokens: 100, temperature: 0.5, topP: 1, apiProtocol: 'chat-completions' as const },
+  messages: [{ role: 'user' as const, content: '摘要' }],
+  stream: true, onChunk: () => {}, idleTimeoutMs: 60_000, noAutomaticRetry: true,
+}
+
+function mockStream() {
+  let emit: (data: string) => void
+  const encoder = new TextEncoder()
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const signal = init.signal!
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        emit = data => controller.enqueue(encoder.encode(`data: ${data}\n\n`))
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+      },
+    })
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+  }))
+  return (data: string) => emit(data)
+}
+
+describe('AI idle timeout', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('receives output after the normal 300 second deadline', async () => {
+    vi.useFakeTimers()
+    const emit = mockStream()
+    const pending = callAI(options)
+    for (let index = 0; index < 6; index++) {
+      await vi.advanceTimersByTimeAsync(55_000)
+      emit('{"choices":[{"delta":{"content":"字"}}]}')
+    }
+    emit('{"choices":[{"delta":{},"finish_reason":"stop"}]}')
+    emit('[DONE]')
+    await expect(pending).resolves.toMatchObject({ content: '字'.repeat(6), finishReason: 'stop' })
+  })
+
+  it('times out with no new text despite receiving a stream event', async () => {
+    vi.useFakeTimers()
+    const emit = mockStream()
+    const stopped = expect(callAI(options)).rejects.toThrow('模型 60 秒没有新的输出，已停止本次请求')
+    await vi.advanceTimersByTimeAsync(59_000)
+    emit('{"choices":[{"delta":{"role":"assistant"}}]}')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await stopped
+  })
+
+  it('honors user cancellation without waiting for the idle deadline', async () => {
+    vi.useFakeTimers()
+    mockStream()
+    const controller = new AbortController()
+    const stopped = expect(callAI({ ...options, signal: controller.signal })).rejects.toThrow('用户暂停')
+    await vi.advanceTimersByTimeAsync(0)
+    controller.abort(new Error('用户暂停'))
+    await stopped
+  })
+
+  it('keeps the HTTP status and Retry-After on the public error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('rate limit', {
+      status: 429, headers: { 'Retry-After': '23' },
+    })))
+    await expect(callAI(options)).rejects.toMatchObject({ status: 429, retryAfterSeconds: 23 })
+  })
+})

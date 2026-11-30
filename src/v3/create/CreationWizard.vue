@@ -36,7 +36,7 @@
     <!-- 可滚动内容区 -->
     <creation-mode-picker v-if="choosingCreationOptions"
       v-model:writing-mode="form.writingMode" v-model:setup-method="setupMethod"
-      :disabled="creating" @start="startCreation" />
+      :disabled="creating" @start="startCreation" @import="router.push({ path: '/import', query: { mode: form.writingMode } })" />
     <div v-if="showEntry" class="creation-entry-body">
       <section class="paper-panel creation-entry-panel">
         <header class="entry-panel-head">

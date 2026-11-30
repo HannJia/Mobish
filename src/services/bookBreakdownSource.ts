@@ -21,29 +21,36 @@ export const BREAKDOWN_TOPICS = [
   '开篇如何让人追读', '人物动机与弧线', '冲突升级与节奏', '伏笔与回收', '自定义问题',
 ] as const
 
-const VOLUME = /^(?:第[\d０-９一二三四五六七八九十百千两零〇]+[卷部集]|卷[一二三四五六七八九十百\d]+)(?:\s|[：:·、]|$)/u
-const CHAPTER = /^(?:第[\d０-９一二三四五六七八九十百千两零〇]+[章节回]|chapter\s+\d+\b|(?:序章|楔子|引子|序言|卷首语|后记|尾声)(?:\s|[：:·、]|$))/iu
+const VOLUME = /^(?:第\s*[\d０-９一二三四五六七八九十百千两零〇]+\s*[卷部集]|卷\s*[一二三四五六七八九十百\d]+)(?:\s|[：:·、]|$)/u
+const CHAPTER = /^(?:第\s*[\d０-９一二三四五六七八九十百千两零〇]+\s*[章节回]|chapter\s+\d+\b|(?:序章|楔子|引子|序言|卷首语|后记|尾声)(?:\s|[：:·、]|$))/iu
 const FRONT_MATTER = /^(?:序章|楔子|引子|序言|卷首语|后记|尾声)/u
 
-export function makeBreakdownSource(title: string, text: string, origin: BreakdownOrigin, version?: string): BreakdownSource {
-  const virtualEntry: KBEntry = { id: '', title, content: text, category: '', summary: '', tags: [], createdAt: '', updatedAt: '' }
-  const sections: BreakdownSection[] = []
+export interface BookHeading { lineStart: number; lineEnd: number; title: string; kind: 'volume' | 'chapter'; volume: string }
+
+export function scanBookHeadings(text: string): BookHeading[] {
+  const headings: BookHeading[] = []
   let volume = ''
-  let sectionTitle = ''
-  const headings: Array<{ offset: number; title: string; volume: string }> = []
   for (const match of text.matchAll(/[^\r\n]+/g)) {
     const line = match[0].trim()
     const heading = /^(#{1,6})\s+(.+)$/.exec(line)
     if (line.length > 100) continue
-    const name = (heading?.[2] || line).trim()
-    if (VOLUME.test(name)) {
-      volume = name
-      sectionTitle = '卷首'
-    } else if (CHAPTER.test(name) || (heading && heading[1].length <= 2)) {
-      sectionTitle = name
-    } else continue
-    headings.push({ offset: match.index + match[0].length, title: sectionTitle, volume })
+    const title = (heading?.[2] || line).trim()
+    const lineStart = match.index
+    const lineEnd = lineStart + match[0].length
+    if (VOLUME.test(title)) {
+      volume = title
+      headings.push({ lineStart, lineEnd, title, kind: 'volume', volume })
+    } else if (CHAPTER.test(title) || (heading && heading[1].length <= 2)) {
+      headings.push({ lineStart, lineEnd, title, kind: 'chapter', volume })
+    }
   }
+  return headings
+}
+
+export function makeBreakdownSource(title: string, text: string, origin: BreakdownOrigin, version?: string): BreakdownSource {
+  const virtualEntry: KBEntry = { id: '', title, content: text, category: '', summary: '', tags: [], createdAt: '', updatedAt: '' }
+  const sections: BreakdownSection[] = []
+  const headings = scanBookHeadings(text)
 
   // The knowledge parser supplies exact offsets. Split again at any chapter
   // heading it did not recognise while retaining the rest of the source text.
@@ -51,7 +58,7 @@ export function makeBreakdownSource(title: string, text: string, origin: Breakdo
   const seen = new Map<string, number>()
   let number = 0
   let paragraph = 0
-  const addRegion = (start: number, end: number, heading?: typeof headings[number]) => {
+  const addRegion = (start: number, end: number, heading?: BookHeading) => {
     const blocks: BreakdownBlock[] = []
     for (const match of text.slice(start, end).matchAll(/[^\r\n]+/g)) {
       const value = match[0].trim()
@@ -81,18 +88,17 @@ export function makeBreakdownSource(title: string, text: string, origin: Breakdo
       if (group.length) sections.push({ key: 'part-' + ++number, title: '原文段落 ' + number, volume: '', blocks: group })
       return
     }
-    const label = heading?.title || '卷首语'
+    const label = heading?.kind === 'volume' ? '卷首' : heading?.title || '卷首语'
     const path = JSON.stringify([heading?.volume || '', label])
     const occurrence = (seen.get(path) || 0) + 1
     seen.set(path, occurrence)
     sections.push({ key: JSON.stringify([path, occurrence]), title: label, volume: heading?.volume || '', blocks })
   }
   let start = 0
-  let current: typeof headings[number] | undefined
+  let current: BookHeading | undefined
   for (const heading of headings) {
-    const headingStart = Math.max(start, text.lastIndexOf('\n', heading.offset - 1) + 1, text.lastIndexOf('\r', heading.offset - 1) + 1)
-    addRegion(start, headingStart, current)
-    start = heading.offset
+    addRegion(start, heading.lineStart, current)
+    start = heading.lineEnd
     current = heading
   }
   addRegion(start, text.length, current)

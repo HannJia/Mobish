@@ -6,6 +6,7 @@ import {
   type ChapterEndingCheck,
 } from '@/services/chapterEnding'
 import { buildChapterEndingCheckPrompt, buildChapterEndingContinuationPrompt } from '@/services/prompts'
+import { appendPersonalStyle } from '@/services/stylePersonalization'
 import type { ModelConfig } from '@/stores/config'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { assertStructuredOutputComplete, structuredOutputDiagnostic } from '@/services/aiDiagnostics'
@@ -50,11 +51,12 @@ export function useChapterEndingCheck() {
     factCard = '',
     signal?: AbortSignal,
     activityParentId?: string,
+    personalStyle?: string,
   ): Promise<string> {
     const result = await callAI({
       model,
       skillTask: 'writing',
-      messages: buildChapterEndingContinuationPrompt(chapterText, check, chapterGuidance, writingPlan, factCard),
+      messages: appendPersonalStyle(buildChapterEndingContinuationPrompt(chapterText, check, chapterGuidance, writingPlan, factCard), personalStyle),
       maxTokens: 1000,
       signal,
       taskName: '补全章节结尾',

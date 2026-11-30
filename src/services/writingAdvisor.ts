@@ -155,9 +155,15 @@ export function buildWritingAdvicePrompt(
     ? `${currentContent.slice(0, 3000)}\n（中段省略）\n${currentContent.slice(-3000)}`
     : limitText(currentContent, 6000)
   const modeLabel = MODE_LABELS[mode]
+  const wantsPassageApproaches = suggestionCount !== undefined && currentContent.trim().length > 0
   const suggestionRequirement = suggestionCount === undefined
     ? '3-4 个彼此不同的方向'
-    : `${suggestionCount} 个彼此不同且聚焦的下一步走法，每个走法都要围绕作者正在编辑的内容`
+    : wantsPassageApproaches
+      ? `${suggestionCount} 种承接当前段落的具体写法，遵循同一章纲和已确定的剧情，用动作、对白、视角或节奏等不同手法推进`
+      : `${suggestionCount} 个根据章节计划构思的开场方向`
+  const approachRequirement = wantsPassageApproaches
+    ? '具体写法，80-180字；说明如何接住当前段落、从哪处落笔、如何组织动作或对白，不写完整正文'
+    : '具体写作思路，80-180字；只描述剧情方向，不写正文'
   return [
     {
       role: 'system',
@@ -198,7 +204,7 @@ ${context.structuredState || '暂无已确认状态；不得推定角色不知�
       "id": "方向1",
       "kind": "conflict|investigation|relationship|revelation|scene|pacing",
       "title": "方向名称，12字以内",
-      "approach": "具体写作思路，80-180字；只描述剧情方向，不写正文",
+      "approach": "${approachRequirement}",
       "storyEffect": "对本章和后续的作用，40-100字",
       "nextBeat": "作者接下来可以落笔的动作或剧情节拍，40-100字",
       "risk": "可能的节奏或设定风险，没有则写无",

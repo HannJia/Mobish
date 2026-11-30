@@ -33,6 +33,12 @@ const router = createRouter({
     },
 
     {
+      path: '/import',
+      name: 'ManuscriptImport',
+      component: () => import('@/v3/views/ManuscriptImportView.vue'),
+      meta: { title: '导入作品', shell: 'v3', area: 'create' },
+    },
+    {
       path: '/settings',
       name: 'Settings',
       component: () => import('@/v3/views/SettingsView.vue'),

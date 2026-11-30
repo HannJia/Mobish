@@ -29,7 +29,7 @@
           <button v-if="chapterId" type="button" class="welcome-direction-cta"
             :disabled="thinking || adviceLoading" @click="emit('request-directions')">
             <span class="cta-mark">✦</span>
-            <span>{{ hasDraftContent ? '这段接下来怎么写（给我两个走法）' : '按章纲想两个开场' }}</span>
+            <span>{{ hasDraftContent ? '这段接下来怎么写（给我两个写法）' : '按章纲想两个开场' }}</span>
           </button>
           <div class="quick-actions">
             <button type="button" @click="quickAsk('帮我分析一下当前的剧情走向')">分析剧情</button>
@@ -78,7 +78,7 @@
         <section v-if="adviceLoading || adviceError || adviceResult" class="direction-thread" aria-label="下一步写作方向">
           <div v-if="adviceLoading" class="direction-loading">
             <span class="dir-spinner" aria-hidden="true"></span>
-            <span>正在结合当前草稿与章纲构思两个走法…</span>
+            <span>{{ hasDraftContent ? '正在结合当前草稿与章纲构思两个写法…' : '正在根据章纲构思两个开场…' }}</span>
             <button type="button" class="action-btn" @click="emit('stop-directions')">停止</button>
           </div>
 

@@ -36,6 +36,8 @@ import { storyStateProposalTargetAllowed } from '@/services/storyPlanning'
 import { applyChapterPlanEdit, type ChapterPlanEdit, type ChapterPlanInput } from '@/services/storyPlanTransactions'
 import { captureChapterDeletionBaseline as captureDeletionBaseline, assertChapterDeletionBaseline, deleteChaptersWithImpact,
   type ChapterDeletionBaseline } from '@/services/chapterDeletionTransactions'
+import { deleteImportJobsForNovel } from '@/services/manuscriptImportStorage'
+import { useManuscriptImportStore } from './manuscriptImport'
 
 // 生成唯一 ID
 function generateId(): string {
@@ -115,7 +117,7 @@ function chapterSnapshot(chapter: Chapter): string {
 }
 
 // 默认写作风格
-function defaultWritingStyle(): WritingStyle {
+export function defaultWritingStyle(): WritingStyle {
   return {
     narrativePov: 'third-limited',
     toneStyle: 'hot-blooded',
@@ -128,7 +130,7 @@ function defaultWritingStyle(): WritingStyle {
 }
 
 // 默认核心设定
-function defaultSettings(): NovelSettings {
+export function defaultSettings(): NovelSettings {
   return {
     protagonist: {
       name: '',
@@ -176,6 +178,33 @@ function defaultSettings(): NovelSettings {
     },
     otherSettings: '',
   }
+}
+
+export function buildChapter(novel: Novel, chapterData: Partial<Chapter>, now: string): Chapter {
+  const chapter: Chapter = {
+    id: generateId(),
+    volumeIndex: chapterData.volumeIndex || 0,
+    chapterIndex: novel.chapters.length,
+    title: chapterData.title || `第${novel.chapters.length + 1}章`,
+    content: chapterData.content || '',
+    summary: chapterData.summary || '',
+    bannedReview: chapterData.bannedReview || '',
+    contentReview: chapterData.contentReview || '',
+    contentReviewSignature: chapterData.contentReviewSignature || '',
+    contentReviewCoverage: chapterData.contentReviewCoverage,
+    reviewRewriteBlockedSignature: chapterData.reviewRewriteBlockedSignature || '',
+    sceneNotes: chapterData.sceneNotes || [],
+    versions: chapterData.versions || [],
+    wordCount: countNovelWords(chapterData.content || ''),
+    storyDaysElapsed: Number.isFinite(Number(chapterData.storyDaysElapsed)) ? Math.max(0, Number(chapterData.storyDaysElapsed)) : 0,
+    storyDay: chapterData.storyDay,
+    status: chapterData.status || 'draft',
+    createdAt: now,
+    updatedAt: now,
+  }
+  chapter.summarySource = chapterData.summarySource || (chapter.summary.trim() && chapter.content.trim()
+    ? createChapterSourceBinding(chapter, chapter.summary, 'author', chapter.createdAt) : undefined)
+  return chapter
 }
 
 export const useNovelStore = defineStore('novel', () => {
@@ -321,29 +350,7 @@ export const useNovelStore = defineStore('novel', () => {
     assertChapterEditAvailable(novelId)
     const novel = novels.value.find(n => n.id === novelId)
     if (!novel) return null
-    const chapter: Chapter = {
-      id: generateId(),
-      volumeIndex: chapterData.volumeIndex || 0,
-      chapterIndex: novel.chapters.length,
-      title: chapterData.title || `第${novel.chapters.length + 1}章`,
-      content: chapterData.content || '',
-      summary: chapterData.summary || '',
-      bannedReview: chapterData.bannedReview || '',
-      contentReview: chapterData.contentReview || '',
-      contentReviewSignature: chapterData.contentReviewSignature || '',
-      contentReviewCoverage: chapterData.contentReviewCoverage,
-      reviewRewriteBlockedSignature: chapterData.reviewRewriteBlockedSignature || '',
-      sceneNotes: chapterData.sceneNotes || [],
-      versions: chapterData.versions || [],
-      wordCount: countNovelWords(chapterData.content || ''),
-      storyDaysElapsed: Number.isFinite(Number(chapterData.storyDaysElapsed)) ? Math.max(0, Number(chapterData.storyDaysElapsed)) : 0,
-      storyDay: chapterData.storyDay,
-      status: 'draft',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-    chapter.summarySource = chapterData.summarySource || (chapter.summary.trim() && chapter.content.trim()
-      ? createChapterSourceBinding(chapter, chapter.summary, 'author', chapter.createdAt) : undefined)
+    const chapter = buildChapter(novel, { ...chapterData, status: 'draft' }, new Date().toISOString())
     novel.chapters.push(chapter)
     novel.currentWordCount = novel.chapters.reduce((sum, c) => sum + c.wordCount, 0)
     touchNovel(novel, new Date().toISOString())
@@ -571,9 +578,11 @@ export const useNovelStore = defineStore('novel', () => {
     const index = novels.value.findIndex(n => n.id === id)
     if (index !== -1) {
       await flushPendingSaves()
+      useManuscriptImportStore().cancelForNovel(id)
       await deleteNovelFromDb(id)
       novels.value = novels.value.filter(novel => novel.id !== id)
       persistence.forget(id)
+      deleteImportJobsForNovel(id)
     }
   }
 

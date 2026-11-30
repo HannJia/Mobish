@@ -45,6 +45,7 @@ export interface ChatCompletionOptions {
   signal?: AbortSignal
   maxTokens?: number // 覆盖模型默认 maxTokens
   timeoutMs?: number // 覆盖默认请求超时
+  idleTimeoutMs?: number // 设置后改用正文输出空闲超时
   skillTask?: Exclude<WritingSkillTask, 'all'>
   activityParentId?: string
   redactErrors?: boolean
@@ -109,12 +110,20 @@ export function openAiV1BaseUrl(baseUrl: string): string {
 }
 
 // 合并用户 signal 和超时 signal
-function mergeSignals(userSignal?: AbortSignal, timeoutMs?: number) {
+function mergeSignals(userSignal?: AbortSignal, timeoutMs?: number, idleTimeoutMs?: number) {
   const controller = new AbortController()
-  const timer = timeoutMs ? setTimeout(() => controller.abort(new Error(`请求超时（${Math.round(timeoutMs / 1000)}秒）`)), timeoutMs) : null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const resetIdle = () => {
+    if (idleTimeoutMs === undefined) return
+    clearTimeout(timer)
+    timer = setTimeout(() => controller.abort(
+      new Error(`模型 ${Math.round(idleTimeoutMs / 1000)} 秒没有新的输出，已停止本次请求`)), idleTimeoutMs)
+  }
+  if (idleTimeoutMs !== undefined) resetIdle()
+  else if (timeoutMs) timer = setTimeout(() => controller.abort(new Error(`请求超时（${Math.round(timeoutMs / 1000)}秒）`)), timeoutMs)
   const abort = () => controller.abort(userSignal?.reason)
   const dispose = () => {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
     userSignal?.removeEventListener('abort', abort)
   }
 
@@ -127,13 +136,24 @@ function mergeSignals(userSignal?: AbortSignal, timeoutMs?: number) {
   }
 
   controller.signal.addEventListener('abort', dispose, { once: true })
-  return { signal: controller.signal, dispose }
+  return { signal: controller.signal, dispose, resetIdle }
 }
 
 class AiHttpError extends Error {
-  constructor(readonly status: number, readonly detail: string) {
+  constructor(readonly status: number, readonly detail: string, readonly retryAfterSeconds?: number) {
     super(`API 请求失败 (${status}): ${detail}`)
   }
+}
+
+function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers?.get('retry-after')?.trim()
+  if (!value) return
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value)
+    return Number.isSafeInteger(seconds) ? seconds : undefined
+  }
+  const at = /^[A-Za-z]/.test(value) ? Date.parse(value) : NaN
+  if (Number.isFinite(at)) return Math.max(0, Math.ceil((at - Date.now()) / 1000))
 }
 
 class AiStreamError extends Error {}
@@ -160,19 +180,22 @@ async function readErrorDetail(response: Response): Promise<string> {
   }
 }
 
-async function readAiReply(response: Response, protocol: AiProtocol): Promise<ChatCompletionResult> {
+async function readAiReply(response: Response, protocol: AiProtocol, resetIdle: () => void): Promise<ChatCompletionResult> {
   const payload = await response.json().catch(() => null)
   const result = decodeAiReply(protocol, payload)
-  if (result) return result
+  if (result) {
+    resetIdle()
+    return result
+  }
   const error = aiObject(aiObject(payload).error)
   if (typeof error.message === 'string') throw new AiHttpError(400, `${String(error.code ?? error.type ?? '')} ${error.message}`)
   throw new Error('模型返回了无效数据，或内容与当前接口格式不匹配。请在模型设置中重新测试对话。')
 }
 
 async function readAiStream(
-  response: Response, protocol: AiProtocol, signal: AbortSignal, options: ChatCompletionOptions,
+  response: Response, protocol: AiProtocol, signal: AbortSignal, options: ChatCompletionOptions, resetIdle: () => void,
 ): Promise<ChatCompletionResult> {
-  if (/application\/json/i.test(response.headers?.get('content-type') ?? '')) return readAiReply(response, protocol)
+  if (/application\/json/i.test(response.headers?.get('content-type') ?? '')) return readAiReply(response, protocol, resetIdle)
   const reader = response.body?.getReader()
   if (!reader) throw new AiStreamError('无法获取模型响应流')
   let trailerTimer: ReturnType<typeof setTimeout> | undefined
@@ -183,6 +206,7 @@ async function readAiStream(
     let usage: ChatCompletionResult['usage']
     let done = false
     const emit = (delta: string) => {
+      if (delta) resetIdle()
       content += delta
       options.onChunk?.(delta)
       if (options.shouldStop?.()) { finishReason = 'client_stop'; done = true }
@@ -269,7 +293,7 @@ async function chatCompletion(options: ChatCompletionOptions, probe = false): Pr
   })
   const url = modelBaseUrl(model) + requestData.path
   let stream = Boolean(options.stream && options.onChunk)
-  const request = mergeSignals(signal, options.timeoutMs ?? (stream ? STREAM_TIMEOUT : NON_STREAM_TIMEOUT))
+  const request = mergeSignals(signal, options.timeoutMs ?? (stream ? STREAM_TIMEOUT : NON_STREAM_TIMEOUT), options.idleTimeoutMs)
   const requestStreamingUsage = protocol === 'chat-completions' && new URL(url).hostname === 'api.openai.com'
   let body: Record<string, unknown> = requestData.body
   if (probe) {
@@ -295,15 +319,15 @@ async function chatCompletion(options: ChatCompletionOptions, probe = false): Pr
       if (!response.ok) {
         const detail = await readErrorDetail(response)
         const adjusted = canRetry && !parameterRetried ? adjustBodyForParameterError(response.status, detail, body) : null
-        if (!adjusted) throw new AiHttpError(response.status, detail)
+        if (!adjusted) throw new AiHttpError(response.status, detail, retryAfterSeconds(response))
         parameterRetried = true
         body = adjusted.body
         continue
       }
       try {
         const result = stream
-          ? await readAiStream(response, protocol, request.signal, { ...options, onChunk: publish })
-          : await readAiReply(response, protocol)
+          ? await readAiStream(response, protocol, request.signal, { ...options, onChunk: publish }, request.resetIdle)
+          : await readAiReply(response, protocol, request.resetIdle)
         request.signal.throwIfAborted()
         if (!delivered && result.content && options.stream && options.onChunk) publish(result.content)
         return result
@@ -432,7 +456,9 @@ export async function callAI(options: ChatCompletionOptions): Promise<ChatComple
     let lifecycleFailed = false
     if (!options.signal?.aborted && error instanceof AiHttpError) {
       const detail = safeAiErrorMessage(error, [options.model.apiKey.trim()])
-      finalError = new Error(`模型接口返回错误 (${error.status})。${explainAiError(detail, 'request').hint}`)
+      finalError = Object.assign(new Error(`模型接口返回错误 (${error.status})。${explainAiError(detail, 'request').hint}`), {
+        status: error.status, retryAfterSeconds: error.retryAfterSeconds,
+      })
     } else if (!options.signal?.aborted && error instanceof TypeError && /fetch|network|socket|econn/i.test(error.message)) {
       finalError = new TypeError(`${explainAiError('failed to fetch', 'request').hint}（${safeAiErrorMessage(error, [options.model.apiKey.trim()])}）`)
     }
@@ -448,6 +474,9 @@ export async function callAI(options: ChatCompletionOptions): Promise<ChatComple
     }
     const visibleError = options.redactErrors && !options.signal?.aborted && lifecycleOutcome !== 'success' && !lifecycleFailed
       ? new Error('图片识别接口请求失败，请检查模型、额度和连接。') : finalError
+    if (visibleError !== finalError && error instanceof AiHttpError) {
+      Object.assign(visibleError as Error, { status: error.status, retryAfterSeconds: error.retryAfterSeconds })
+    }
     finishAiActivity(activity, visibleError)
     throw visibleError
   } finally {

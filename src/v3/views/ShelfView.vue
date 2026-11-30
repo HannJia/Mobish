@@ -12,6 +12,7 @@
             <GuideBeacon v-if="showBackupBeacon" beacon-id="shelf.backup" scene="shelf" />
           </span>
           <button type="button" class="m-btn" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" />速记</button>
+          <router-link to="/import" class="m-btn"><V3Icon name="file" size="s" />导入作品</router-link>
           <router-link to="/create" class="m-btn zhu"><V3Icon name="plus" size="s" />新建作品</router-link>
           <input ref="importInput" type="file" accept=".json,application/json" hidden @change="onImportFile">
         </div>

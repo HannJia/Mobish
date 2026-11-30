@@ -238,6 +238,7 @@ import { chapterBackgroundQueue } from '@/services/aiTaskQueue'
 import { createAiRun, cancelAiRun } from '@/services/reconstructionAiRun'
 import { executeAutonomousRun, recoverInterruptedAiRun } from '@/services/reconstructionAutonomous'
 import { createAutonomousEmptyChapterProcessor } from '@/services/reconstructionAutonomousChapter'
+import { useStyleLearningStore } from '@/stores/styleLearning'
 import { extractAutonomousChapterCandidates } from '@/services/reconstructionAutonomousReview'
 import type { AiRun } from '@/types/reconstruction'
 import type { Chapter } from '@/types/novel'
@@ -408,6 +409,9 @@ function createAutonomousProcessor(targetNovelId: string) {
     getCreationDraft: () => reconstructionStore.getCreationDraft(targetNovelId),
     getCanonMutations: () => reconstructionStore.getCanonMutations(targetNovelId),
     getStoryMemories: () => reconstructionStore.getStoryMemories(targetNovelId),
+    // 自动写作也带上作者写法：上一章末尾 800 字用来判断场景、挑同类样本。
+    getPersonalStyle: (target, chapterIndex) => useStyleLearningStore().personalStyleFor(target,
+      target.chapters.find(item => item.chapterIndex === chapterIndex - 1)?.content.slice(-800) || ''),
     analysisModel: analysisModel || undefined,
     writingModel,
     reviewModel,

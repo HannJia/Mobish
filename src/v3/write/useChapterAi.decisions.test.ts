@@ -16,6 +16,7 @@ import { requestCoveredContentReview } from '@/services/chapterReview'
 
 const replacement = vi.hoisted(() => vi.fn())
 vi.mock('@/services/selectionAssistant', () => ({ requestSelectionReplacement: replacement }))
+vi.mock('@/stores/styleLearning', () => ({ useStyleLearningStore: () => ({ personalStyleFor: () => '' }) }))
 vi.mock('@/services/chapterReview', async importOriginal => ({ ...await importOriginal<typeof import('@/services/chapterReview')>(),
   requestCoveredContentReview: vi.fn(),
 }))

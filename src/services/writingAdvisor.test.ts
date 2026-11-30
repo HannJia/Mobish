@@ -49,19 +49,21 @@ describe('写作辅助协议', () => {
     expect(prompt.content).not.toContain(middle)
   })
 
-  it('按指定数量要求彼此不同的下一步走法并聚焦作者正在编辑的内容', () => {
-    const [, prompt] = buildWritingAdvicePrompt(novel, chapter, '选区正文', 'scene', context, undefined, 2)
-    expect(prompt.content).toContain('suggestions 返回 2 个彼此不同且聚焦的下一步走法')
-    expect(prompt.content).toContain('每个走法都要围绕作者正在编辑的内容')
-    expect(prompt.content).not.toContain('3-4 个')
+  it('区分承接已有正文的具体写法和空白章的开场建议', () => {
+    const [, draftPrompt] = buildWritingAdvicePrompt(novel, chapter, '选区正文', 'scene', context, '选区正文', 2)
+    expect(draftPrompt.content).toContain('suggestions 返回 2 种承接当前段落的具体写法')
+    expect(draftPrompt.content).toContain('遵循同一章纲和已确定的剧情')
+    expect(draftPrompt.content).toContain('说明如何接住当前段落、从哪处落笔')
+    const [, blankPrompt] = buildWritingAdvicePrompt(novel, chapter, '', 'scene', context, '', 2)
+    expect(blankPrompt.content).toContain('suggestions 返回 2 个根据章节计划构思的开场方向')
   })
 
-  it.each(['SSE', 'JSON'])('使用配置的模型流式请求两个方向并解析 %s 完整响应', async transport => {
+  it.each(['SSE', 'JSON'])('使用配置的模型请求两种写法并解析 %s 完整响应', async transport => {
     const model = { id: 'advisor', name: '顾问模型', modelName: 'configured-model', baseUrl: 'https://example.test',
       apiKey: 'test-key', maxTokens: 4000, temperature: 0.7, topP: 1 }
     const content = JSON.stringify({ suggestions: [
-      { title: '调查城门', approach: '先找门上的刻痕。' },
-      { title: '走访旧港口', approach: '先找见过金属片的人。' },
+      { title: '从动作落笔', approach: '先写林默摸到城门刻痕，再让他举灯核对。' },
+      { title: '从对白落笔', approach: '让老人先问起刻痕，林默举灯核对时再回答。' },
     ] })
     const events = [
       { choices: [{ delta: { content: content.slice(0, 27) } }] },
@@ -75,11 +77,14 @@ describe('写作辅助协议', () => {
     const fetchMock = vi.fn().mockResolvedValue(response)
     vi.stubGlobal('fetch', fetchMock)
 
-    const result = await requestWritingAdvice({ model, novel, chapter, content: '', focus: '', mode: 'scene', suggestionCount: 2 })
+    const draft = '林默提着灯，在城门前停下。'
+    const result = await requestWritingAdvice({ model, novel, chapter, content: draft, focus: draft, mode: 'scene', suggestionCount: 2 })
 
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ model: model.modelName, stream: true, max_tokens: 2600 })
-    expect(result.suggestions.map(suggestion => suggestion.title)).toEqual(['调查城门', '走访旧港口'])
+    const payload = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(payload).toMatchObject({ model: model.modelName, stream: true, max_tokens: 2600 })
+    expect(payload.messages).toContainEqual(expect.objectContaining({ content: expect.stringContaining('2 种承接当前段落的具体写法') }))
+    expect(result.suggestions.map(suggestion => suggestion.title)).toEqual(['从动作落笔', '从对白落笔'])
   })
 
   it('解析建议、证据和下一章计划并限制数量', () => {

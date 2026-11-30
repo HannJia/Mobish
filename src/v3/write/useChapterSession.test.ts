@@ -7,11 +7,14 @@ import { applyEditorDraftCommand } from '@/services/editorRecovery'
 import type { EditorDraft, EditorDraftCommand } from '@/types/editorRecovery'
 import { useChapterSession } from './useChapterSession'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 
-const stores = vi.hoisted(() => ({ novels: {} as any, workspace: {} as any }))
+const stores = vi.hoisted(() => ({ novels: {} as any, workspace: {} as any,
+  style: { recordAuthoredText: vi.fn(), recordAcceptedEdit: vi.fn(), recordRejected: vi.fn() } }))
 vi.mock('@/stores/novel', () => ({ useNovelStore: () => stores.novels }))
 vi.mock('@/stores/knowledge', () => ({ useKnowledgeStore: () => ({ knowledgeBases: [] }) }))
 vi.mock('@/stores/reconstructionWorkspace', () => ({ useReconstructionWorkspaceStore: () => stores.workspace }))
+vi.mock('@/stores/styleLearning', () => ({ useStyleLearningStore: () => stores.style }))
 
 describe('V3 chapter session recovery lifecycle', () => {
   let pinia: ReturnType<typeof createPinia>
@@ -23,6 +26,7 @@ describe('V3 chapter session recovery lifecycle', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers()
+    vi.clearAllMocks()
     pinia = createPinia(); setActivePinia(pinia)
     rows = []
     chapter = reactive({ id: 'chapter-1', title: '渡口', content: '林澈在渡口等候。', chapterIndex: 0, status: 'writing', wordCount: 8 })
@@ -63,12 +67,12 @@ describe('V3 chapter session recovery lifecycle', () => {
 
   it('can save repeatedly and persist the next edit after retiring a draft', async () => {
     session.content.value = '林澈在渡口等候陈伯。'
-    await flushPromises()
+    await vi.advanceTimersByTimeAsync(300)
     const firstId = rows.find(row => row.status === 'active')!.id
     await expect(session.saveNow()).resolves.toBe(true)
     await expect(session.saveNow()).resolves.toBe(true)
     session.content.value = '林澈与陈伯一同离开渡口。'
-    await flushPromises()
+    await vi.advanceTimersByTimeAsync(300)
     const next = rows.find(row => row.status === 'active')!
     expect(next.id).not.toBe(firstId)
     expect(next.payload?.content).toBe(session.content.value)
@@ -86,10 +90,48 @@ describe('V3 chapter session recovery lifecycle', () => {
     await expect(session.saveNow()).rejects.toThrow('磁盘写入失败')
     expect(useOnboardingStore().state.achieved).toEqual([])
     expect(rows.find(row => row.status === 'active')?.payload?.content).toBe('未落盘的作者修改。')
+    expect(stores.style.recordAuthoredText).not.toHaveBeenCalled()
     await expect(session.saveNow()).resolves.toBe(true)
     await expect(session.saveNow()).resolves.toBe(true)
+    expect(stores.style.recordAuthoredText).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      previous: '林澈在渡口等候。', next: '未落盘的作者修改。',
+      sourceId: 'save:chapter-1:' + buildAnalysisSourceVersionId('未落盘的作者修改。'),
+    }))
     expect(useOnboardingStore().state.achieved).toEqual(['first_chapter_saved'])
     expect(rows.filter(row => row.status === 'active')).toEqual([])
+  })
+
+  it.each([false, true])('commits edited text and learns once even if closing the original fails (%s)', async closeFails => {
+    const original = { id: 'original', novelId: 'novel-1', chapterId: 'chapter-1', status: 'pending',
+      baseContent: chapter.content, proposedContent: '林澈冒雨在渡口等候。',
+      selection: { mode: 'expand', startOffset: 2, endOffset: 3, contextVersion: 'v' } }
+    const edited = { ...original, id: 'edited', proposedContent: '林澈撑伞在渡口等候。' }
+    const order: string[] = []
+    stores.novels.getChapterRevisions.mockResolvedValue([original])
+    stores.novels.proposeChapterRevision = vi.fn(async () => { order.push('propose'); return edited })
+    stores.novels.acceptChapterRevision = vi.fn(async () => {
+      order.push('accept')
+      chapter.content = edited.proposedContent
+      return { ...edited, status: 'accepted', appliedAt: '2026-11-30T00:00:00.000Z' }
+    })
+    stores.novels.rejectChapterRevision = vi.fn(async () => {
+      order.push('reject')
+      if (closeFails) throw new Error('关闭失败')
+    })
+    await session.refreshRevision()
+    const work = session.acceptRevision('original', '撑伞在')
+    if (closeFails) await expect(work).rejects.toThrow('已采纳改写，原候选未能关闭')
+    else await expect(work).resolves.toBe(true)
+    expect(order).toEqual(['propose', 'accept', 'reject'])
+    expect(stores.novels.proposeChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', edited.proposedContent,
+      'user', '作者改写后采纳', { selection: original.selection, expectedBaseContent: original.baseContent })
+    expect(stores.novels.acceptChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', 'edited')
+    expect(stores.novels.rejectChapterRevision).toHaveBeenCalledWith('original')
+    expect(session.content.value).toBe(edited.proposedContent)
+    expect(stores.style.recordAcceptedEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      revisionId: 'original', aiText: '冒雨在', finalText: '撑伞在',
+    }))
+    expect(stores.style.recordRejected).not.toHaveBeenCalled()
   })
 
   it('does not record a chapter achievement for a title or text still in the editor', async () => {
@@ -116,7 +158,7 @@ describe('V3 chapter session recovery lifecycle', () => {
     const saving = session.saveNow()
     await flushPromises()
     session.content.value = '保存期间继续写下的新正文。'
-    await flushPromises()
+    await vi.advanceTimersByTimeAsync(300)
     release()
     await expect(saving).resolves.toBe(true)
     expect(rows.find(row => row.status === 'active')?.payload?.content).toBe('保存期间继续写下的新正文。')
@@ -139,5 +181,51 @@ describe('V3 chapter session recovery lifecycle', () => {
     await expect(Promise.all([automatic, manual])).resolves.toEqual([true, true])
     expect(saveFormal).toHaveBeenCalledTimes(1)
     expect(rows.filter(row => row.status === 'active')).toEqual([])
+  })
+
+  it('合并恢复草稿写入：300 毫秒内的连续输入只写一次草稿', async () => {
+    const save = stores.workspace.saveEditorDraft as ReturnType<typeof vi.fn>
+    for (const text of ['一', '一二', '一二三', '一二三四']) {
+      session.content.value = text
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    expect(save).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(rows.find(row => row.status === 'active')?.payload?.content).toBe('一二三四')
+  })
+
+  it('审校签名跟随停笔快照，保存前立即追上实时正文', async () => {
+    const before = session.reviewSignature.value
+    session.content.value = '林澈在渡口等候，雨下大了。'
+    await flushPromises()
+    expect(session.stale.value).toBe(true)
+    expect(session.reviewSignature.value).toBe(before)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(session.stale.value).toBe(false)
+    expect(session.reviewSignature.value).not.toBe(before)
+    session.content.value = '林澈在渡口等候，雨停了。'
+    const saving = session.saveNow()
+    expect(session.stale.value).toBe(false)
+    await expect(saving).resolves.toBe(true)
+    expect(chapter.content).toBe('林澈在渡口等候，雨停了。')
+  })
+
+  it('保存期间的输入不会被保存结果覆盖，并排入下一次保存', async () => {
+    session.content.value = '第一版正文。'
+    await vi.advanceTimersByTimeAsync(300)
+    let release!: () => void
+    saveFormal.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+    const saving = session.saveNow()
+    await flushPromises()
+    expect(session.saving.value).toBe(true)
+    session.content.value = '第一版正文。保存时接着写。'
+    release()
+    await expect(saving).resolves.toBe(true)
+    expect(chapter.content).toBe('第一版正文。')
+    expect(session.content.value).toBe('第一版正文。保存时接着写。')
+    expect(session.saved.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(5300)
+    expect(chapter.content).toBe('第一版正文。保存时接着写。')
   })
 })

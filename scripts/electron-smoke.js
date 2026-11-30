@@ -114,7 +114,7 @@ async function main() {
   const clipboard = process.argv.includes('--clipboard') || clipboardScenario !== 'normal'
   const workflow = process.argv.includes('--workflow')
   const workflowKind = process.argv.find(argument => argument.startsWith('--workflow-kind='))?.slice('--workflow-kind='.length) || 'integrated'
-  if (!['integrated', 'creation', 'visual', 'ui', 'deep', 'selection', 'shelf-resume'].includes(workflowKind) || (!workflow && workflowKind !== 'integrated')) throw new Error('Unsupported smoke workflow kind')
+  if (!['integrated', 'creation', 'visual', 'ui', 'deep', 'selection', 'shelf-resume', 'batch'].includes(workflowKind) || (!workflow && workflowKind !== 'integrated')) throw new Error('Unsupported smoke workflow kind')
   const requestedEvidencePrefix = process.env.AI_NOVEL_WRITER_SMOKE_EVIDENCE_PREFIX?.trim()
   if (requestedEvidencePrefix && !/^[a-z0-9._-]+$/i.test(requestedEvidencePrefix)) throw new Error('Invalid smoke evidence prefix')
   const workflowPhase = process.argv.find(argument => argument.startsWith('--workflow-phase='))?.slice('--workflow-phase='.length)
@@ -361,7 +361,7 @@ async function main() {
             || state.runtimeErrors !== 0 || state.modelRequests !== 0 || !state.pageMarker) {
             throw new Error('Deep visual state failed: ' + JSON.stringify(state))
           }
-          const expectedMarker = { 'auto-running': '运行中', 'auto-checkpoint': '等待作者确认',
+          const expectedMarker = { 'auto-running': '运行中', 'auto-checkpoint': '等待你确认', // 11-19 文案统一为第二人称
             'gate-modal': '完成本章前核对', 'canon-modal': '定稿前核对' }[state.state]
           if (!expectedMarker || !state.pageMarker.startsWith(expectedMarker)) throw new Error('Deep visual state marker mismatch: ' + JSON.stringify(state))
           if (state.state === 'canon-modal' && (state.canonHistoryCount !== 1 || state.pendingCandidateCount !== 1

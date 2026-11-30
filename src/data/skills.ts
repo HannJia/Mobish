@@ -1,4 +1,5 @@
 import type { WritingSkill } from '@/types/skill'
+import { STYLE_CHECKLIST } from './styleChecklist'
 
 const CREATED_AT = '2026-01-01T00:00:00.000Z'
 
@@ -53,6 +54,17 @@ const builtInWritingSkills: WritingSkill[] = [
     description: '结构化提取时只记录正文明确支持的事实。',
     task: 'analysis',
     instructions: '只提取输入文本中明确出现的事实。推测、可能性和写作建议不能写成已发生的事件或角色状态；人物的谎言、猜测和传闻也不能当作已确认的事实。缺少证据时返回空结果，不用常识或类型套路补全。',
+    enabled: true,
+    builtIn: true,
+    createdAt: CREATED_AT,
+    updatedAt: CREATED_AT,
+  },
+  {
+    id: 'builtin-prose-style',
+    name: '文风清单（内置）',
+    description: '减少套话和腔调，贴近中文小说正文的写法。可逐行增删。',
+    task: 'writing',
+    instructions: STYLE_CHECKLIST.map(item => item.instruction).join('\n'),
     enabled: true,
     builtIn: true,
     createdAt: CREATED_AT,

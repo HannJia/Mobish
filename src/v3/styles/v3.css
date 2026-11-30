@@ -91,17 +91,23 @@
 .v3 .top-tools, .v3 .top-view-tools { display: flex; align-items: center; gap: 8px; }
 .v3 .top-lifecycle:empty, .v3 .top-view-tools:empty { display: none; }
 .v3.writing .top { gap: 12px; }
-.v3.writing .top-crumb { font-size: 12px; }
+.v3.writing .top-crumb { flex: 1 1 0 !important; font-size: 12px; }
 .v3.writing .top-crumb > :not(.crumb-sep) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v3.writing .top > .top-sp { display: none; }
+.v3.writing .top-crumb .crumb-sep { flex: none; }
+.v3.writing .top-crumb .crumb-b { min-width: min(5em, 35%); }
 .v3.writing .cmdk > span:not(.m-kbd) { display: none; }
 .v3.writing:has(.write-page.is-focused) .rail, .v3.writing:has(.write-page.is-focused) .top, .v3.writing:has(.write-page.is-focused) .status { opacity: .12; transition: opacity .2s; }
 .v3.writing:has(.write-page.is-focused) .rail:hover, .v3.writing:has(.write-page.is-focused) .rail:focus-within,
 .v3.writing:has(.write-page.is-focused) .top:hover, .v3.writing:has(.write-page.is-focused) .top:focus-within,
 .v3.writing:has(.write-page.is-focused) .status:hover { opacity: 1; }
-@media (max-width: 1120px) { .v3.writing .top { gap: 8px; padding-left: 12px; }.v3.writing .top-crumb { max-width: 250px; }.v3.writing .cmdk .m-kbd { display: none; } }
-@media (max-width: 760px) { .v3.writing .top-lifecycle { display: none; }.v3.writing .top-crumb { flex: 1 !important; }.v3.writing .top > .top-sp { display: none; } }
+@media (max-width: 1280px) {
+  .v3.writing .top { gap: 8px; padding-left: 12px; }
+  .v3.writing .cmdk .m-kbd, .v3.writing .top .guide-beacon-label { display: none; }
+}
+@media (max-width: 1120px) { .v3.writing .top-crumb { max-width: 250px; } }
 @media (max-width: 540px) { .v3.writing .top-crumb { display: none; }.v3.writing .top-tools { flex: 1; }.v3.writing .top { gap: 6px; padding: 0 8px; } }
-@media (max-width: 1000px) { .v3.writing .status .guide-beacon-label, .v3.writing .top .guide-beacon-label { display: none; } }
+@media (max-width: 1000px) { .v3.writing .status .guide-beacon-label { display: none; } }
 @media (max-width: 960px) { .v3.writing .top-lifecycle { display: none; } }
 @media (max-width: 600px) { .v3.writing .status .status-l { flex: 1 1 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; } }
 .v3 .top-sp { flex: 1 !important; }

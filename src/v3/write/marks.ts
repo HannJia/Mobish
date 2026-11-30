@@ -4,6 +4,7 @@
 import type { CandidateChange, ReviewFinding } from '@/types/reconstruction'
 import type { ChapterRevision } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import type { StyleHit } from '@/services/styleCheck'
 import type { EditorMark } from '../editor/PlainTextEditor.vue'
 
 export interface Anchor { start: number; end: number }
@@ -69,6 +70,15 @@ export function findingMarks(items: AnchoredFinding[]): EditorMark[] {
     const done = f.status === 'accepted' ? 'mk-ok' : f.status === 'rejected' || f.status === 'intentional' ? 'mk-off' : ''
     return [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: done || (f.type === 'foreshadowing' ? 'mk-fs' : SEVERITY_MARK[f.severity]), title: f.title }]
   })
+}
+
+export function styleMarks(hits: Array<Pick<StyleHit, 'start' | 'end' | 'severity' | 'ruleId'> & { id: string }>): EditorMark[] {
+  return hits.map(hit => ({
+    id: 'style:' + hit.id,
+    start: hit.start,
+    end: hit.end,
+    cls: hit.severity === 'suggestion' ? 'mk-style mk-style-strong' : 'mk-style',
+  }))
 }
 
 export function candidateAnchor(content: string, candidate: CandidateChange): Anchor | null {
