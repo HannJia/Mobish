@@ -31,5 +31,5 @@ const emit = defineEmits<{ 'update:show': [value: boolean] }>()
 .donate-star a { color: var(--zhu); }
 .donate-codes { display: flex; justify-content: center; align-items: flex-start; gap: 24px; flex-wrap: wrap; }
 .donate-codes figure { margin: 0; display: grid; justify-items: center; gap: 6px; }
-.donate-codes img { height: 330px; width: auto; max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
+.donate-codes img { height: 330px; width: auto; max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; /* design-allow: 收款码必须白底才能扫码 */ }
 </style>

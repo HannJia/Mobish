@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +8,7 @@ import { knowledgeBreakdownSource, makeBreakdownSource, openingSections } from '
 import { useBookBreakdownStore } from './bookBreakdown'
 import { useKnowledgeStore } from './knowledge'
 import type { KBEntry, KnowledgeBase } from '@/types/knowledge'
-import { BREAKDOWN_REQUEST_TIMEOUT_MS } from '@/services/bookBreakdownAnalysis'
+import { BREAKDOWN_IDLE_TIMEOUT_MS, breakdownRequestEstimate } from '@/services/bookBreakdownAnalysis'
 
 vi.mock('@/services/ai', () => ({ callAI: vi.fn() }))
 vi.mock('./config', () => {
@@ -29,6 +30,7 @@ const sourceOf = (first = '门开了。') => makeBreakdownSource('书', `序章\
 
 describe('independent breakdown checkpoints', () => {
   beforeEach(() => {
+    localStorage.clear()
     setActivePinia(createPinia())
     vi.mocked(callAI).mockReset().mockResolvedValue(response())
     useKnowledgeStore().knowledgeBases.splice(0)
@@ -79,12 +81,12 @@ describe('independent breakdown checkpoints', () => {
     const source = sourceOf('原稿还在。')
     const store = useBookBreakdownStore()
     const created = await store.create(source, 'opening', openingSections(source), null, '节奏', 2, 9000)
-    vi.mocked(callAI).mockResolvedValueOnce(response('原稿还在。')).mockRejectedValueOnce(new Error('请求超时（240秒）'))
+    vi.mocked(callAI).mockResolvedValueOnce(response('原稿还在。')).mockRejectedValueOnce(new Error('模型 60 秒没有新的输出，已停止本次请求'))
     await store.resume(created, 2, 9000)
     const failed = store.jobs.find(job => job.id === created.id)!
-    expect(failed).toMatchObject({ status: 'failed', attempts: 2, error: '请求超时（240秒）' })
+    expect(failed).toMatchObject({ status: 'failed', attempts: 2, error: '模型 60 秒没有新的输出，已停止本次请求' })
     expect(failed.usage.charged).toBeGreaterThan(50)
-    expect(callAI).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutMs: BREAKDOWN_REQUEST_TIMEOUT_MS, noAutomaticRetry: true }))
+    expect(callAI).toHaveBeenLastCalledWith(expect.objectContaining({ stream: true, idleTimeoutMs: BREAKDOWN_IDLE_TIMEOUT_MS, noAutomaticRetry: true }))
     await store.editCard(failed, { ...failed.units[0].cards![0], interpretation: '作者校订' })
     setActivePinia(createPinia())
     const reopened = useBookBreakdownStore()
@@ -112,5 +114,28 @@ describe('independent breakdown checkpoints', () => {
     expect(vi.mocked(callAI)).toHaveBeenCalledTimes(1)
     expect(store.jobs.find(job => job.id === created.id)?.status).toBe('failed')
     expect(() => store.authorize(created)).toThrow('保密')
+  })
+
+  it('按实际用量校正预估与预留：中转站每次多计的输入算进 Token 上限', async () => {
+    const source = sourceOf('炉火未熄。')
+    const store = useBookBreakdownStore()
+    const selection = openingSections(source)
+    const before = store.estimate(source, selection, null, '节奏')
+    expect(before.requestOverhead).toBe(0)
+    vi.mocked(callAI).mockImplementation(async ({ messages }) => {
+      const prompt = breakdownRequestEstimate(messages).input + 5000
+      return { ...response('炉火未熄。'), usage: { prompt_tokens: prompt, completion_tokens: 30, total_tokens: prompt + 30 } } as never
+    })
+    const first = await store.create(source, 'opening', selection, null, '节奏', 1, 99_000)
+    await store.resume(first, 1, 99_000)
+    const after = store.estimate(source, selection, null, '节奏')
+    expect(after.requestOverhead).toBe(5000)
+    expect(after.tokens).toBe(before.tokens + 5000 * after.calls)
+    // 按旧口径刚好够一次请求的上限，校正后不再放行。
+    const second = await store.create(source, 'opening', selection, null, '节奏', 2, Math.ceil(before.tokens / before.calls) + 10)
+    vi.mocked(callAI).mockClear()
+    await store.resume(second, 2, Math.ceil(before.tokens / before.calls) + 10)
+    expect(callAI).not.toHaveBeenCalled()
+    expect(store.jobs.find(job => job.id === second.id)?.status).toBe('budget')
   })
 })

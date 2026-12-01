@@ -32,5 +32,5 @@ const blocks = computed(() => parseReleaseNotes(props.notes))
 .note-heading { font-weight: 600; color: var(--ink); margin-top: 6px !important; }
 .note-heading:first-child { margin-top: 0 !important; }
 .note-heading-top { font-size: 1.08em; }
-.release-notes code { font-family: var(--f-mono, ui-monospace, monospace); font-size: .92em; padding: 0 4px; border-radius: 4px; background: var(--panel-2); }
+.release-notes code { font-family: var(--f-num); font-size: .92em; padding: 0 4px; border-radius: 4px; background: var(--panel-2); }
 </style>

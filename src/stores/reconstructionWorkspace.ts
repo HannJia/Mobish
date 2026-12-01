@@ -24,6 +24,8 @@ import { markCandidateStaleIfSourceChanged } from '@/services/reconstructionRevi
 import { readStoryAggregate, saveStoryAggregate, type RevisionAcceptance, type StoryAggregate } from '@/services/storyAggregate'
 import { acceptStoryChange, rejectStoryChange, deferStoryChange, resolveStoryFinding, finalizeStoryChapter, storyDecisionSourceVersion,
   type StoryDecisionOptions, type FindingDecisionStatus } from '@/services/storyDecisions'
+import type { ImportDraft } from '@/services/manuscriptFullImport'
+import { applyDraftToNovel, draftField } from '@/services/manuscriptFullImportAnalysis'
 import { mergeCommittedSnapshot } from '@/services/committedSnapshotMerge'
 import { verifyEvidence } from '@/services/reconstructionCanon'
 import { createCharacterStateChange } from '@/services/reconstructionCharacterState'
@@ -757,6 +759,33 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     return result.added
   }
 
+  async function publishImportCandidates(novelId: string, candidates: CandidateChange[]): Promise<string[]> {
+    const captured: CandidateChange[] = JSON.parse(JSON.stringify(candidates))
+    const ids = captured.map(candidate => candidate.id)
+    await transactStory(novelId, ({ workspace }) => {
+      const existing = new Set(workspace.candidates.map(candidate => candidate.id))
+      let added = 0
+      for (const candidate of captured) {
+        if (existing.has(candidate.id)) continue
+        existing.add(candidate.id)
+        workspace.candidates.push(candidate)
+        added++
+      }
+      return added
+    }, added => !added)
+    return ids
+  }
+
+  async function applyImportDraft(novelId: string, draft: ImportDraft, value: string): Promise<'applied' | 'conflict'> {
+    const captured: ImportDraft = JSON.parse(JSON.stringify(draft))
+    const result = await transactStory(novelId, ({ novel }) => {
+      const [current] = draftField(novel, captured.target)
+      const outcome = applyDraftToNovel(novel, captured, value)
+      return { outcome, changed: outcome === 'applied' && current !== value }
+    }, result => !result.changed)
+    return result.outcome
+  }
+
   async function saveRelationshipCandidates(novelId: string, chapterId: string, sourceVersion: string, characterBaseline: string, candidates: CandidateChange[], editorCheckpoint?: EditorDraft): Promise<number> {
     const captured = JSON.parse(JSON.stringify(candidates)) as CandidateChange[]
     const checkpoint = editorCheckpoint ? JSON.parse(JSON.stringify(editorCheckpoint)) as EditorDraft : undefined
@@ -874,6 +903,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     commitScenePlanningEdit,
     saveRelationshipCandidates,
     saveCharacterScanCandidates,
+    publishImportCandidates,
+    applyImportDraft,
     commitWritingSuggestion,
     saveChapterAnalysis,
     prepareChapterAnalysis,

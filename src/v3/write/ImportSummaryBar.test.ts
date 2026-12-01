@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -32,7 +33,7 @@ function mountBar(current: ImportJob) {
 describe('ImportSummaryBar', () => {
   it('未开始时先预估，作者确认上限后才开始，不自动花费', async () => {
     const { store, wrapper } = mountBar(job('ready'))
-    const estimate = vi.spyOn(store, 'estimate').mockReturnValue({ chapters: 2, sendChars: 4000, requests: 2, inputTokens: 3000, outputTokens: 1800, minutes: [1, 1] })
+    const estimate = vi.spyOn(store, 'estimate').mockReturnValue({ chapters: 2, sendChars: 4000, requests: 2, inputTokens: 3000, outputTokens: 1800, minutes: [1, 1], requestOverhead: 0 })
     const start = vi.spyOn(store, 'start').mockResolvedValue()
     expect(wrapper.text()).toContain('导入的 2 章还没有摘要')
     expect(start).not.toHaveBeenCalled()

@@ -541,7 +541,7 @@ input, textarea, select, button { font: inherit; color: var(--ink); background: 
 textarea, select { width: 100%; } textarea { resize: vertical; } .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
 input, textarea, select { background: var(--paper); line-height: 1.6; }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--zhu); outline-offset: 2px; }
-.confirm-action { color: #fff8ef; background: var(--zhu-solid); border-color: var(--zhu); }
+.confirm-action { color: var(--on-solid); background: var(--zhu-solid); border-color: var(--zhu); }
 button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; } small { font-size: .8em; font-weight: normal; } .error { color: var(--zhu); }
 @media (max-width: 700px) { .field-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

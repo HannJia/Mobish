@@ -25,6 +25,7 @@
           </div>
           <p class="update-description">开启后自动下载新版。关闭后仍检查新版并显示红点提醒，可手动下载。安装前由你确认。</p>
         </template>
+        <p v-else-if="state.portable" class="update-description">免安装版不自动更新。软件会定期检查新版本，发现后提醒你到官网下载新版 ZIP，解压后替换旧文件夹即可，作品和设置不受影响。</p>
         <p v-else class="update-description">Mac 版暂不支持自动安装。软件会定期检查新版本，发现后提醒你到官网下载安装包。</p>
         <div class="update-actions">
           <button type="button" class="m-btn" :disabled="!state.supported || busy || state.phase === 'downloaded' || state.phase === 'checking'" @click="store.check" :aria-busy="state.phase === 'checking'">
@@ -76,7 +77,8 @@ const statusText = computed(() => {
     case 'unsupported': return '浏览器 / 开发环境不安装更新，请使用安装版。'
     case 'checking': return '正在检查 GitHub 正式版本…'
     case 'current': return '当前已是最新版本。'
-    case 'available': return state.value.manualOnly ? '发现新版本，请到官网下载 Mac 安装包，覆盖安装后数据不变。'
+    case 'available': return state.value.portable ? '发现新版本，请到官网下载新版免安装包，解压后替换旧文件夹，数据不变。'
+      : state.value.manualOnly ? '发现新版本，请到官网下载 Mac 安装包，覆盖安装后数据不变。'
       : state.value.release?.canDownload
       ? (state.value.autoCheck ? '发现新版本，准备后台下载。' : '发现新版本，可手动下载。')
       : '已发现新版本，下载信息尚未就绪，可重试检查或打开发布页。'

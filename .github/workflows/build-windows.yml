@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-windows:
-    name: Build Windows x64 NSIS Installer
+    name: Build Windows x64 Installer and ZIP
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -47,10 +47,19 @@ jobs:
       - name: Verify update download module
         run: npm run test:update-download
 
-      - name: Build unsigned Windows x64 NSIS installer
+      - name: Build unsigned Windows x64 installer and ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run build -- --win nsis --x64 --publish never
+        run: npm run build -- --win nsis zip --x64 --publish never
+
+      - name: Write portable ZIP checksum
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $name = "mobish-$version.zip"
+          $file = Join-Path release $name
+          $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$file.sha256" -Value "$sha  $name" -Encoding ascii
 
       - name: Audit packaged release artifacts
         run: node scripts/audit-release.cjs
@@ -63,6 +72,8 @@ jobs:
             release/mobish-*.exe
             release/mobish-*.exe.blockmap
             release/mobish-*.exe.sha256
+            release/mobish-*.zip
+            release/mobish-*.zip.sha256
             release/latest.yml
           if-no-files-found: error
           retention-days: 14

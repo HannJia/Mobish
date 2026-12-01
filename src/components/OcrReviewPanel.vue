@@ -163,5 +163,5 @@ defineExpose({ stop })
 .ocr-suggestion { color:var(--ink-2); }
 .ocr-error { color:var(--zhu); font-size:13px; overflow-wrap:anywhere; }
 .ocr-native { max-height:180px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:12px; }
-.ocr-detail img { display:block; width:100%; max-height:50vh; object-fit:contain; background:white; margin-bottom:12px; }
+.ocr-detail img { display:block; width:100%; max-height:50vh; object-fit:contain; background:white; /* design-allow: 扫描原图按纸面白底显示 */ margin-bottom:12px; }
 </style>

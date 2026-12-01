@@ -24,6 +24,8 @@ export const BREAKDOWN_TOPICS = [
 const VOLUME = /^(?:第\s*[\d０-９一二三四五六七八九十百千两零〇]+\s*[卷部集]|卷\s*[一二三四五六七八九十百\d]+)(?:\s|[：:·、]|$)/u
 const CHAPTER = /^(?:第\s*[\d０-９一二三四五六七八九十百千两零〇]+\s*[章节回]|chapter\s+\d+\b|(?:序章|楔子|引子|序言|卷首语|后记|尾声)(?:\s|[：:·、]|$))/iu
 const FRONT_MATTER = /^(?:序章|楔子|引子|序言|卷首语|后记|尾声)/u
+/** 「卷首语：潮水退下去的时候……」这类标题与正文写在同一行的前言、卷首。 */
+const INLINE_FRONT = /^(序章|楔子|引子|序言|卷首语|后记|尾声)\s*[：:]\s*/u
 
 export interface BookHeading { lineStart: number; lineEnd: number; title: string; kind: 'volume' | 'chapter'; volume: string }
 
@@ -41,7 +43,14 @@ export function scanBookHeadings(text: string): BookHeading[] {
       volume = title
       headings.push({ lineStart, lineEnd, title, kind: 'volume', volume })
     } else if (CHAPTER.test(title) || (heading && heading[1].length <= 2)) {
-      headings.push({ lineStart, lineEnd, title, kind: 'chapter', volume })
+      // 冒号后面是一句完整的话（带句末标点或超过 20 字）时，只把前面的名称当标题，其余留作正文。
+      const inline = heading ? null : INLINE_FRONT.exec(line)
+      const rest = inline ? line.slice(inline[0].length) : ''
+      if (inline && (/[。！？!?…]/u.test(rest) || rest.length > 20)) {
+        headings.push({ lineStart, lineEnd: lineStart + match[0].indexOf(line) + inline[0].length, title: inline[1], kind: 'chapter', volume })
+      } else {
+        headings.push({ lineStart, lineEnd, title, kind: 'chapter', volume })
+      }
     }
   }
   return headings

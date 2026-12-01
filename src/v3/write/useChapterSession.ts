@@ -102,11 +102,14 @@ export function useChapterSession(options: ChapterSessionOptions) {
       hasPendingRevision: Boolean(pendingRevision.value),
     })
   })
+  /** 可恢复的章节草稿：不含编辑区正在写的这一份，也不含与已保存正文相同的草稿。 */
   const drafts = computed(() => {
     void changed.value
     const novelId = options.novelId.value, chapterId = options.chapterId.value
+    const liveId = session.value?.identity.id, saved = chapter.value
     return workspace.getEditorDrafts(novelId).filter(draft => draft.kind === 'chapter-form'
-      && draft.scope === `${novelId}:${chapterId}` && draft.targetId === chapterId)
+      && draft.scope === `${novelId}:${chapterId}` && draft.targetId === chapterId && draft.id !== liveId
+      && !(saved && draft.payload?.content === saved.content && draft.payload?.title === saved.title))
   })
 
   function markChanged() { changed.value++ }

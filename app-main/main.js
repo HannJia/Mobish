@@ -87,9 +87,12 @@ function getUpdates() {
     try { autoCheck = JSON.parse(fs.readFileSync(preferencePath, 'utf8')).autoCheck !== false } catch { /* Default on first launch. */ }
   }
   const fetchImpl = createElectronUpdateFetch(net)
+  // 免安装版（解压 ZIP）旁边没有安装包放的卸载程序。安装包不会覆盖它所在的文件夹，所以只提示去下载新版 ZIP。
+  const portable = supported && process.platform === 'win32'
+    && !fs.readdirSync(path.dirname(process.execPath)).some(name => /^Uninstall .+\.exe$/i.test(name))
   updates = createUpdateController({
-    supported, autoCheck, currentVersion: app.getVersion(), arch: process.arch,
-    manualOnly: process.platform === 'darwin',
+    supported, autoCheck, currentVersion: app.getVersion(), arch: process.arch, portable,
+    manualOnly: process.platform === 'darwin' || portable,
     getUpdater: () => require('electron-updater').autoUpdater,
     fetchLatest: signal => fetchReleaseJson(LATEST_API, 'github', signal, fetchImpl),
     fetchOfficial: signal => fetchOfficialManifest(new URL('latest.yml', OFFICIAL_UPDATE_BASE).href, signal, fetchImpl),

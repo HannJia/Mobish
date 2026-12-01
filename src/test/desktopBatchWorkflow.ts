@@ -347,7 +347,7 @@ async function phaseReopen() {
   } finally { URL.createObjectURL = realCreate; HTMLAnchorElement.prototype.click = realClick }
   const exported = await blobs[0].text()
   assert(!exported.includes(ZW) && exported.includes('潮水退下去的时候'), '导出副本没有清理零宽字符或丢了正文')
-  // 「卷首语：……」整行被识别为章节标题，零宽字符留在标题里；作者原文（标题与正文）都不应被改动。
+  // 「卷首语：……」只取「卷首语」作标题，冒号后的句子（含零宽字符）留在正文；作者原文（标题与正文）都不应被改动。
   assert(novels.getNovel(novel.id)!.chapters.some(item => (item.title + item.content).includes(ZW)), '作者原文里的零宽字符不应被改动')
   return { phase: 'reopen', kind: 'batch', passed: true, failedChapters: failed, doneChapters: done.length, fixture: log }
 }

@@ -123,7 +123,7 @@ function formatTime(value: string) {
 <style scoped>
 .qn-compose { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
 textarea { width: 100%; min-height: 72px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--panel); color: var(--ink); font: 14px/1.7 var(--f-sans, inherit); }
+  background: var(--panel); color: var(--ink); font: 14px/1.7 var(--f-ui); }
 textarea:focus { outline: 2px solid var(--zhu); outline-offset: 1px; border-color: transparent; }
 .qn-empty { margin: 18px 0 4px; color: var(--ink-3); font-size: 13px; line-height: 1.6; }
 .qn-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; max-height: min(56vh, 520px); overflow: auto; }

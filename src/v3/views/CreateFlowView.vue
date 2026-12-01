@@ -132,7 +132,7 @@ async function revisit(index: number) {
 .flow-step-number { position: relative; z-index: 2; width: 24px; height: 24px; border: 1px solid var(--line-2); border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--paper); font: 12px var(--f-num); }
 .flow-step-label { position: relative; z-index: 2; padding: 0 8px; background-color: var(--desk); box-shadow: 0 0 0 2px var(--desk); white-space: nowrap; }
 .flow-steps li.done .flow-step-number { border-color: var(--qing); background: var(--qing-soft); color: var(--qing); }
-.flow-steps li.active .flow-step-number { border-color: var(--zhu); background: var(--zhu-solid); color: #fff; }
+.flow-steps li.active .flow-step-number { border-color: var(--zhu); background: var(--zhu-solid); color: var(--on-solid); }
 .flow-step-hit { position: relative; z-index: 2; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .flow-step-hit:hover .flow-step-label { color: var(--zhu); text-decoration: underline; }
 @media (max-width: 580px) { .flow-step-hit { flex-direction: column; align-items: flex-start; gap: 5px; } }

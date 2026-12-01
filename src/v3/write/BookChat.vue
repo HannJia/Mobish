@@ -535,7 +535,7 @@ function wholeBookAnalysis() {
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--qing);
-  color: #fff;
+  color: var(--on-tone);
   font-size: 12px;
   font-weight: 600;
 }
@@ -574,7 +574,7 @@ function wholeBookAnalysis() {
 }
 .chat-msg.user .msg-content {
   background: var(--zhu-solid);
-  color: #fff;
+  color: var(--on-solid);
   border-bottom-right-radius: 4px;
 }
 .chat-msg.assistant .msg-content {

@@ -336,8 +336,8 @@ async function rejectDraft() {
 .content-field textarea[readonly] { background: var(--panel-2); }
 .editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .editor-actions button, .secondary-button { min-height: 34px; padding: 6px 11px; border: 1px solid var(--line-2); border-radius: 5px; color: inherit; background: var(--panel); cursor: pointer; }
-.editor-actions button:first-child { border-color: var(--zhu); color: #fff; background: var(--zhu); }
-.editor-actions button:nth-child(2) { border-color: var(--qing); color: #fff; background: var(--qing); }
+.editor-actions button:first-child { border-color: var(--zhu); color: var(--on-solid); background: var(--zhu-solid); }
+.editor-actions button:nth-child(2) { border-color: var(--qing); color: var(--on-solid); background: var(--qing-solid); }
 button:disabled { opacity: .55; cursor: default; }
 .accept-notice { color: var(--ink-2); font-size: 13px; }
 .notice-message { color: var(--qing); }

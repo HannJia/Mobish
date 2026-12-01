@@ -61,7 +61,7 @@ async function mountDesk(query: Record<string, string> = {}) {
   ] })
   await router.push({ path: `/write/${state.session.novel.value!.id}/${currentChapter.id}`, query })
   wrapper = mount(WriteView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    PlainTextEditor: EditorDouble, EditorRecoveryPicker: true, ChapterTimePanel: true, CharacterAvatar: true,
+    PlainTextEditor: EditorDouble, WriteRecoveryNotice: true, ImportSummaryBar: true, ChapterTimePanel: true, CharacterAvatar: true,
     BookChat: true, WritingAdvisorSidebar: true, StoryCandidateEditor: true, EventCausalityPanel: true,
   } } })
   await flushPromises()

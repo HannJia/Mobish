@@ -91,7 +91,7 @@ node scripts/audit-release.cjs
 | `mobish-1.2.0-mac-*.zip` | 同一构建的 zip 包，供以后接入 Mac 自动更新，当前可不上传 |
 | `mobish-1.2.0-mac-*.dmg.sha256` | 供用户手动核对的 SHA-256 文件 |
 
-   CI 构建时用 `-c.productName=墨笔生花`，Mac 上应用叫 `墨笔生花.app`；Windows 仍为 `mobish`。官网镜像同时上传两个 dmg 和校验文件，下载页的 Mac 入口指向官网地址。Mac 包不写进 `latest.yml`，Windows 的自动更新不受影响。
+   CI 构建时用 `-c.productName=墨笔生花`，Mac 上应用叫 `墨笔生花.app`。Windows 仍为 `mobish`。官网镜像同时上传两个 dmg 和校验文件，下载页为每个架构提供「GitHub 下载（推荐）」和「国内备用下载」。部署后从两个渠道检查 DMG 是否可下载，并与 CI 产物核对 SHA-256。Mac 包不写进 Windows 的 `latest.yml`。
 
 5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
 6. 填写更新说明，确认全部附件上传完成后再公开 Release，并设为 Latest。不要勾选预发布。

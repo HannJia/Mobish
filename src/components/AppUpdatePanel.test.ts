@@ -12,7 +12,7 @@ import type { AppUpdateState } from '@/types/update'
 const dialog = vi.hoisted(() => ({ warning: vi.fn() }))
 vi.mock('@/v3/feedback', async importOriginal => ({ ...await importOriginal<object>(), useDialog: () => dialog }))
 const base: AppUpdateState = {
-  supported: true, manualOnly: false, currentVersion: '1.0.2', phase: 'available', autoCheck: false, error: '', checkedAt: '',
+  supported: true, manualOnly: false, portable: false, currentVersion: '1.0.2', phase: 'available', autoCheck: false, error: '', checkedAt: '',
   release: { version: '1.0.3', url: 'https://github.com/HannJia/mobish/releases/tag/v1.0.3',
     notes: '<script>unsafe()</script>\n修复问题', publishedAt: '', canDownload: true },
   percent: 0, total: 0, transferred: 0, bytesPerSecond: 0, revision: 1,
@@ -58,6 +58,18 @@ describe('update settings and notifications', () => {
     expect(panel.text()).not.toContain('自动更新')
     expect(panel.text()).not.toContain('下载更新')
     expect(useAppUpdateStore().hasUpdate).toBe(true)
+    await panel.findAll('button').find(button => button.text().includes('去官网下载'))!.trigger('click')
+    expect(bridge.updateOpenRelease).toHaveBeenCalledOnce()
+  })
+  it('Windows 免安装版只提示到官网下载新版 ZIP，不显示自动更新开关', async () => {
+    const { bridge } = mockBridge({ ...base, manualOnly: true, portable: true, autoCheck: true, release: { ...base.release!, canDownload: false } })
+    const panel = mount()
+    await flushPromises()
+    expect(panel.text()).toContain('请到官网下载新版免安装包')
+    expect(panel.text()).toContain('解压后替换旧文件夹')
+    expect(panel.text()).not.toContain('Mac')
+    expect(panel.find('.update-preference').exists()).toBe(false)
+    expect(panel.text()).not.toContain('下载更新')
     await panel.findAll('button').find(button => button.text().includes('去官网下载'))!.trigger('click')
     expect(bridge.updateOpenRelease).toHaveBeenCalledOnce()
   })

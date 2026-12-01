@@ -252,6 +252,15 @@ describe('manual desktop updates', () => {
     controller.dispose()
   })
 
+  it('免安装版在状态里带上 portable，同样只打开官网下载页', async () => {
+    const { controller, options } = setup({ manualOnly: true, portable: true, arch: 'x64', autoCheck: true })
+    expect(await controller.check()).toMatchObject({ phase: 'available', manualOnly: true, portable: true, release: { canDownload: false } })
+    expect(options.getUpdater).not.toHaveBeenCalled()
+    controller.openRelease()
+    expect(options.openExternal).toHaveBeenCalledExactlyOnceWith(OFFICIAL_DOWNLOAD_URL)
+    controller.dispose()
+  })
+
   it('checks at startup and on schedule without retrying an available release', async () => {
     vi.useFakeTimers()
     const { controller, options } = setup({ manualOnly: true, autoCheck: false })

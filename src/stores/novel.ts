@@ -37,6 +37,7 @@ import { applyChapterPlanEdit, type ChapterPlanEdit, type ChapterPlanInput } fro
 import { captureChapterDeletionBaseline as captureDeletionBaseline, assertChapterDeletionBaseline, deleteChaptersWithImpact,
   type ChapterDeletionBaseline } from '@/services/chapterDeletionTransactions'
 import { deleteImportJobsForNovel } from '@/services/manuscriptImportStorage'
+import { deleteFullImportJobsForNovel } from '@/services/manuscriptFullImportStorage'
 import { useManuscriptImportStore } from './manuscriptImport'
 
 // 生成唯一 ID
@@ -583,6 +584,7 @@ export const useNovelStore = defineStore('novel', () => {
       novels.value = novels.value.filter(novel => novel.id !== id)
       persistence.forget(id)
       deleteImportJobsForNovel(id)
+      await deleteFullImportJobsForNovel(id)
     }
   }
 

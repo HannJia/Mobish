@@ -925,9 +925,9 @@ onBeforeUnmount(() => { persistCurrentHistory(); stop() })
 .inspiration-reply-actions .m-btn .icon { flex: none; margin-top: 2px; }
 .inspiration-reference-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .inspiration-reply-actions .inspiration-save-reminder {
-  border-color: #bd652b; background: color-mix(in srgb, #ed8d42 17%, var(--paper)); color: var(--ink);
+  border-color: var(--jin); background: color-mix(in srgb, var(--jin) 17%, var(--paper)); color: var(--ink);
 }
-.inspiration-reply-actions .inspiration-save-reminder:hover { border-color: #a54e1d; background: color-mix(in srgb, #ed8d42 28%, var(--paper)); }
+.inspiration-reply-actions .inspiration-save-reminder:hover { border-color: color-mix(in srgb, var(--jin), var(--ink) 15%); background: color-mix(in srgb, var(--jin) 28%, var(--paper)); }
 .inspiration-reply-actions .inspiration-knowledge-references {
   display: grid; gap: 4px; grid-column: 1 / -1; justify-self: stretch; min-width: 0; margin: 0; padding: 5px 8px;
   list-style: none; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel);

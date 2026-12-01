@@ -34,7 +34,7 @@ watch(() => route.name, name => {
 }, { immediate: true })
 </script>
 <style scoped>
-.breakdown-references { z-index: 5; position: absolute; inset: 8px 18px auto auto; max-width: min(390px, 48%); max-height: 65%; overflow: auto; padding: 7px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-s); box-shadow: var(--shadow); font-size: 12px; }
+.breakdown-references { z-index: 5; position: absolute; inset: 8px 18px auto auto; max-width: min(390px, 48%); max-height: 65%; overflow: auto; padding: 7px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-s); box-shadow: var(--shadow-2); font-size: 12px; }
 summary { cursor: pointer; }
 article { border-top: 1px solid var(--line); padding: 7px 0; margin-top: 7px; }
 p { white-space: pre-wrap; overflow-wrap: anywhere; }

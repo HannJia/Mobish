@@ -95,7 +95,7 @@ function publicRelease(release) {
 function createUpdateController(options) {
   const { supported, currentVersion, fetchLatest, getUpdater, publish, prepareInstall,
     allowQuit, savePreference, openExternal, fetchOfficial, officialBase, fetchGitee, giteeStaticBase, makeTransport,
-    verifyDownload, checkTimeoutMs = 15000, arch = 'x64', manualOnly = false } = options
+    verifyDownload, checkTimeoutMs = 15000, arch = 'x64', manualOnly = false, portable = false } = options
   let release = null
   let updater = null
   let operation = null
@@ -112,7 +112,7 @@ function createUpdateController(options) {
   let disposed = false
   let revision = 0
   let state = {
-    supported, manualOnly, currentVersion, phase: supported ? 'idle' : 'unsupported',
+    supported, manualOnly, portable, currentVersion, phase: supported ? 'idle' : 'unsupported',
     autoCheck: options.autoCheck !== false, release: null, checkedAt: '', error: '',
     percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, revision,
   }

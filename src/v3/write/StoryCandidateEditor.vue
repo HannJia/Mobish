@@ -156,6 +156,6 @@ function confirm() {
 .edit-error { color: var(--zhu); }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .edit-actions button { padding: 7px 10px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink); cursor: pointer; }
-.edit-actions button:first-child { background: var(--zhu-solid); color: white; }
+.edit-actions button:first-child { background: var(--zhu-solid); color: var(--on-solid); }
 .edit-actions button:disabled { opacity: .55; cursor: default; }
 </style>

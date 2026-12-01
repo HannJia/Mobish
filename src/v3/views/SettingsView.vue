@@ -1567,7 +1567,7 @@ function handleDeleteSkill(id: string) {
 .settings-nav-item[aria-selected="true"] {
   color: var(--zhu);
   background: var(--paper);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-1);
 }
 
 .settings-nav-item:focus-visible {
@@ -1731,12 +1731,12 @@ function handleDeleteSkill(id: string) {
 }
 
 .badge-writing {
-  background: rgba(24, 160, 88, 0.1);
+  background: var(--qing-soft);
   color: var(--qing);
 }
 
 .badge-review {
-  background: rgba(240, 160, 32, 0.1);
+  background: var(--jin-soft);
   color: var(--jin);
 }
 
@@ -2046,10 +2046,10 @@ function handleDeleteSkill(id: string) {
 .about-qq-num { font-family: var(--f-num); padding: 1px 6px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); color: var(--ink); }
 .about-community-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .about-community-qr { position: relative; display: grid; justify-items: center; gap: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); cursor: zoom-in; }
-.about-community-qr > img { display: block; width: 84px; height: 84px; border-radius: 6px; background: #fff; padding: 3px; }
+.about-community-qr > img { display: block; width: 84px; height: 84px; border-radius: 6px; background: #fff; /* design-allow: 二维码必须白底才能扫码 */ padding: 3px; }
 .about-community-qr > span { font-size: 12px; color: var(--ink-3); }
 .about-community-qr-pop { position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 30; display: grid; justify-items: center; gap: 4px; padding: 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper); box-shadow: var(--shadow-3); opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(6px); transition: opacity .16s ease, transform .16s ease, visibility .16s ease; width: 232px; }
-.about-community-qr-pop img { display: block; width: 200px; height: 200px; border-radius: 8px; background: #fff; padding: 4px; }
+.about-community-qr-pop img { display: block; width: 200px; height: 200px; border-radius: 8px; background: #fff; /* design-allow: 二维码必须白底才能扫码 */ padding: 4px; }
 .about-community-qr-pop strong { font-size: 13px; color: var(--ink); margin-top: 4px; }
 .about-community-qr-pop small { font-size: 12px; color: var(--ink-3); }
 .about-community-qr:hover .about-community-qr-pop, .about-community-qr:focus-visible .about-community-qr-pop { opacity: 1; visibility: visible; transform: translateY(0); }

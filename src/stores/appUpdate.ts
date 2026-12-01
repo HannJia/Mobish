@@ -6,7 +6,7 @@ import { appUpdateInstalling } from '@/services/appLifecycle'
 
 export const useAppUpdateStore = defineStore('app-update', () => {
   const state = ref<AppUpdateState>({
-    supported: false, manualOnly: false, currentVersion: version, phase: 'unsupported', autoCheck: true,
+    supported: false, manualOnly: false, portable: false, currentVersion: version, phase: 'unsupported', autoCheck: true,
     release: null, checkedAt: '', error: '', percent: 0, transferred: 0, total: 0, bytesPerSecond: 0, revision: -1,
   })
   const detailsOpen = ref(false)

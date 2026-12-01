@@ -384,7 +384,7 @@ onBeforeUnmount(() => { document.removeEventListener('click', closeMenu); window
 .hero-img::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--paper) 40%, color-mix(in srgb, var(--paper) 78%, transparent) 58%, transparent 82%); }
 [data-theme="dark"] .hero-img { filter: brightness(.5) saturate(.8); }
 .hero-c { position: relative; padding: 28px 32px; display: flex; gap: 24px; align-items: flex-start; max-width: 660px; }
-.hero-cover { width: 112px; flex: none; aspect-ratio: 2 / 3; border-radius: 3px 6px 6px 3px; background-size: cover; background-position: center; box-shadow: var(--shadow-2), inset 3px 0 0 #ffffff30; transition: transform .3s var(--ease); }
+.hero-cover { width: 112px; flex: none; aspect-ratio: 2 / 3; border-radius: 3px 6px 6px 3px; background-size: cover; background-position: center; box-shadow: var(--shadow-2), inset 3px 0 0 #ffffff30; /* design-allow: 封面书脊高光，不随主题变 */ transition: transform .3s var(--ease); }
 .hero-cover:hover { transform: translateY(-3px); }
 .hero-t { min-width: 0; }
 .hero-title { font: 600 28px/1.3 var(--f-serif); margin: 6px 0 4px; letter-spacing: .06em; overflow-wrap: anywhere; }
@@ -404,12 +404,12 @@ onBeforeUnmount(() => { document.removeEventListener('click', closeMenu); window
 .books { display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 26px 22px; }
 .book { position: relative; min-width: 0; }
 .cover { display: block; width: 100%; aspect-ratio: 2 / 3; border-radius: 3px 7px 7px 3px; background-size: cover; background-position: center; position: relative;
-  box-shadow: var(--shadow-2), inset 4px 0 0 #ffffff26, inset 5px 0 0 #00000020; transition: transform .3s var(--ease), box-shadow .3s; }
-.cover:hover { transform: translateY(-4px) rotate(-.4deg); box-shadow: var(--shadow-3), inset 4px 0 0 #ffffff26; }
-.tiqian { position: absolute; top: 14px; right: 14px; background: #F8F2E2; color: #1E1C19; padding: 10px 5px; writing-mode: vertical-rl; font: 600 15px/1 var(--f-serif);
-  letter-spacing: 4px; border: 1px solid #00000020; box-shadow: inset 0 0 0 2px #F8F2E2, inset 0 0 0 3px #8A1F1222; max-height: 72%; overflow: hidden; }
+  box-shadow: var(--shadow-2), inset 4px 0 0 #ffffff26, inset 5px 0 0 #00000020; /* design-allow: 封面书脊高光，不随主题变 */ transition: transform .3s var(--ease), box-shadow .3s; }
+.cover:hover { transform: translateY(-4px) rotate(-.4deg); box-shadow: var(--shadow-3), inset 4px 0 0 #ffffff26; /* design-allow: 封面书脊高光，不随主题变 */ }
+.tiqian { position: absolute; top: 14px; right: 14px; background: #F8F2E2; color: #1E1C19; /* design-allow: 封面题签是封面图的一部分，不随主题变 */ padding: 10px 5px; writing-mode: vertical-rl; font: 600 15px/1 var(--f-serif);
+  letter-spacing: 4px; border: 1px solid #00000020; box-shadow: inset 0 0 0 2px #F8F2E2, inset 0 0 0 3px #8A1F1222; /* design-allow: 封面题签 */ max-height: 72%; overflow: hidden; }
 .badges { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 4px; flex-wrap: wrap; right: 10px; }
-.badges span { font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #000000a0; color: #fff; backdrop-filter: blur(4px); }
+.badges span { font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #000000a0; color: #fff; /* design-allow: 压在封面图上的角标 */ backdrop-filter: blur(4px); }
 .book-i { padding: 10px 2px 0; position: relative; }
 .book-t { display: flex; align-items: center; gap: 4px; font: 600 15px var(--f-serif); letter-spacing: .04em; }
 .book-t > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -441,7 +441,7 @@ onBeforeUnmount(() => { document.removeEventListener('click', closeMenu); window
 .m-empty.compact img { width: 150px; }
 .lib { display: flex; gap: 10px; align-items: center; padding: 7px 0; font-size: 13px; text-decoration: none; }
 .lib:hover { color: var(--zhu); }
-.lib i { width: 30px; height: 38px; border-radius: 2px 4px 4px 2px; flex: none; box-shadow: inset 3px 0 0 #ffffff30; }
+.lib i { width: 30px; height: 38px; border-radius: 2px 4px 4px 2px; flex: none; box-shadow: inset 3px 0 0 #ffffff30; /* design-allow: 封面书脊高光 */ }
 .box-note { margin: 0; font-size: 13px; color: var(--ink-3); line-height: 1.7; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
 .stats b { display: block; font-size: 19px; color: var(--ink); }

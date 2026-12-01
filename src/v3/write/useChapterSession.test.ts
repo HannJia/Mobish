@@ -65,6 +65,35 @@ describe('V3 chapter session recovery lifecycle', () => {
     expect(session.drafts.value).toEqual([])
   })
 
+  it('正在写的草稿不进可恢复列表，保存期间也不会弹出恢复提示', async () => {
+    session.content.value = '林澈在渡口等候陈伯。'
+    await vi.advanceTimersByTimeAsync(300)
+    expect(rows.filter(row => row.status === 'active')).toHaveLength(1)
+    expect(session.drafts.value).toEqual([])
+    let release!: () => void
+    saveFormal.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+    const saving = session.saveNow()
+    await flushPromises()
+    session.content.value = '林澈在渡口等候陈伯，雨下大了。'
+    await vi.advanceTimersByTimeAsync(300)
+    expect(session.drafts.value).toEqual([])
+    release()
+    await expect(saving).resolves.toBe(true)
+    expect(session.drafts.value).toEqual([])
+  })
+
+  it('重开章节时列出上次留下且与已保存正文不同的草稿', async () => {
+    session.content.value = '上次没保存的正文。'
+    await vi.advanceTimersByTimeAsync(300)
+    wrapper.unmount()
+    rows.push({ ...rows[0], id: 'same-as-saved', payload: { ...rows[0].payload, content: chapter.content, title: chapter.title } })
+    wrapper = mount(defineComponent({
+      setup() { session = useChapterSession({ novelId: ref('novel-1'), chapterId: ref('chapter-1') }); return () => null },
+    }))
+    await flushPromises()
+    expect(session.drafts.value.map(draft => draft.payload?.content)).toEqual(['上次没保存的正文。'])
+  })
+
   it('can save repeatedly and persist the next edit after retiring a draft', async () => {
     session.content.value = '林澈在渡口等候陈伯。'
     await vi.advanceTimersByTimeAsync(300)

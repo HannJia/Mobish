@@ -195,7 +195,7 @@ function selectSuggestion(id: string) {
 .advisor-loading span { flex: 1; }
 .advisor-spinner { width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid var(--line-2); border-top-color: var(--zhu); border-radius: 50%; animation: spin .8s linear infinite; }
 .advisor-alert { margin: 10px 0; padding: 9px 10px; border-left: 3px solid var(--zhu); background: var(--zhu-soft); color: var(--zhu); font-size: 12px; line-height: 1.5; }
-.advisor-alert--warning { border-left-color: var(--jin); background: rgba(240, 160, 32, .08); color: var(--jin); }
+.advisor-alert--warning { border-left-color: var(--jin); background: var(--jin-soft); color: var(--jin); }
 .advisor-empty { padding: 42px 18px; text-align: center; color: var(--ink-2); }
 .advisor-empty-icon { margin-bottom: 10px; color: var(--zhu); font-size: 28px; }
 .advisor-empty strong { display: block; color: var(--ink); font-size: 14px; }

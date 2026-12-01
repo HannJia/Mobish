@@ -2,7 +2,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { callAI } from '@/services/ai'
 import {
-  accumulateBreakdownUsage, BREAKDOWN_OUTPUT_TOKENS, BREAKDOWN_REQUEST_TIMEOUT_MS, breakdownPartMessages, breakdownReportInput, breakdownRequestEstimate,
+  accumulateBreakdownUsage, BREAKDOWN_OUTPUT_TOKENS, BREAKDOWN_IDLE_TIMEOUT_MS, breakdownPartMessages, breakdownReportInput, breakdownRequestEstimate,
   breakdownUsage, EMPTY_BREAKDOWN_USAGE, parseBreakdownCards, parseBreakdownPart, relocateBreakdownCards,
   type BreakdownCard, type BreakdownJob, type BreakdownScope,
 } from '@/services/bookBreakdownAnalysis'
@@ -14,6 +14,7 @@ import { canUseKnowledgeEntry } from '@/services/knowledgeVisibility'
 import { useConfigStore, type ModelConfig } from './config'
 import { useKnowledgeStore } from './knowledge'
 import { useNovelStore } from './novel'
+import { recordRequestOverhead, requestOverhead } from '@/services/requestOverhead'
 
 const modelSignature = (model: ModelConfig) => JSON.stringify([model.baseUrl, model.modelName, model.temperature, model.topP, model.contextWindow, model.apiProtocol])
 const partLimit = (model: ModelConfig) => Math.max(1200, Math.min(3800, (model.contextWindow || 8192) - 2400))
@@ -151,8 +152,11 @@ export const useBookBreakdownStore = defineStore('bookBreakdown', () => {
       const selectedModelSnapshot = { ...selectedModel }
       const runRequest = async (messages: ReturnType<typeof breakdownPartMessages>,
         record: (job: BreakdownJob, result: Awaited<ReturnType<typeof callAI>>, usage: BreakdownJob['usage']) => BreakdownJob) => {
-        const estimate = breakdownRequestEstimate(messages)
-        if (estimate.charged > (selectedModelSnapshot.contextWindow || 8192)) throw new Error('本单元超过模型上下文容量。')
+        const sent = breakdownRequestEstimate(messages)
+        if (sent.charged > (selectedModelSnapshot.contextWindow || 8192)) throw new Error('本单元超过模型上下文容量。')
+        // 预留和准入补上服务商每次额外计入的输入（见 requestOverhead.ts）。
+        const overhead = requestOverhead(selectedModelSnapshot.id)
+        const estimate = { ...sent, input: sent.input + overhead, charged: sent.charged + overhead }
         if (job.attempts >= job.calls || estimate.charged + job.usage.charged > job.tokens) {
           job = await save({ ...job, status: 'budget' })
           return false
@@ -164,10 +168,13 @@ export const useBookBreakdownStore = defineStore('bookBreakdown', () => {
         job = await save({ ...job, attempts: job.attempts + 1, usage: accumulateBreakdownUsage(job.usage, estimate) })
         assertSourceVersion(job)
         signal.throwIfAborted()
-        const result = await callAI({ model: selectedModelSnapshot, messages, signal, maxTokens: BREAKDOWN_OUTPUT_TOKENS, timeoutMs: BREAKDOWN_REQUEST_TIMEOUT_MS,
+        const result = await callAI({ model: selectedModelSnapshot, messages, signal, maxTokens: BREAKDOWN_OUTPUT_TOKENS,
+          // 按「多久没有新输出」判超时，慢模型只要还在输出就不会被打断。
+          stream: true, onChunk: () => {}, idleTimeoutMs: BREAKDOWN_IDLE_TIMEOUT_MS,
           taskName: '拆书 · ' + job.title, noAutomaticRetry: true, disableThinking: true })
         signal.throwIfAborted()
         const usage = breakdownUsage(result, estimate)
+        if (!usage.estimated) recordRequestOverhead(selectedModelSnapshot.id, sent.input, usage.input)
         const settled = { ...job, usage: accumulateBreakdownUsage(previousUsage, usage) }
         try {
           job = await save(record(settled, result, usage))
@@ -213,8 +220,10 @@ export const useBookBreakdownStore = defineStore('bookBreakdown', () => {
   function estimate(source: BreakdownSource, selected: string[], singleBlock: BreakdownBlock | null, topic: string) {
     const limit = model.value ? partLimit(model.value) : 3800
     const parts = breakdownParts(source, selected, singleBlock, limit)
+    const overhead = model.value ? requestOverhead(model.value.id) : 0
     return { calls: parts.length, characters: parts.reduce((sum, part) => sum + part.blocks.reduce((total, block) => total + block.end - block.start, 0), 0),
-      tokens: parts.reduce((sum, part) => sum + breakdownRequestEstimate(breakdownPartMessages(source, part, topic)).charged, 0) }
+      tokens: parts.reduce((sum, part) => sum + breakdownRequestEstimate(breakdownPartMessages(source, part, topic)).charged + overhead, 0),
+      requestOverhead: overhead }
   }
 
   return { jobs, model, runningId, busy, runnerError, initialize, save, authorize, assertSourceVersion, currentSource, create, refreshSource,

@@ -66,6 +66,7 @@
             <label class="field">想学什么<select class="m-in" v-model="topic"><option v-for="name in BREAKDOWN_TOPICS" :key="name">{{ name }}</option></select></label>
             <label v-if="topic === '自定义问题'" class="field">你的问题<input v-model.trim="question" class="m-in" maxlength="300"></label>
             <p v-if="estimate" class="m-muted">{{ estimate.characters.toLocaleString() }} 字符 · 预计 {{ estimate.calls }} 次调用 · 预留约 {{ estimate.tokens.toLocaleString() }} tokens</p>
+            <p v-if="estimate" class="m-muted m-tiny">{{ estimate.requestOverhead ? `已按这个模型最近的实际用量校正：服务商每次请求额外计入约 ${estimate.requestOverhead.toLocaleString()} Token，已算进预留。` : '部分中转站每次请求会额外计入一段 Token。跑过一次后，软件会按实际用量自动校正预估。' }}</p>
             <div class="budget" data-guide="breakdown.budget">
               <label class="field">调用上限<input v-model.number="calls" class="m-in" type="number" min="1" step="1"></label>
               <label class="field">Token 上限<input v-model.number="tokens" class="m-in" type="number" min="1" step="1"></label>

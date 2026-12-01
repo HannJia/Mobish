@@ -1411,7 +1411,7 @@ function toggleBind(kbId: string) {
   box-shadow: var(--shadow-1);
 }
 .kb-summary-toggle { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; font-family: var(--f-serif); font-size: 16px; font-weight: 600; color: var(--ink); }
-.kb-summary-toggle small { font-family: var(--f-sans, inherit); font-size: 13px; font-weight: 400; color: var(--ink-3); }
+.kb-summary-toggle small { font-family: var(--f-ui); font-size: 13px; font-weight: 400; color: var(--ink-3); }
 .kb-summary-panel[open] .kb-summary-toggle { margin-bottom: 12px; }
 .kb-summary-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .kb-summary-toolbar h4 { margin: 0 0 4px; font-family: var(--f-serif); font-size: 16px; color: var(--ink); }

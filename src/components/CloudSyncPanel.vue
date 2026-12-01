@@ -406,7 +406,7 @@ h4 { font-size:14px; margin:0 0 12px; }
 .cloud-account { gap: 16px; }
 .cloud-account strong { font-size: 18px; }
 .cloud-account > .cloud-controls { margin-left: auto; }
-.cloud-account-avatar { width: 48px; height: 48px; display: grid; place-items: center; background: var(--dai); color: var(--on-accent); border-radius: 50%; font-size: 24px; }
+.cloud-account-avatar { width: 48px; height: 48px; display: grid; place-items: center; background: var(--dai); color: var(--on-tone); border-radius: 50%; font-size: 24px; }
 .cloud-quota-track { height: 5px; background: var(--panel-2); margin-top: 22px; border-radius: 8px; overflow: hidden; }
 .cloud-quota-track > span { display: block; min-width: 2px; height: 100%; background: var(--dai); }
 .cloud-details { margin-bottom: 0; justify-content: space-between; }

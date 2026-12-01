@@ -39,7 +39,7 @@ function pick(term: CodexTerm | undefined) {
 
 <style scoped>
 .term-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 30; width: min(340px, calc(100vw - 32px)); display: grid; gap: 8px;
-  padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-pop, 0 10px 30px rgba(0, 0, 0, .16)); }
+  padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-2); }
 .term-search { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper, var(--panel)); color: var(--ink); font-size: 14px; }
 .term-search:focus { outline: 2px solid var(--zhu); outline-offset: 1px; border-color: transparent; }
 .term-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; display: grid; gap: 2px; }

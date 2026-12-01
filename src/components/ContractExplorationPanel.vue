@@ -284,7 +284,7 @@ textarea:focus-visible { outline: none; }
   font-weight: 600;
   cursor: pointer;
 }
-.send-btn.primary { border-color: var(--zhu); background: var(--zhu); color: #fff; }
+.send-btn.primary { border-color: var(--zhu); background: var(--zhu-solid); color: var(--on-solid); }
 .send-btn.stop { border-color: var(--zhu); color: var(--zhu); background: var(--zhu-soft); }
 .send-btn:disabled { opacity: .48; cursor: not-allowed; }
 @media (max-width: 760px) {

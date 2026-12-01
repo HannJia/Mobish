@@ -36,6 +36,8 @@ export interface ImportEstimate {
   inputTokens: number
   outputTokens: number
   minutes: [number, number]
+  /** 按这个模型最近几次的实际用量，每次请求额外计入的输入 Token（见 requestOverhead.ts）。 */
+  requestOverhead: number
 }
 
 interface ImportRequest {
@@ -52,7 +54,7 @@ function summaryMessages(text: string, limit: number, merge: boolean): ChatMessa
   ]
 }
 
-function largestFit(low: number, high: number, fits: (size: number) => boolean): number {
+export function largestFit(low: number, high: number, fits: (size: number) => boolean): number {
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
     if (fits(mid)) low = mid

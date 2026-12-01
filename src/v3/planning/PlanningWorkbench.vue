@@ -1677,10 +1677,10 @@ async function removeEvent(eventId: string) {
 .plan-card {
   min-width: 0; padding: 12px 14px;
   border: 1px solid var(--line-2); border-radius: var(--r-m);
-  background: var(--paper); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--paper); box-shadow: var(--shadow-1);
   transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
 }
-.plan-card:hover { border-color: var(--zhu); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08); }
+.plan-card:hover { border-color: var(--zhu); box-shadow: var(--shadow-2); }
 .version-dialog { display: grid; gap: 12px; }
 .version-current { margin: 0; color: var(--ink-2); }
 .version-diff-list { display: grid; gap: 8px; max-height: 360px; overflow: auto; }
@@ -1700,7 +1700,7 @@ async function removeEvent(eventId: string) {
   margin-top: 14px; padding: 14px 18px 6px;
   background: var(--paper);
   border: 1px solid var(--line-2); border-radius: var(--r-m);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--shadow-1);
 }
 .relay-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .relay-heading h3 { margin: 0; color: var(--ink); font-family: var(--f-serif); font-size: 16px; font-weight: 700; }
@@ -1726,7 +1726,7 @@ async function removeEvent(eventId: string) {
 .arc-card {
   min-width: 0; padding: 18px;
   border: 1px solid var(--line-2); border-radius: var(--r-m);
-  background: var(--paper); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--paper); box-shadow: var(--shadow-1);
 }
 .arc-card-header, .arc-title-row, .timeline-heading, .timeline-heading > div, .memory-result-header { display: flex; align-items: center; gap: 8px; }
 .arc-card-header, .timeline-heading { justify-content: space-between; }
@@ -1838,7 +1838,7 @@ async function removeEvent(eventId: string) {
 .arc-node-track { display: flex; gap: 6px; padding: 10px 0; overflow-x: auto; }
 .arc-node-track span { display: grid; justify-items: center; align-content: start; gap: 6px; flex: 1 0 64px; color: var(--ink-3); }
 .arc-node-track i { display: grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--ink-3); border-radius: 50%; font-style: normal; }
-.arc-node-track .completed i { background: var(--qing); color: var(--on-accent); }
+.arc-node-track .completed i { background: var(--qing); color: var(--on-tone); }
 .arc-selector-meta { font-size: 13px; color: var(--ink-3); }
 .arc-related-characters { padding: 16px; margin: 16px 0; border: 1px solid var(--line); border-radius: var(--r-m); }
 .arc-related-characters span { display: inline-block; margin: 8px 8px 0 0; padding: 3px 10px; border-radius: 20px; background: var(--dai-soft); }

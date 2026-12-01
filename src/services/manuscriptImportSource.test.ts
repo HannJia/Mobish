@@ -32,6 +32,16 @@ describe('manuscriptImportSource', () => {
     expect(covered.replace(/\s/g, '')).toBe(text.replace(/\s/g, ''))
   })
 
+  it('卷首语与正文写在同一行时只取名称作标题，冒号后的句子留作正文', () => {
+    const text = '第一卷 潮汐\n卷首语：潮水退下去的时候，旧事会浮上来。\n第1章 渡口\n林澈在渡口等候。\n楔子：风起\n夜里起了风。'
+    const preview = previewManuscript('旧稿.txt', text)
+    expect(preview.chapters.map(chapter => [chapter.title, chapterBody(preview, chapter)])).toEqual([
+      ['卷首语', '潮水退下去的时候，旧事会浮上来。'],
+      ['第1章 渡口', '林澈在渡口等候。'],
+      ['楔子：风起', '夜里起了风。'],
+    ])
+  })
+
   it('无章节标题时将整篇作为一章', () => {
     const text = '第 3 卷 风起\n\n第一段。\n\n第二段。'
     const preview = previewManuscript('旧稿.txt', text)
