@@ -4,6 +4,7 @@
       <router-link to="/" class="rail-seal" title="墨笔生花 · 回到书架" aria-label="墨笔生花，回到书架"><img :src="mojianIcon" alt="墨笔生花" /></router-link>
       <router-link to="/" class="rail-btn" :class="{ on: area === 'shelf' }"><V3Icon name="shelf" size="l" /><span>书架</span></router-link>
       <router-link to="/breakdown" class="rail-btn" :class="{ on: area === 'breakdown' }"><V3Icon name="search" size="l" /><span>拆书</span></router-link>
+      <router-link to="/style" class="rail-btn" :class="{ on: area === 'style' }"><V3Icon name="type" size="l" /><span>文风</span></router-link>
       <router-link v-if="CLOUD_SYNC_AVAILABLE" :to="{ path: '/settings', query: { section: 'cloud' } }" class="rail-btn"
         :class="{ on: route.path === '/settings' && route.query.section === 'cloud' }" title="云同步设置">
         <span class="cloud-icon"><V3Icon name="cloud" size="l" /><V3Icon v-if="cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span><span>云同步</span>
@@ -55,8 +56,9 @@
     <footer class="status">
       <div id="v3-status" class="status-l" />
       <div class="top-sp" />
-      <button v-if="running.length" type="button" class="status-it" :title="running.map(a => a.name).join('、')" @click="openAiActivity(running[0])">
-        <i class="busy" />AI 任务 {{ running.length }}
+      <button v-if="running.length" type="button" class="status-it ai-task" :title="running.map(a => a.name).join('、')" @click="openAiActivity(running[0])">
+        <i class="busy" /><template v-if="awayFromTask">{{ running[0].name }}{{ running.length > 1 ? ` 等 ${running.length} 项` : '' }} · <b>返回</b></template>
+        <template v-else>AI 任务 {{ running.length }}</template>
       </button>
       <span class="status-it" :title="saveErrorText || ''"><i :class="saveErrorText ? 'warn' : saving ? 'busy' : 'ok'" />{{ saveErrorText ? '保存失败' : saving ? '正在保存' : '已保存' }}</span>
       <button v-if="CLOUD_SYNC_AVAILABLE" type="button" class="status-it" :title="cloud.statusText" @click="openCloudSettings">
@@ -124,6 +126,8 @@ const novels = useNovelStore(), knowledge = useKnowledgeStore(), inspiration = u
 const theme = useThemeStore(), cloud = useCloudSyncStore(), appUpdate = useAppUpdateStore()
 const workspace = useReconstructionWorkspaceStore()
 const { runningActivities: running } = useAiActivities()
+// 离开了发起任务的页面（例如生成骨架时去了设置）：状态栏写明任务名和「返回」，点一下回到生成处。
+const awayFromTask = computed(() => !!running.value[0] && running.value[0].route.split('?')[0] !== route.path)
 
 const area = computed(() => route.meta.area)
 const book = computed(() => {

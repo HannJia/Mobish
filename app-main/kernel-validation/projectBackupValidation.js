@@ -269,7 +269,15 @@ const book = object({
     id, ...strings('title genre subGenre genreLabel subGenreLabel outline synopsis'), tags: list(text, 1000),
     targetWordCountMin: number, targetWordCountMax: number, currentWordCount: integer,
     writingStyle: object({ ...strings('narrativePov toneStyle descriptionDensity dialogueStyle combatStyle pacingControl emotionExpression'),
-        sampleRules: optional(text) }),
+        sampleRules: optional(text), styleBinding: optional((value, path) => {
+            object({ profileId: id, name: text, source: oneOf('own', 'reference'), writingRules: text,
+                ownExamples: optional(list(text, 2)), boundAt: date, profileUpdatedAt: date })(value, path);
+            const binding = value;
+            if (binding.name.length > 60 || binding.writingRules.length > 3000
+                || (binding.source === 'reference' && binding.ownExamples !== undefined)
+                || binding.ownExamples?.some(example => example.length > 300))
+                throw new Error('文风档案绑定内容超出范围。');
+        }) }),
     writingMode: optional(oneOf('manual', 'ai')), coverId: optional(text), chatWebSearchEnabled: optional(boolean), storyClock: optional(object({
         currentDay: number, label: text, lastChapterIndex: optional(number), updatedAt: date,
         origin: optional(storyTimeOrigin), pendingOriginLabel: optional(text), history: optional(list(storyTimeRecord, 100000)), confirmationSequence: optional(integer),

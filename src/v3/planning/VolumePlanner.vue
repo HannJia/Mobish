@@ -396,7 +396,7 @@
                   <span class="sp"></span>
                   <button type="button" class="pbtn sm" :class="{ 'zhu-line': needsFirstVolumePlan }"
                     :aria-busy="suggestingVolumeId === displayedSelectedVolume.id"
-                    :disabled="busy || !!suggestingVolumeId || selectedSuggestions.length > 0 || !novel?.outline"
+                    :disabled="busy || !!suggestingVolumeId || selectedSuggestions.length > 0 || !novel?.outline || !selectedMissingPlanCount"
                     @click="suggestPlansForSelectedVolume">
                     <V3Icon name="spark" size="s" />{{ aiPlanButtonLabel }}
                   </button>
@@ -709,8 +709,9 @@
 
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
-import { ref, computed, reactive, watch, nextTick, onMounted, onDeactivated, onBeforeUnmount } from 'vue'
+import { ref, computed, reactive, markRaw, watch, nextTick, onMounted, onDeactivated, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
+import { volumeGenerationRuns } from './volumeGenerationRuns'
 import { useDialog, useMessage } from '@/v3/feedback'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import { useNovelStore } from '@/stores/novel'
@@ -728,7 +729,7 @@ import { normalizeVolumeTitle, normalizeVolumeTurningPoints, parseVolumeEstimate
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { resolveChapterLengthPolicy } from '@/services/chapterLength'
-import { generateChapterPlanDrafts, type ChapterPlanDraft } from '@/services/storyPlanning'
+import { generateVolumeChapterPlanDrafts, missingVolumeChapterIndexes, type ChapterPlanDraft } from '@/services/storyPlanning'
 import { chapterPlanningSourceVersion } from '@/services/storyPlanTransactions'
 import outlineArt from '@/assets/v3/empty/outline.webp'
 
@@ -804,10 +805,10 @@ const horizonClass = (horizon: ChapterPlanHorizon) => horizon === 'next' ? 'next
 
 /* ========== 流式逐卷生成状态 ========== */
 type DisplayVolume = Volume & { _pending?: boolean }
-const generating = ref(false)
-const streamContent = ref('')
-const streamingBeatIds = ref<string[] | undefined>(undefined)
-const userStoppedGeneration = ref(false)
+const volumeRun = computed(() => volumeGenerationRuns.get(novelId.value))
+const generating = computed(() => !!volumeRun.value)
+const streamContent = computed(() => volumeRun.value?.text || '')
+const streamingBeatIds = computed(() => volumeRun.value?.beatIds)
 const streamingFollowLatest = ref(true)
 const streamingSelectedIdx = ref(0)
 const selectedVolumeId = ref('')
@@ -1007,6 +1008,8 @@ interface PendingPlanSuggestion {
 }
 const pendingSuggestions = ref<PendingPlanSuggestion[]>([])
 const suggestingVolumeId = ref('')
+const planProgress = ref({ completed: 0, total: 0 })
+let planRequest: AbortController | undefined
 const planSaving = ref(false)
 const planEdit = ref<{
   volumeId: string
@@ -1034,6 +1037,8 @@ function suggestionsForVolume(volumeId: string): PendingPlanSuggestion[] {
 const selectedSavedPlans = computed(() => displayedSelectedVolume.value && !generating.value ? plansForVolume(displayedSelectedVolume.value) : [])
 const selectedSuggestions = computed(() => displayedSelectedVolume.value && !generating.value ? suggestionsForVolume(displayedSelectedVolume.value.id) : [])
 const checkedSuggestionCount = computed(() => selectedSuggestions.value.filter(item => item.checked).length)
+const selectedMissingPlanCount = computed(() => novel.value && displayedSelectedVolume.value
+  ? missingVolumeChapterIndexes(novel.value, displayedSelectedVolume.value.id).length : 0)
 
 interface CombinedPlanRow {
   id: string
@@ -1127,7 +1132,6 @@ const selectedRulerSummary = computed(() => {
   const total = Math.max(1, range.count || (range.end - range.start + 1))
   if (selectedSavedPlans.value.length) {
     const cov = selectedCoveredChapters.value
-    if (cov < total) return `已排 ${cov} / ${total} 章，第 ${range.start + cov}–${range.end} 章写到前再排`
     return `已排 ${cov} / ${total} 章`
   }
   if (selectedSuggestions.value.length) return 'AI 建议待确认'
@@ -1139,7 +1143,11 @@ const needsFirstVolumePlan = computed(() => displayedSelectedIndex.value === 0
   && suggestingVolumeId.value !== displayedSelectedVolume.value?.id)
 
 const aiPlanButtonLabel = computed(() => {
-  if (suggestingVolumeId.value === displayedSelectedVolume.value?.id) return '正在生成章纲…'
+  if (suggestingVolumeId.value === displayedSelectedVolume.value?.id) {
+    const { completed, total } = planProgress.value
+    return total ? `正在生成章纲 ${completed} / ${total}` : '正在生成章纲…'
+  }
+  if (!selectedMissingPlanCount.value) return '本卷章纲已排齐'
   if (selectedSavedPlans.value.length) return 'AI 接着排章纲'
   return displayedSelectedIndex.value === 0 ? 'AI 生成本卷章纲' : 'AI 展开本卷章纲'
 })
@@ -1153,41 +1161,48 @@ function focusPlanRow(planId: string) {
 
 async function suggestPlansForSelectedVolume() {
   const vol = displayedSelectedVolume.value
-  if (!novel.value || !vol || busy.value || suggestingVolumeId.value) return
+  if (!novel.value || !vol || !selectedMissingPlanCount.value || busy.value || suggestingVolumeId.value) return
   const model = configStore.getModelForTask('outline')
   if (!model) { msg.warning('请先在设置中配置大纲模型'); return }
   suggestingVolumeId.value = vol.id
   const owner = novelId.value
-  const range = selectedDisplayRange.value
+  const controller = new AbortController()
+  planRequest = controller
+  planProgress.value = { completed: 0, total: 0 }
   try {
     const memories = workspace.getStoryMemories(owner)
     const sourceVersion = chapterPlanningSourceVersion(novel.value, memories, knowledgeStore.knowledgeBases)
-    const drafts = await generateChapterPlanDrafts(novel.value, model, memories)
-    if (owner !== novelId.value) return
-    const items: PendingPlanSuggestion[] = drafts.map((draft, idx) => {
-      let start0 = draft.targetChapterStart
-      let end0 = draft.targetChapterEnd
-      if (range && range.start > 1 && start0 + 1 < range.start) {
-        const span = Math.max(0, end0 - start0)
-        start0 = range.start - 1 + idx * Math.max(1, span + 1)
-        end0 = Math.min(range.end - 1, start0 + span)
-      }
-      return {
-        id: `sug-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-        volumeId: vol.id,
-        checked: true,
-        sourceVersion,
-        draft: { ...draft, targetChapterStart: start0, targetChapterEnd: Math.max(start0, end0) },
-      }
-    })
+    const { drafts, missing, error } = await generateVolumeChapterPlanDrafts(novel.value, vol, model, memories,
+      (completed, total) => { planProgress.value = { completed, total } }, controller.signal)
+    if (controller.signal.aborted || owner !== novelId.value || !novel.value) return
+    if (sourceVersion !== chapterPlanningSourceVersion(novel.value, workspace.getStoryMemories(owner), knowledgeStore.knowledgeBases)) {
+      msg.warning('分卷或写作资料已变化，请重新生成本卷章纲')
+      return
+    }
+    const items: PendingPlanSuggestion[] = drafts.map(draft => ({
+      id: `sug-${vol.id}-${draft.targetChapterStart}`,
+      volumeId: vol.id,
+      checked: true,
+      sourceVersion,
+      draft,
+    }))
     pendingSuggestions.value = [...pendingSuggestions.value.filter(item => item.volumeId !== vol.id), ...items]
-    if (!items.length) msg.info('模型未返回可用的章纲建议')
+    if (error) msg.warning(errorText(error, '部分章纲生成失败，可确认已返回的建议后继续补齐'))
+    else if (missing) msg.warning(items.length
+      ? `还有 ${missing} 章未生成，可确认当前建议后继续补齐`
+      : '模型未返回本卷可用的逐章建议，请重试')
   } catch (error) {
-    msg.error(errorText(error, '生成本卷章纲失败'))
+    if (!controller.signal.aborted) msg.error(errorText(error, '生成本卷章纲失败'))
   } finally {
-    suggestingVolumeId.value = ''
+    if (planRequest === controller) {
+      planRequest = undefined
+      suggestingVolumeId.value = ''
+    }
   }
 }
+
+watch(novelId, () => planRequest?.abort())
+onBeforeUnmount(() => planRequest?.abort())
 
 function toggleSuggestionChecked(id: string, checked: boolean) {
   pendingSuggestions.value = pendingSuggestions.value.map(item => item.id === id ? { ...item, checked } : item)
@@ -1217,6 +1232,7 @@ async function acceptSelectedSuggestions() {
       action: 'create-batch',
       plans: kept.map(item => item.draft),
       planningSourceVersion: sourceVersion,
+      volumeId: vol.id,
     })
     pendingSuggestions.value = pendingSuggestions.value.filter(item => item.volumeId !== vol.id)
     msg.success(`已加入 ${kept.length} 条章纲`)
@@ -1278,8 +1294,17 @@ async function savePlanEdit() {
   if (!objective) { msg.warning('请填写这几章的目标'); return }
   const s = Math.max(1, Math.round(Number(pe.start) || 1))
   const e = Math.max(s, Math.round(Number(pe.end) || s))
-  if (range && (s < range.start || s > range.end)) {
-    msg.warning(`起始章要在第 ${range.start}–${range.end} 章之间`)
+  if (!range || range.volumeId !== pe.volumeId || range.count <= 0) {
+    msg.warning('请先保存本卷的计划章数')
+    return
+  }
+  if (s < range.start || e > range.end) {
+    msg.warning(`章纲范围要在第 ${range.start}–${range.end} 章之间`)
+    return
+  }
+  if (pe.sug && (s !== e || !missingVolumeChapterIndexes(novel.value, pe.volumeId).includes(s - 1)
+    || selectedSuggestions.value.some(item => item.id !== pe.id && item.draft.targetChapterStart === s - 1))) {
+    msg.warning('请选择本卷尚无独立章纲和候选的单个章号')
     return
   }
   if (pe.sug && pe.id) {
@@ -1465,10 +1490,12 @@ type PlanningBaseline = ReturnType<typeof novelStore.capturePlanningEditBaseline
 const editBaseline = ref<PlanningBaseline>()
 const versionBaseline = ref<PlanningBaseline>()
 const deleteBaselines = new Map<string, PlanningBaseline>()
-let generationController: AbortController | undefined
-const abortGeneration = () => generationController?.abort(new DOMException('已离开分卷规划', 'AbortError'))
+// 离开页面只中断单卷重写；整书分卷生成在后台继续（见 volumeGenerationRuns.ts）。
+let regenerateController: AbortController | undefined
+let disposed = false
+const abortGeneration = () => regenerateController?.abort(new DOMException('已离开分卷规划', 'AbortError'))
 onDeactivated(abortGeneration)
-onBeforeUnmount(abortGeneration)
+onBeforeUnmount(() => { disposed = true; abortGeneration() })
 
 const editForm = ref({
   title: '',
@@ -1730,9 +1757,10 @@ async function prependMissingVolume() {
 }
 
 function stopAndKeepGeneratedVolumes() {
-  if (!generating.value) return
-  userStoppedGeneration.value = true
-  generationController?.abort(new DOMException('用户停止分卷生成', 'AbortError'))
+  const run = volumeRun.value
+  if (!run) return
+  run.stopped = true
+  run.controller.abort(new DOMException('用户停止分卷生成', 'AbortError'))
 }
 
 async function generateVolumes() {
@@ -1740,20 +1768,20 @@ async function generateVolumes() {
   const model = configStore.getModelForTask('outline')
   if (!model) { msg.error('未配置 AI 模型'); return }
 
-  generating.value = true
-  userStoppedGeneration.value = false
   streamingFollowLatest.value = true
   streamingSelectedIdx.value = 0
-  streamContent.value = ''
   menuOpen.value = false
   planEdit.value = null
   const owner = novelId.value, baseline = novelStore.capturePlanningEditBaseline(owner)
   const directionBaseline = workspace.captureCreationEditBaseline(owner)
-  const controller = generationController = new AbortController()
+  const controller = new AbortController()
   let fullContent = ''
   const direction = workspace.getCreationDraft(owner)
   const beatIds = direction?.skeletons.find(item => item.id === direction.selectedSkeletonId && item.approval === 'approved')?.beats.map(item => item.id)
-  streamingBeatIds.value = beatIds
+  volumeGenerationRuns.set(owner, { text: '', beatIds, controller: markRaw(controller), stopped: false })
+  const run = volumeGenerationRuns.get(owner)!
+  // 结果总是存进发起生成的作品；只有作者还停在这部作品的分卷页时才更新页面上的选中项。
+  const onScreen = () => !disposed && owner === novelId.value
 
   try {
     const messages = buildVolumePlanningPrompt(novel.value, direction)
@@ -1765,17 +1793,17 @@ async function generateVolumes() {
     const result = await callAI({
       model,
       skillTask: 'planning',
+      taskName: '生成分卷规划',
       messages,
       stream: true,
       signal: controller.signal,
       noAutomaticRetry: true,
       onChunk: (chunk) => {
         fullContent += chunk
-        streamContent.value = fullContent
+        run.text = fullContent
       },
     })
     controller.signal.throwIfAborted()
-    if (owner !== novelId.value) throw new Error('作品已切换，生成结果未保存。')
     if (directionBaseline !== workspace.captureCreationEditBaseline(owner)) throw new Error('作品契约或故事方向已经变化，分卷结果未保存，请重新核对。')
     if (result.finishReason && result.finishReason !== 'stop') throw new Error('分卷结果未完整结束，请重新生成。')
     fullContent ||= result.content
@@ -1784,26 +1812,26 @@ async function generateVolumes() {
     const parsedVolumes = parseVolumesFromText(fullContent, beatIds)
     if (parsedVolumes.length > 0) {
       await novelStore.setVolumesWithImpact(owner, parsedVolumes, baseline)
-      selectedVolumeId.value = volumes.value[0]?.id || parsedVolumes[0]?.id || ''
-      msg.success(`已规划 ${parsedVolumes.length} 卷`)
+      if (onScreen()) selectedVolumeId.value = volumes.value[0]?.id || parsedVolumes[0]?.id || ''
+      msg.success(onScreen() ? `已规划 ${parsedVolumes.length} 卷` : `《${novelStore.getNovel(owner)?.title || '作品'}》已规划 ${parsedVolumes.length} 卷`)
     } else {
       const fallbackId = Date.now().toString(36)
       await novelStore.setVolumesWithImpact(owner, [{
         id: fallbackId, volumeIndex: 0, title: '全卷', theme: '', summary: fullContent,
         keyTurningPoints: '', characterChanges: '', estimatedChapters: 0, estimatedWordCount: 0,
       }], baseline)
-      selectedVolumeId.value = volumes.value[0]?.id || fallbackId
+      if (onScreen()) selectedVolumeId.value = volumes.value[0]?.id || fallbackId
       msg.info('已保存分卷内容（建议手动编辑分卷结构）')
     }
   } catch (err: any) {
-    if (userStoppedGeneration.value) {
-      if (owner === novelId.value && directionBaseline === workspace.captureCreationEditBaseline(owner)) {
+    if (run.stopped) {
+      if (directionBaseline === workspace.captureCreationEditBaseline(owner)) {
         const kept = parseVolumesFromText(fullContent, beatIds)
           .filter(v => (v.title && v.title !== '未命名分卷') || v.summary.trim())
         if (kept.length > 0) {
           try {
             await novelStore.setVolumesWithImpact(owner, kept, baseline)
-            selectedVolumeId.value = volumes.value[0]?.id || kept[0]?.id || ''
+            if (onScreen()) selectedVolumeId.value = volumes.value[0]?.id || kept[0]?.id || ''
             msg.info(`已停止生成，保留已规划的 ${kept.length} 卷`)
           } catch (saveErr: any) {
             msg.error(saveErr?.message || '保存已完成分卷失败')
@@ -1816,12 +1844,8 @@ async function generateVolumes() {
     }
     msg.error(err.message || '生成失败')
   } finally {
-    generating.value = false
-    userStoppedGeneration.value = false
-    generationController = undefined
-    streamContent.value = ''
-    streamingBeatIds.value = undefined
-    initializeSelection()
+    if (volumeGenerationRuns.get(owner) === run) volumeGenerationRuns.delete(owner)
+    if (onScreen()) initializeSelection()
   }
 }
 
@@ -1851,7 +1875,7 @@ async function regenerateVolume(volume: Volume) {
   regeneratingId.value = volume.id
   menuOpen.value = false
   const owner = novelId.value, baseline = novelStore.capturePlanningEditBaseline(owner, volume.id)
-  const controller = generationController = new AbortController()
+  const controller = regenerateController = new AbortController()
   try {
     const knowledgeContext = buildBoundKnowledgeContext(novel.value, `${novel.value.title}\n${novel.value.outline}\n${volume.title}\n${volume.summary}`, 10, 900)
     const result = await callAI({
@@ -1884,7 +1908,7 @@ async function regenerateVolume(volume: Volume) {
     msg.error(errorText(error, '分卷重写失败'))
   } finally {
     regeneratingId.value = ''
-    generationController = undefined
+    regenerateController = undefined
   }
 }
 

@@ -45,7 +45,8 @@ export const useStyleLearningStore = defineStore('styleLearning', () => {
   }
 
   function personalStyleFor(novel: Novel, context: string) {
-    return buildPersonalStyleBlock({ state: state.value, bookRules: novel.writingStyle.sampleRules, novelId: novel.id, context })
+    return buildPersonalStyleBlock({ state: state.value, bookRules: novel.writingStyle.sampleRules,
+      binding: novel.writingStyle.styleBinding, novelId: novel.id, context })
   }
 
   return {

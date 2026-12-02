@@ -4,7 +4,7 @@ import type { Novel, ChapterRevision } from '@/types/novel'
 import type { KnowledgeBase } from '@/stores/knowledge'
 import type { ReconstructionWorkspaceSnapshot, AiRun } from '@/types/reconstruction'
 import type { ProjectWorkspaceSnapshot } from './projectBackup'
-import { mutateProjectLibrary, readKernelBackup } from './projectKernelClient'
+import { mutateProjectLibrary, mutateProjectWorkspace, readKernelBackup } from './projectKernelClient'
 
 export function emptyKernelWorkspace(novelId: string): ProjectWorkspaceSnapshot {
   return { novelId, editorDrafts: [], candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [], impactReports: [] }
@@ -56,11 +56,7 @@ export async function loadKernelWorkspace(novelId: string): Promise<Reconstructi
 }
 
 export async function changeKernelWorkspace(novelId: string, change: (workspace: ProjectWorkspaceSnapshot) => void): Promise<void> {
-  await mutateProjectLibrary(({ backup }) => {
-    const workspace = backup.reconstructionWorkspaces.find(item => item.novelId === novelId)
-    if (!workspace) throw new Error('作品尚未保存，不能保存其创作工作区。')
-    change(workspace)
-  })
+  await mutateProjectWorkspace(novelId, change)
 }
 
 export async function saveKernelWorkspace(novelId: string, snapshot: ReconstructionWorkspaceSnapshot): Promise<void> {

@@ -10,6 +10,7 @@ import { isFindingBlocking } from '@/services/reconstructionReview'
 import { inspectChapterLength, type ChapterLengthInspection, type ChapterLengthPolicy } from '@/services/chapterLength'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { isCurrentPendingCandidate, summarizePendingCanon } from './candidatePreview'
+import { isOpenReviewFinding } from '@/services/reviewFindingCarry'
 
 export interface ChapterWorkflowInput {
   chapter: Chapter
@@ -62,13 +63,13 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
 
   const current = input.findings.filter(f => f.sourceVersionId === version && f.status !== 'stale')
   const blockers = current.filter(isFindingBlocking)
-  const openFindings = current.filter(f => f.status === 'open' || f.status === 'deferred')
   const pendingCandidates = input.candidates.filter(candidate => isCurrentPendingCandidate(candidate, version))
 
   const review = input.latestReview?.sourceVersionId === reviewVersion ? input.latestReview : undefined
   const coverageComplete = saved && chapter.contentReviewSignature === signature
     && isReviewCoverageComplete(chapter.contentReviewCoverage, signature, content)
   const reviewCurrent = !!review && coverageComplete
+  const openFindings = input.findings.filter(isOpenReviewFinding)
   const stored = normalizeStoredReviewCoverage(chapter.contentReviewCoverage)
   const coverage = stored && stored.signature === signature && stored.totalCharacters === content.length
     ? { completed: stored.completedChunks, total: stored.totalChunks, covered: stored.coveredCharacters, chars: stored.totalCharacters } : null

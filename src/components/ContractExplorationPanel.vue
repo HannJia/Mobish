@@ -40,7 +40,7 @@
           @keydown="handleKeydown"></textarea>
         <div class="compose-actions">
           <span class="keyboard-hint">Enter 发送 · Shift + Enter 换行</span>
-          <button v-if="busy" type="button" class="send-btn stop" @click="controller?.abort()">停止并保留输出</button>
+          <button v-if="busy" type="button" class="send-btn stop" @click="stop">停止并保留输出</button>
           <button v-else type="submit" class="send-btn primary" :disabled="disabled || !state.input.trim()">发送</button>
         </div>
       </div>
@@ -48,7 +48,7 @@
   </aside>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useConfigStore } from '@/stores/config'
 import { callAI } from '@/services/ai'
 import { safeAiErrorMessage } from '@/services/aiDiagnostics'
@@ -56,20 +56,26 @@ import { contractCards, parseContractExploration, upgradeContractSuggestions } f
 import { prepareContractExploration } from '@/services/contractExploration'
 import type { ContractExploration, ContractSuggestion, StoryContract } from '@/types/reconstruction'
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
+import { contractExplorationPersisters, contractExplorationRuns } from './contractExplorationRuns'
 
-const props = defineProps<{ contract: StoryContract; exploration?: ContractExploration; knowledgeIds?: string[]; disabled?: boolean; flush?: () => Promise<void> }>()
+const props = defineProps<{ contract: StoryContract; exploration?: ContractExploration; knowledgeIds?: string[]; disabled?: boolean; flush?: () => Promise<void>
+  /** 作品 id：回复按作品在后台继续，见 contractExplorationRuns.ts。 */
+  runKey: string }>()
 const emit = defineEmits<{ change: [value: ContractExploration]; busy: [value: boolean]; adopt: [suggestion: ContractSuggestion] }>()
 function copy(value: ContractExploration): ContractExploration {
   const next: ContractExploration = JSON.parse(JSON.stringify(value))
   for (const item of next.messages) if (item.suggestions) item.suggestions = upgradeContractSuggestions(item.suggestions)
   return next
 }
-const state = ref(copy(props.exploration || { input: '', messages: [] }))
+// 离开页面时还在回复：接上后台那份对话，回复写入的就是页面显示的这份。
+const state = ref(contractExplorationRuns.get(props.runKey)?.state || copy(props.exploration || { input: '', messages: [] }))
+const run = computed(() => contractExplorationRuns.get(props.runKey))
+const busy = computed(() => !!run.value)
+watch(busy, value => emit('busy', value), { immediate: true })
 watch(() => props.exploration, value => {
-  if (value && JSON.stringify(value) !== JSON.stringify(state.value)) state.value = copy(value)
+  if (!busy.value && value && JSON.stringify(value) !== JSON.stringify(state.value)) state.value = copy(value)
 })
 const config = useConfigStore()
-const busy = ref(false)
 const errorText = ref('')
 const messagesEl = ref<HTMLElement | null>(null)
 const turnCount = computed(() => state.value.messages.filter(item => item.role === 'user').length)
@@ -93,7 +99,6 @@ function formatSuggestionValue(value: unknown): string {
   return String(value ?? '')
 }
 
-let controller: AbortController | undefined
 let disposed = false
 function publish() { emit('change', copy(state.value)) }
 function setInput(value: string) { state.value.input = value; publish() }
@@ -112,27 +117,32 @@ async function send() {
   const model = config.getModelForTask('chat')
   if (!model) { errorText.value = '请先在设置中配置对话模型'; return }
   const baseline: StoryContract = JSON.parse(JSON.stringify(props.contract))
-  state.value.messages.push({ id: crypto.randomUUID(), role: 'user', content: state.value.input.trim(), status: 'completed' })
-  const exploration = copy(state.value)
+  const key = props.runKey, flush = props.flush
+  const live = state.value
+  live.messages.push({ id: crypto.randomUUID(), role: 'user', content: live.input.trim(), status: 'completed' })
+  const exploration = copy(live)
   const knowledgeIds = [...(props.knowledgeIds || [])]
   const assistant: ContractExploration['messages'][number] = { id: crypto.randomUUID(), role: 'assistant', content: '', status: 'running' }
-  state.value.messages.push(assistant)
-  const output = () => state.value.messages.find(item => item.id === assistant.id)!
-  state.value.input = ''
-  busy.value = true; emit('busy', true); errorText.value = ''
+  live.messages.push(assistant)
+  const output = () => live.messages.find(item => item.id === assistant.id)!
+  live.input = ''
+  errorText.value = ''
   const requestController = new AbortController()
-  controller = requestController
+  contractExplorationRuns.set(key, { state: live, controller: markRaw(requestController) })
+  const current = contractExplorationRuns.get(key)
+  // 页面还开着就照常交给上层保存；页面已关闭时交给当前（或最后）打开的创作页登记的保存方法。
+  const save = () => disposed ? contractExplorationPersisters.get(key)?.(copy(live)) : publish()
   let lastCheckpoint = 0
-  publish()
+  save()
   void scrollToBottom()
   try {
-    await props.flush?.()
+    await flush?.()
     requestController.signal.throwIfAborted()
     const messages = await prepareContractExploration(model, baseline, exploration, knowledgeIds, requestController.signal)
     const response = await callAI({ model: { ...model }, messages, signal: requestController.signal, taskName: '作品契约探索', noAutomaticRetry: true,
       onChunk: chunk => {
         output().content += chunk
-        if (Date.now() - lastCheckpoint > 600) { publish(); lastCheckpoint = Date.now() }
+        if (Date.now() - lastCheckpoint > 600) { save(); lastCheckpoint = Date.now() }
       } })
     requestController.signal.throwIfAborted()
     output().content = response.content
@@ -143,15 +153,14 @@ async function send() {
     output().status = requestController.signal.aborted ? 'interrupted' : output().content ? 'partial' : 'failed'
     errorText.value = safeAiErrorMessage(error, [model.apiKey])
   } finally {
-    publish()
+    save()
     void scrollToBottom()
-    try { await props.flush?.() } catch { errorText.value = '探索记录尚未保存，请使用页面的重试保存操作' }
-    busy.value = false
-    emit('busy', false)
-    if (disposed) controller = undefined
+    try { await flush?.() } catch { errorText.value = '探索记录尚未保存，请使用页面的重试保存操作' }
+    if (contractExplorationRuns.get(key) === current) contractExplorationRuns.delete(key)
   }
 }
-onUnmounted(() => { disposed = true; controller?.abort() })
+function stop() { run.value?.controller.abort() }
+onUnmounted(() => { disposed = true })
 </script>
 <style scoped>
 .explore {

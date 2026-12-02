@@ -77,7 +77,10 @@
           </section>
         </template>
         <template v-else>
-          <header class="page-title"><h2>{{ job.title }}</h2><p>{{ job.topic }} · {{ job.model.label }}</p></header>
+          <header class="page-title job-title">
+            <div><h2>{{ job.title }}</h2><p>{{ job.topic }} · {{ job.model.label }}</p></div>
+            <button type="button" class="m-btn sm ghost danger" :disabled="running || store.busy" :title="running ? '请先暂停分析' : ''" @click="askRemove">删除记录</button>
+          </header>
           <section class="breakdown-panel">
             <div class="actions"><strong>{{ statusText(job) }}</strong><span>{{ completedSections.size }} / {{ job.selected.length }} 处目录 · {{ finishedParts }} / {{ job.units.length }} 个单元</span></div>
             <progress :value="finishedParts" :max="job.units.length" aria-label="拆书进度"></progress>
@@ -172,6 +175,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Modal from '@/v3/components/V3Modal.vue'
+import { useDialog } from '@/v3/feedback'
 import { readKnowledgeFile } from '@/services/knowledgeImport'
 import { canUseKnowledgeEntry } from '@/services/knowledgeVisibility'
 import { loadBreakdownSource } from '@/services/bookBreakdownDb'
@@ -189,6 +193,7 @@ import BreakdownCardView from './BreakdownCard.vue'
 
 const route = useRoute()
 const router = useRouter()
+const dialog = useDialog()
 const store = useBookBreakdownStore()
 const knowledge = useKnowledgeStore()
 const novels = useNovelStore()
@@ -394,6 +399,21 @@ async function resume(report: boolean) {
   error.value = ''
   try { await store.resume(job.value, calls.value, tokens.value, report) } catch (value) { fail(value) }
 }
+function askRemove() {
+  const current = job.value
+  if (!current) return
+  dialog.warning({
+    title: '删除这条拆书记录？',
+    content: `《${current.title}》的分析成果和保存的原文会一起删除，无法恢复。已经用到作品、知识库或灵感对话里的文字会保留，但其中的「回看出处」将无法打开。`,
+    positiveText: '删除', negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await store.remove(current)
+        await router.push('/breakdown')
+      } catch (value) { fail(value) }
+    },
+  })
+}
 async function refresh() {
   if (!job.value) return
   try { await store.refreshSource(job.value) } catch (value) { fail(value) }
@@ -512,6 +532,7 @@ async function confirmHandoff() {
 .breakdown-main { width: 100%; padding: 28px clamp(16px, 3vw, 42px) 50px; min-width: 0; }
 .page-title { margin-bottom: 18px; }
 .page-title p { color: var(--ink-3); margin: 6px 0; }
+.job-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .breakdown-panel { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--panel); margin-bottom: 14px; }
 .breakdown-panel h3, .result-heading h3 { font: 650 17px var(--f-serif); margin: 0 0 8px; }
 .field { display: grid; gap: 5px; margin: 10px 0; font-size: 13px; }

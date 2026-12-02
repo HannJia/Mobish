@@ -6,12 +6,15 @@ function plain(text: string, keepBrackets = false): string {
 }
 
 export function parseVolumeEstimates(text: string): { estimatedChapters?: number; estimatedWordCount?: number } {
-  const clean = plain(text)
+  // 「第56-115章」是章号范围，不是章数：先去掉再找章数，只有范围时按范围算。
+  const chapterRange = /第\s*(\d+)\s*[-–—~～至到]\s*(\d+)\s*章/
+  const range = plain(text).match(chapterRange)
+  const clean = plain(text).replace(new RegExp(chapterRange.source, 'g'), '')
   const chapter = clean.match(/(?:预估|预计|计划)?章(?:节数|数|节)[^\n：:]{0,8}[：:]\s*(?:约|共|大约)?\s*(\d+)\s*(?:章|个章节)?/)
     || clean.match(/(?:约|共|大约)?\s*(\d+)\s*(?:章|个章节)(?!节)/)
   const words = clean.match(/(?:预估|预计|计划)?字数[：:]\s*(?:约|共|大约)?\s*([\d.]+)\s*(万)?字/)
     || clean.match(/([\d.]+)\s*(万)字/)
-  const chapters = chapter ? Number(chapter[1]) : 0
+  const chapters = chapter ? Number(chapter[1]) : range ? Number(range[2]) - Number(range[1]) + 1 : 0
   const wordCount = words ? Number(words[1]) / (words[2] ? 1 : 10000) : 0
   return {
     estimatedChapters: chapters > 0 && Number.isFinite(chapters) ? chapters : undefined,
@@ -98,8 +101,44 @@ export function volumeOrdinalMismatches(volumes: readonly Volume[]) {
   })
 }
 
+const tableCells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+const tableDivider = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/
+/** 表头归到解析器认识的字段名；其余列保留原表头作为概要里的一行。 */
+function tableFieldLabel(header: string): string {
+  const name = plain(header)
+  if (/主题/.test(name)) return '主题'
+  if (/转折/.test(name)) return '关键转折点'
+  if (/角色|人物/.test(name)) return '本卷角色变化'
+  if (/落点|收束|结尾|结局/.test(name)) return '收束'
+  return name || '概要'
+}
+
+/**
+ * 「分卷建议」写成 Markdown 表格（每行一卷，第一格是「第一卷《卷名》」）时，
+ * 改写成「### 卷名」加「字段：内容」的形式，交给下面按标题解析的逻辑。
+ */
+function expandVolumeTables(lines: string[]): string[] {
+  const result: string[] = []
+  for (let index = 0; index < lines.length; index++) {
+    if (!lines[index].trim().startsWith('|') || !tableDivider.test(lines[index + 1] || '')) { result.push(lines[index]); continue }
+    const headers = tableCells(lines[index])
+    let row = index + 2
+    const volumes: string[] = []
+    for (; row < lines.length && lines[row].trim().startsWith('|'); row++) {
+      const cells = tableCells(lines[row]).map(cell => cell.replace(/<br\s*\/?>/gi, '；'))
+      if (!ordinal.test(plain(cells[0] || '', true))) continue
+      // 字段行不加列表符号，免得被上一个字段当成续行。
+      volumes.push('### ' + cells[0], ...cells.slice(1).map((cell, column) => cell && `${tableFieldLabel(headers[column + 1] || '')}：${cell}`).filter(Boolean))
+    }
+    if (!volumes.length) { result.push(lines[index]); continue }
+    result.push(...volumes)
+    index = row - 1
+  }
+  return result
+}
+
 export function parseVolumesFromText(raw: string, allowedBeatIds?: readonly string[]): Volume[] {
-  const lines = raw.replace(/```(?:markdown|md)?/gi, '').split(/\r?\n/)
+  const lines = expandVolumeTables(raw.replace(/```(?:markdown|md)?/gi, '').split(/\r?\n/))
   const blocks: Array<{ header: string; lines: string[]; level: number }> = []
   let current: typeof blocks[number] | undefined
   let outsideVolumeLevel = 0

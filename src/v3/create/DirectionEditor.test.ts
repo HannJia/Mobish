@@ -13,6 +13,7 @@ import { saveStoryAggregate } from '@/services/storyAggregate'
 import { buildChapterPrompt, buildVolumePlanningPrompt } from '@/services/prompts'
 import type { PlotSkeleton } from '@/types/reconstruction'
 import { contractCards, contractCardSignature } from '@/services/storyContract'
+import * as creation from '@/test/fixtures/creationPipeline'
 
 const { route, push } = vi.hoisted(() => ({ route: { params: { novelId: '' }, query: {} }, push: vi.fn() }))
 const testModel = { id: 'test', modelName: 'test', maxTokens: 4096, temperature: 0.7, topP: 1 }
@@ -243,6 +244,110 @@ describe('editable generated outline', () => {
     expect(workspace.getCreationDraft(novel.id)!.contract.title).toBe('作者另开窗口更新的标题')
     expect(workspace.getCreationDraft(novel.id)!.skeletons).toEqual([])
     expect(wrapper.get('.generate-error').text()).toContain('已经变化')
+    wrapper.unmount()
+  })
+
+  it('keeps generating skeletons after leaving the page, and the reopened page shows progress and the result', async () => {
+    const store = useNovelStore(), workspace = useReconstructionWorkspaceStore(), config = useConfigStore()
+    const novel = store.addNovel({ genre: 'mystery', subGenre: 'detective', tags: [], targetWordCountMin: 1, targetWordCountMax: 1,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    route.params.novelId = novel.id
+    config.isConfigured = true
+    vi.spyOn(config, 'getModelForTask').mockReturnValue(testModel as never)
+    let reply!: (value: { content: string; finishReason: string }) => void
+    let signal: AbortSignal | undefined
+    vi.mocked(callAI).mockImplementationOnce(options => { signal = options.signal; return new Promise(resolve => { reply = resolve }) })
+    const stubs = { global: { stubs: { StorySkeletonPicker: false, StoryContractEditor: false } } }
+    const wrapper = shallowMount(GenerateOutline, stubs)
+    await flushPromises()
+    await confirmContract(wrapper, novel.id)
+    await waitForSkeletonPickerReady(wrapper)
+    void regenerateSkeleton(wrapper)
+    await vi.waitFor(() => expect(callAI).toHaveBeenCalledTimes(1))
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(false)
+
+    const reopened = shallowMount(GenerateOutline, stubs)
+    await flushPromises()
+    await vi.waitFor(() => expect(reopened.getComponent(StorySkeletonPicker).props('generation')).toBeTruthy())
+    expect(reopened.getComponent(StorySkeletonPicker).props('busy')).toBe(true)
+    reply({ content: JSON.stringify({ skeletons: creation.skeletons }), finishReason: 'stop' })
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.skeletons).toHaveLength(creation.skeletons.length))
+    await vi.waitFor(() => expect(reopened.getComponent(StorySkeletonPicker).props('busy')).toBe(false))
+    expect(workspace.getCreationDraft(novel.id)!.skeletonAttempts!.slice(-1)[0].status).toBe('completed')
+    reopened.unmount()
+  })
+
+  it('keeps generating the outline after leaving the page and shows it on the reopened page', async () => {
+    const store = useNovelStore(), workspace = useReconstructionWorkspaceStore(), config = useConfigStore()
+    const novel = store.addNovel({ genre: 'mystery', subGenre: 'detective', tags: [], targetWordCountMin: 1, targetWordCountMax: 1,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    route.params.novelId = novel.id
+    config.isConfigured = true
+    vi.spyOn(config, 'getModelForTask').mockReturnValue(testModel as never)
+    vi.mocked(callAI).mockResolvedValueOnce({ content: JSON.stringify({ skeletons: creation.skeletons }), finishReason: 'stop' } as never)
+    const stubs = { global: { renderStubDefaultSlot: true, stubs: { StorySkeletonPicker: false, StoryContractEditor: false } } }
+    const wrapper = shallowMount(GenerateOutline, stubs)
+    await flushPromises()
+    await confirmContract(wrapper, novel.id)
+    await waitForSkeletonPickerReady(wrapper)
+    await regenerateSkeleton(wrapper)
+    await confirmSkeletonInPicker(wrapper, novel.id, workspace.getCreationDraft(novel.id)!.skeletons[0].id)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)?.approval.skeleton).toBe('approved'))
+
+    const outline = '## 推荐书名\n1. 《旧码头来信》— 点出地点\n' + ['小说简介', '主线剧情走向', '主要角色表', '核心冲突', '分卷建议', '预估总字数分配', '全书伏笔']
+      .map(title => '## ' + title + '\n展开内容').join('\n')
+    let finish!: () => void
+    let signal: AbortSignal | undefined
+    vi.mocked(callAI).mockImplementationOnce(options => {
+      signal = options.signal
+      options.onChunk?.('## 小说简介\n已收到的开头\n')
+      return new Promise(resolve => { finish = () => { options.onChunk?.(outline); resolve({ content: outline, finishReason: 'stop' } as never) } })
+    })
+    void generateOutline(wrapper)
+    await vi.waitFor(() => expect(callAI).toHaveBeenCalledTimes(2))
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(false)
+
+    const reopened = shallowMount(GenerateOutline, stubs)
+    await flushPromises()
+    await vi.waitFor(() => expect(reopened.find('.outline-stage .output-content').html()).toContain('已收到的开头'))
+    expect(reopened.find('.outline-edit-toolbar').text()).toContain('生成中')
+    finish()
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)?.outlineCandidate?.content).toContain('全书伏笔'))
+    await vi.waitFor(() => expect(reopened.find('.outline-edit-toolbar').text()).toContain('已生成'))
+    expect(reopened.find('.outline-stage .output-content').html()).toContain('全书伏笔')
+    reopened.unmount()
+  })
+
+  it('merges rapid contract edits into at most one waiting save that writes the latest input', async () => {
+    const store = useNovelStore(), workspace = useReconstructionWorkspaceStore()
+    const novel = store.addNovel({ genre: 'urban', subGenre: 'mystery', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    route.params.novelId = novel.id
+    const wrapper = shallowMount(GenerateOutline)
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.getComponent(StoryContractEditor).props('busy')).toBe(false))
+    const original = workspace.saveCreationRecovery.bind(workspace)
+    const releases: Array<() => void> = []
+    const save = vi.spyOn(workspace, 'saveCreationRecovery').mockImplementation(async (...args) => {
+      await new Promise<void>(resolve => releases.push(resolve))
+      return original(...args)
+    })
+    const contract = workspace.getCreationDraft(novel.id)!.contract
+    const edit = (index: number) => wrapper.getComponent(StoryContractEditor).vm.$emit('change', { ...contract, protagonistFear: '输入' + index })
+    edit(1)
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(1)
+    for (let index = 2; index <= 20; index++) edit(index)
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(1)
+    releases.shift()!()
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    releases.shift()!()
+    await flushPromises()
+    expect(save).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.editorDrafts!.slice(-1)[0].contract!.protagonistFear).toBe('输入20'))
     wrapper.unmount()
   })
 

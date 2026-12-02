@@ -15,8 +15,9 @@
     <footer class="summary-footer">
       <p v-if="settingsStatus" class="summary-status" role="status">{{ settingsStatus }}</p>
       <div class="summary-actions">
-        <button type="button" class="m-btn pri summary-extract" :disabled="busy || !canExtract || extracting" @click="emit('extract')" :aria-busy="extracting"><V3Icon name="file" size="s" />{{ extracting ? '整理中' : '整理设定' }}</button>
-        <button type="button" class="m-btn summary-finish" :disabled="busy || !canFinish" :aria-busy="finishing" @click="emit('finish')">
+        <!-- 有新讨论待整理时「整理设定」是主按钮；整理到最新后「完成」成为落定动作，用朱色。 -->
+        <button type="button" class="m-btn summary-extract" :class="{ pri: !settingsCurrent }" :disabled="busy || !canExtract || extracting" @click="emit('extract')" :aria-busy="extracting"><V3Icon name="file" size="s" />{{ extracting ? '整理中' : '整理设定' }}</button>
+        <button type="button" class="m-btn summary-finish" :class="{ zhu: settingsCurrent }" :disabled="busy || !canFinish" :aria-busy="finishing" @click="emit('finish')">
           <V3Icon name="check" size="s" />{{ finishing ? '正在保存…' : finishLabel || '完成' }}
         </button>
       </div>
@@ -37,7 +38,7 @@ import V3Select from '@/v3/components/form/V3Select.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import { genres } from '@/data/genres'
 import type { CreateWizardForm } from '@/types/novel'
-const props = withDefaults(defineProps<{ form: CreateWizardForm; busy: boolean; extracting: boolean; canExtract: boolean; canFinish?: boolean; settingsStatus?: string; finishing?: boolean; finishLabel?: string }>(), { canFinish: true, settingsStatus: '' })
+const props = withDefaults(defineProps<{ form: CreateWizardForm; busy: boolean; extracting: boolean; canExtract: boolean; canFinish?: boolean; settingsStatus?: string; settingsCurrent?: boolean; finishing?: boolean; finishLabel?: string }>(), { canFinish: true, settingsStatus: '' })
 const emit = defineEmits<{ extract: []; finish: []; collapse: []; 'draft-change': [form: CreateWizardForm] }>()
 type SummaryKey = 'genre' | 'protagonist' | 'world' | 'mainConflict' | 'conflict' | 'notes'
 const editing = ref<SummaryKey | null>(null)
@@ -97,7 +98,9 @@ function saveEdit() {
 .field-pencil:disabled { opacity: .5; cursor: default; }
 .summary-footer { display: grid; gap: 5px; }
 .summary-status { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.55; }
-.summary-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+/* 「完成，进入作品契约」较长：放不下时两个按钮各占一行，不截断文字。 */
+.summary-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.summary-actions .m-btn { flex: 1 1 auto; white-space: nowrap; }
 @media (max-width: 850px) {
   .inspiration-settings { align-self: stretch; max-height: 100%; }
 }

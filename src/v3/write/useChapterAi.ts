@@ -33,6 +33,7 @@ import type { useChapterSession } from './useChapterSession'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { anchorFindings, candidateAnchor, findingMarks, relocateFindings, revisionPreview, staleFindingMarks } from './marks'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { canUseReviewFinding } from '@/services/reviewFindingCarry'
 
 type Session = ReturnType<typeof useChapterSession>
 type BackgroundTaskStatus = 'pending' | 'running' | 'completed' | 'failed'
@@ -83,7 +84,7 @@ export function useChapterAi(options: ChapterAiOptions) {
     const reviewCurrent = session.workflow.value?.reviewCurrent === true
     // 按正文内容计算版本号，与 anchorFindings 的判断保持一致。
     const version = buildAnalysisSourceVersionId(content)
-    const isCurrent = (finding: ReviewFinding) => reviewCurrent && finding.status !== 'stale' && finding.sourceVersionId === version
+    const isCurrent = (finding: ReviewFinding) => canUseReviewFinding(finding, version, session.reviewSourceVersion.value, reviewCurrent)
     const marks = findingMarks(anchorFindings(content, session.findings.value.filter(isCurrent)))
     // 正文改动后，旧批注按引文重新定位并淡色显示，而不是整体消失。
     marks.push(...staleFindingMarks(relocateFindings(content, session.findings.value.filter(item => item.status !== 'stale' && !isCurrent(item)))))

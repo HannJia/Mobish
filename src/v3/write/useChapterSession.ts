@@ -334,6 +334,26 @@ export function useChapterSession(options: ChapterSessionOptions) {
     return accepted?.status === 'accepted'
   }
 
+  async function acceptReviewReplacement(findingId: string, version: string, before: string, replacement: string, start: number, end: number) {
+    const n = novel.value, c = chapter.value
+    if (!n || !c || content.value !== before || reviewSourceVersion.value !== version) throw new Error('正文已变化，请重新核对。')
+    const sequence = loadSequence
+    if (!saved.value && !await saveNow()) throw new Error('正文尚未保存。')
+    if (sequence !== loadSequence || content.value !== before || reviewSourceVersion.value !== version) throw new Error('正文已变化，请重新核对。')
+    const revision = await novels.proposeChapterRevision(n.id, c.id, before.slice(0, start) + replacement + before.slice(end),
+      'user', '采纳审校修改', { expectedBaseContent: before })
+    if (!revision) throw new Error('正文没有变化。')
+    const accepted = await novels.acceptChapterRevision(n.id, c.id, revision.id, { findingId, reviewVersion: version })
+    const next = novels.getNovel(n.id)?.chapters.find(item => item.id === c.id)
+    if (accepted?.status === 'accepted' && next && sequence === loadSequence) {
+      persistedContent = next.content
+      setEditor(next.content, next.title)
+    }
+    await refreshRevision()
+    markChanged()
+    return accepted?.status === 'accepted'
+  }
+
   async function rejectRevision(revisionId?: string, kind: 'rejected' | 'rerolled' = 'rejected') {
     const revision = revisionId ? pendingRevisions.value.find(row => row.id === revisionId) : pendingRevision.value
     if (!revision) return false
@@ -377,6 +397,6 @@ export function useChapterSession(options: ChapterSessionOptions) {
     stableContent: computed(() => stable.value.content),
     reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime,
     workflow, drafts, pendingRevision, pendingRevisions, hasPlan, saveNow, saveTitle, restoreDraft, discardDraft, restoreVersion,
-    refreshRevision, acceptRevision, rejectRevision, markChanged,
+    refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged,
   }
 }

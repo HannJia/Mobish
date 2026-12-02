@@ -1,4 +1,7 @@
 import { defineStore } from 'pinia'
+import { canUseReviewFinding, carryReviewFindings, localFindingRange } from '@/services/reviewFindingCarry'
+import { storyDecisionSourceVersion } from '@/services/storyDecisions'
+import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
 import type { Novel, Chapter, Volume, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock } from '@/types/novel'
 import { genres } from '@/data/genres'
@@ -489,7 +492,8 @@ export const useNovelStore = defineStore('novel', () => {
     return createChapterRevision(novelId, chapterId, baseContent, proposedContent, source, reason, options.selection)
   }
 
-  async function acceptChapterRevision(novelId: string, chapterId: string, revisionId: string): Promise<ChapterRevision | null> {
+  async function acceptChapterRevision(novelId: string, chapterId: string, revisionId: string,
+    reviewEdit?: { findingId: string; reviewVersion: string }): Promise<ChapterRevision | null> {
     if (!getNovel(novelId)?.chapters.some(chapter => chapter.id === chapterId)) return null
     type RevisionPreparation = { revision: ChapterRevision | null; acceptedAt?: string }
     type RevisionOutcome = { kind: 'missing' | 'unchanged' | 'stale' | 'accepted'; revision: ChapterRevision | null }
@@ -508,6 +512,24 @@ export const useNovelStore = defineStore('novel', () => {
         if (revision.selection && revision.selection.contextVersion !== buildReviewContextVersion(novel, chapter, useKnowledgeStore().knowledgeBases,
           workspace.creationDraft, workspace.canonMutations, workspace.storyMemories)) throw new Error('写作依据已经变化，请重新生成选区候选。')
 
+        const knowledge = useKnowledgeStore().knowledgeBases
+        const hasFindings = workspace.reviewFindings.some(row => row.chapterId === chapterId)
+        const previousReviewVersion = hasFindings ? storyDecisionSourceVersion(aggregate, chapter.id, knowledge) : ''
+        const reviewCurrent = (workspace.chapterReviews || []).some(row => row.chapterId === chapter.id && row.sourceVersionId === previousReviewVersion)
+        const chosen = reviewEdit && workspace.reviewFindings.find(row => row.id === reviewEdit.findingId && row.chapterId === chapterId)
+        if (reviewEdit) {
+          const anchor = chosen && localFindingRange(chapter.content, chosen)
+          if (!chosen || !anchor || previousReviewVersion !== reviewEdit.reviewVersion
+            || !canUseReviewFinding(chosen, buildAnalysisSourceVersionId(chapter.content), previousReviewVersion, reviewCurrent)
+            || !revision.proposedContent.startsWith(chapter.content.slice(0, anchor.start))
+            || !revision.proposedContent.endsWith(chapter.content.slice(anchor.end))
+            || revision.proposedContent.length < anchor.start + chapter.content.length - anchor.end) {
+            throw new Error('批注依据或原句已变化，请重新核对。')
+          }
+          chosen.status = 'accepted'
+          chosen.authorNote = '作者采纳了此处修改。'
+        }
+
         const before = captureStoryImpact(novel, workspace)
         const now = new Date().toISOString()
         chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), '接受修订前版本')
@@ -521,6 +543,10 @@ export const useNovelStore = defineStore('novel', () => {
         if (!target) throw new Error('找不到本次修订的影响对象，未保存。')
         appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields: ['content'] }],
           invalidateWrittenChapterReviews(aggregate), now, () => 'revision:' + revision.id + ':' + now, after)
+        if (hasFindings) {
+          carryReviewFindings(workspace.reviewFindings, chapterId, revision.baseContent, revision.proposedContent, previousReviewVersion,
+            storyDecisionSourceVersion(aggregate, chapter.id, knowledge), reviewCurrent)
+        }
         const accepted: ChapterRevision = { ...revision, status: 'accepted', appliedAt: now, updatedAt: now }
         queued.acceptedAt = now
         return { kind: 'accepted', revision: accepted }
@@ -780,6 +806,16 @@ export const useNovelStore = defineStore('novel', () => {
       return editNovelContextWithImpact(aggregate, {
         updates: { writingStyle: { ...writingStyle, sampleRules: rules.trim() } }, fields: ['writingStyle'],
       }, new Date().toISOString(), generateId)
+    }, changed => !changed)
+  }
+
+  async function updateStyleBinding(novelId: string, binding?: import('@/types/styleProfile').StyleBinding) {
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
+      const writingStyle = { ...aggregate.novel.writingStyle }
+      if (binding) writingStyle.styleBinding = binding
+      else delete writingStyle.styleBinding
+      return editNovelContextWithImpact(aggregate, { updates: { writingStyle }, fields: ['writingStyle'] },
+        new Date().toISOString(), generateId)
     }, changed => !changed)
   }
 
@@ -1377,6 +1413,7 @@ export const useNovelStore = defineStore('novel', () => {
     updateTitleWithImpact,
     updateOutlineWithImpact,
     updateSampleStyleRules,
+    updateStyleBinding,
     setWritingMode,
     setCover,
     setChapterLengthPolicy,

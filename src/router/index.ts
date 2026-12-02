@@ -5,6 +5,8 @@ const router = createRouter({
   // 使用 hash 模式，兼容 Electron 文件协议
   history: createWebHashHistory(),
   routes: [
+    { path: '/style', name: 'V3Style', component: () => import('@/v3/style/StyleArchiveView.vue'),
+      meta: { title: '文风', shell: 'v3', area: 'style' } },
     // 所有产品页面均为 V3；退役版本没有路由或参数适配。
     {
       path: '/',

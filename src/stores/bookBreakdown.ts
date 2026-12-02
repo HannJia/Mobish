@@ -6,7 +6,7 @@ import {
   breakdownUsage, EMPTY_BREAKDOWN_USAGE, parseBreakdownCards, parseBreakdownPart, relocateBreakdownCards,
   type BreakdownCard, type BreakdownJob, type BreakdownScope,
 } from '@/services/bookBreakdownAnalysis'
-import { loadBreakdownJobs, loadBreakdownSource, saveBreakdownJob } from '@/services/bookBreakdownDb'
+import { deleteBreakdownJob, loadBreakdownJobs, loadBreakdownSource, saveBreakdownJob } from '@/services/bookBreakdownDb'
 import { breakdownParts, knowledgeBreakdownSource, manuscriptBreakdownSource, openingSections,
   type BreakdownBlock, type BreakdownSource } from '@/services/bookBreakdownSource'
 import { entrySourceVersion } from '@/services/knowledgeSources'
@@ -217,6 +217,12 @@ export const useBookBreakdownStore = defineStore('bookBreakdown', () => {
 
   function pause() { controller?.abort() }
 
+  async function remove(job: BreakdownJob) {
+    if (runningId.value === job.id || busy.value) throw new Error('请先暂停分析再删除。')
+    await deleteBreakdownJob(job.id)
+    jobs.value = jobs.value.filter(item => item.id !== job.id)
+  }
+
   function estimate(source: BreakdownSource, selected: string[], singleBlock: BreakdownBlock | null, topic: string) {
     const limit = model.value ? partLimit(model.value) : 3800
     const parts = breakdownParts(source, selected, singleBlock, limit)
@@ -227,5 +233,5 @@ export const useBookBreakdownStore = defineStore('bookBreakdown', () => {
   }
 
   return { jobs, model, runningId, busy, runnerError, initialize, save, authorize, assertSourceVersion, currentSource, create, refreshSource,
-    editCard, resume, pause, estimate }
+    editCard, resume, pause, remove, estimate }
 })

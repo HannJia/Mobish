@@ -38,6 +38,18 @@ export async function loadBreakdownSource(id: string, version: string): Promise<
   return readResult(db.transaction('sources').objectStore('sources').get([id, version]))
 }
 
+// 删除拆书记录和它保存过的各版原文。
+export async function deleteBreakdownJob(id: string): Promise<void> {
+  const db = await openBreakdownDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['jobs', 'sources'], 'readwrite')
+    tx.objectStore('jobs').delete(id)
+    tx.objectStore('sources').delete(IDBKeyRange.bound([id], [id, []]))
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error || new Error('删除拆书记录失败。'))
+  })
+}
+
 export async function saveBreakdownJob(job: BreakdownJob, source?: BreakdownSource): Promise<BreakdownJob> {
   const db = await openBreakdownDb()
   const next = JSON.parse(JSON.stringify({ ...job, revision: job.revision + 1 })) as BreakdownJob

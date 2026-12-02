@@ -396,7 +396,7 @@ export function parseInspirationSettings(raw: string, base: InspirationSettingsD
   for (const dim of styleDimensions) {
     const value = record(firstValue(payload, ['writingStyle', 'style']))[dim.key]
     if (typeof value === 'string' && dim.options.some(option => option.value === value)) {
-      form.writingStyle[dim.key as keyof WritingStyle] = value
+      form.writingStyle[dim.key as Exclude<keyof WritingStyle, 'styleBinding'>] = value
     }
   }
   if (Array.isArray(settings.supportingCharacters)) {

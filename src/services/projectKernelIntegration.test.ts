@@ -33,7 +33,7 @@ beforeEach(async () => {
   const handler = createProjectKernelHandler({ root, authorize: () => {} })
   bridge = vi.fn(async (request: ProjectKernelRequest) => {
     requests.push(copy(request))
-    if (failure && request.method === 'commit') return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
+    if (failure && (request.method === 'commit' || request.method === 'commitWorkspace')) return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
     if (malformed && request.method === 'commit') return { ok: true, value: { revision: null, backup: null } }
     return copy(await handler({}, copy(request)))
   })
@@ -257,7 +257,10 @@ describe('desktop project kernel integration', () => {
     backup.novels[0].title = '修改后的标题'
     const workspace = copy(backup.reconstructionWorkspaces[0])
     workspace.creationDraft!.contract.title = '修改后的契约'
+    requests.length = 0
     await Promise.all([saveNovelToDb(backup.novels[0]), saveReconstructionWorkspace(backup.novels[0].id, workspace)])
+    expect(requests.map(request => request.method)).toEqual(['commit', 'commitWorkspace'])
+    expect(requests[1]).toMatchObject({ method: 'commitWorkspace', workspace })
     const reopened = await createProjectKernel({ root, validateBackup })
     const saved = await reopened.read() as ProjectLibraryState
     expect(saved.backup?.novels[0].title).toBe('修改后的标题')

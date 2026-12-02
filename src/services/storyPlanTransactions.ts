@@ -10,11 +10,12 @@ import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { createCreationDraftFromNovel, syncCreationDraftPlanning } from './reconstructionCreation'
 import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { confirmChapterPlan, requireConfirmedStory } from './reconstructionPlanning'
+import { volumeChapterRanges } from './volumeParsing'
 
 export type ChapterPlanInput = Omit<ChapterPlan, 'id' | 'createdAt' | 'updatedAt'>
 export type ChapterPlanEdit =
   | { action: 'create'; data: ChapterPlanInput }
-  | { action: 'create-batch'; plans: ChapterPlanInput[]; planningSourceVersion: string }
+  | { action: 'create-batch'; plans: ChapterPlanInput[]; planningSourceVersion: string; volumeId?: string }
   | { action: 'update'; planId: string; expectedPlan: string; updates: Partial<Omit<ChapterPlan, 'id' | 'createdAt'>> }
   | { action: 'delete'; planId: string; expectedPlan?: string }
   | { action: 'complete'; chapterIndex: number }
@@ -53,8 +54,22 @@ export function applyChapterPlanEdit(aggregate: StoryAggregate, edit: ChapterPla
     if (edit.planningSourceVersion !== chapterPlanningSourceVersion(novel, workspace.storyMemories, knowledge)) {
       throw new Error('生成计划所依据的大纲、正文或记忆已经变化，请重新生成并核对。')
     }
+    if (edit.volumeId) {
+      const range = volumeChapterRanges(novel.volumes).find(item => item.volumeId === edit.volumeId)
+      if (!range) throw new Error('本卷已移除，请重新选择分卷。')
+      const occupied = new Set(novel.chapterPlans.filter(plan => plan.status !== 'archived'
+        && plan.targetChapterStart === (plan.targetChapterEnd ?? plan.targetChapterStart)).map(plan => plan.targetChapterStart))
+      for (const plan of edit.plans) {
+        const index = plan.targetChapterStart
+        if (!Number.isSafeInteger(index) || index !== plan.targetChapterEnd || index < range.start || index >= range.endExclusive) {
+          throw new Error(`本卷建议须逐章保存，章号需在第 ${range.start + 1}–${range.endExclusive} 章之间。`)
+        }
+        if (occupied.has(index)) throw new Error(`第 ${index + 1} 章已有一条独立章纲，请核对后再确认。`)
+        occupied.add(index)
+      }
+    }
     const planKey = (plan: ChapterPlanInput) => JSON.stringify([plan.horizon, plan.title.trim().toLowerCase(), plan.targetChapterStart])
-    const existing = new Set(novel.chapterPlans.map(planKey))
+    const existing = new Set(novel.chapterPlans.filter(plan => !edit.volumeId || plan.status !== 'archived').map(planKey))
     for (const input of edit.plans) {
       if (existing.has(planKey(input))) continue
       const plan = normalizePlan(input, id(), now)

@@ -71,7 +71,7 @@
 
     <form class="contract-workspace" :data-mobile="mobilePanel" @submit.prevent="confirm">
       <div class="explore-column">
-        <ContractExplorationPanel :contract="form" :exploration="exploration" :knowledge-ids="knowledgeIds" :disabled="busy" :flush="flush"
+        <ContractExplorationPanel :contract="form" :exploration="exploration" :knowledge-ids="knowledgeIds" :disabled="busy" :flush="flush" :run-key="runKey"
           @change="value => emit('change', clone(form), value)" @busy="setExploring" @adopt="adopt" />
       </div>
 
@@ -168,7 +168,7 @@
           <div class="contract-actions">
             <button type="button" class="save-btn" :disabled="busy || exploring" @click="saveContract">保存</button>
             <button type="submit" class="primary confirm-btn" :disabled="busy || exploring || issues.length > 0 || confirmedCount < contractCards.length"
-              :title="issues[0] || (confirmedCount < contractCards.length ? pendingText : '确认全部契约并继续故事骨架')">确认契约并继续</button>
+              :aria-busy="confirming" :title="issues[0] || (confirmedCount < contractCards.length ? pendingText : '确认全部契约并继续故事骨架')">{{ confirming ? '正在保存…' : '确认契约并继续' }}</button>
           </div>
           <p v-if="adoptionError" role="alert" class="footer-feedback error">{{ adoptionError }}</p>
           <p v-else-if="feedbackText" role="status" class="footer-feedback">{{ feedbackText }}</p>
@@ -191,6 +191,8 @@ import { suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions
 const props = defineProps<{
   contract: StoryContract
   exploration?: ContractExploration
+  /** 作品 id，探索对话按作品在后台继续。 */
+  runKey: string
   knowledgeIds?: string[]
   storyClock?: StoryClock
   initialTitleSuggestions?: TitleSuggestion[]
@@ -430,8 +432,14 @@ function saveContract() {
 }
 
 function setExploring(value: boolean) { exploring.value = value; emit('exploring', value) }
+// 桌面版保存要写整个项目文件，作品大时需要几秒；这期间按钮显示「正在保存…」，不像没反应。
+const confirming = ref(false)
+watch(() => props.busy, busy => { if (!busy) confirming.value = false })
 function confirm() {
-  if (!props.busy && !exploring.value && !issues.value.length && confirmedCount.value === contractCards.length) emit('confirm', clone(form.value))
+  if (props.busy || exploring.value || issues.value.length || confirmedCount.value !== contractCards.length) return
+  confirming.value = true
+  emit('confirm', clone(form.value))
+  void nextTick(() => { if (!props.busy) confirming.value = false })
 }
 const confirmedCount = computed(() => contractCards.filter(card => contractCardConfirmed(form.value, card.id)).length)
 const pendingCards = computed(() => contractCards.filter(card => !contractCardConfirmed(form.value, card.id)))

@@ -21,6 +21,7 @@ function createProjectKernelHandler({ root, authorize }) {
         readSnapshot: ['method', 'revision'], checkpoint: ['method', 'baseRevision', 'novelId'],
         restoreNovel: ['method', 'baseRevision', 'revision', 'novelId', 'scope'],
         read: ['method'], commit: ['method', 'baseRevision', 'backup', 'sync'], history: ['method'],
+        commitWorkspace: ['method', 'baseRevision', 'workspace', 'exportedAt'],
         historyRuns: ['method', 'projectId', 'baseRevision', 'cursor'],
         historyCapacity: ['method'], cleanupHistory: ['method', 'token', 'baseRevision'],
         historyRetention: ['method'], previewHistoryRetention: ['method', 'policy', 'pinnedRevisions'],
@@ -29,7 +30,7 @@ function createProjectKernelHandler({ root, authorize }) {
       }
       if (!Object.prototype.hasOwnProperty.call(keys, request.method)
         || Object.keys(request).some(key => !keys[request.method].includes(key))) throw new Error('不支持的项目操作。')
-      if (['commit', 'restore', 'checkpoint', 'restoreNovel', 'historyRuns', 'cleanupHistory', 'confirmHistoryRetention'].includes(request.method)
+      if (['commit', 'commitWorkspace', 'restore', 'checkpoint', 'restoreNovel', 'historyRuns', 'cleanupHistory', 'confirmHistoryRetention'].includes(request.method)
         && request.baseRevision !== null && (typeof request.baseRevision !== 'string' || request.baseRevision.length > 200)) throw new Error('项目版本无效。')
       if (['restore', 'restoreNovel', 'readSnapshot'].includes(request.method) && (typeof request.revision !== 'string' || request.revision.length > 200)) throw new Error('恢复版本无效。')
       if (['location', 'rebuildIndex', 'indexStatus', 'historyRuns'].includes(request.method)
@@ -47,6 +48,7 @@ function createProjectKernelHandler({ root, authorize }) {
         case 'restoreNovel': value = await service.restoreNovel(request); break
         case 'read': value = await service.read(); break
         case 'commit': value = await service.commit(request); break
+        case 'commitWorkspace': value = await service.commitWorkspace(request); break
         case 'history': value = await service.history(); break
         case 'historyRuns': value = await service.historyRuns(request); break
         case 'historyRetention': value = await service.historyRetention(); break

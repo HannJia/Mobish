@@ -18,6 +18,8 @@ import { activeAiCount } from '@/services/aiActivity'
 import { exportProjectSnapshot, projectTransferBusy } from '@/services/projectTransfer'
 
 const SESSION_KEY = 'mojian-v3-cloud-session'
+export const AUTO_SYNC_INTERVAL_MS = 5 * 60_000
+export const AUTO_SYNC_MIN_GAP_MS = 60_000
 
 export const useCloudSyncStore = defineStore('cloudSync', () => {
   const state = ref<SyncState>(emptySyncState())
@@ -35,6 +37,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
   let running: Promise<boolean> | null = null
   let operation: Promise<unknown> | null = null
   let timer: ReturnType<typeof setInterval> | undefined
+  let lastFinishedAt = 0
   let scheduled: ReturnType<typeof setTimeout> | undefined
   const pendingConflicts = computed(() => conflicts.value.filter(item => !item.resolution))
   const pendingUploads = computed(() => state.value.pendingUploads || [])
@@ -118,7 +121,9 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       error.value = cause instanceof Error ? cause.message : '同步登录信息加载失败，请重新登录。'
     } finally {
       initialized.value = true
-      timer = setInterval(schedule, 30000)
+      // 每次同步都要给整个项目做快照并核对云端清单，项目大时要几十秒：定时同步放宽到 5 分钟，
+      // 切页、窗口获得焦点、网络恢复时也会触发，但距上次同步结束不到 1 分钟就不再自动开始。
+      timer = setInterval(schedule, AUTO_SYNC_INTERVAL_MS)
       window.addEventListener('online', schedule)
       window.addEventListener('focus', schedule)
       schedule()
@@ -126,6 +131,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
   }
   function schedule() {
     if (!state.value.enabled || !session.value || busy.value || running || operation || scheduled) return
+    if (Date.now() - lastFinishedAt < AUTO_SYNC_MIN_GAP_MS) return
     scheduled = setTimeout(() => {
       scheduled = undefined
       void syncNow()
@@ -334,9 +340,8 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       const canApply = updates.size > 0 && safeView() && !localWorkBusy()
       if (canApply) cloudApplyBusy.value = true
       try {
-        await flush()
-        check()
-        const current = await capture()
+        // 没有要下载的内容时不再给整个项目重新拍一次快照。
+        const current = updates.size ? (await flush(), check(), await capture()) : snapshot
         const currentDocs = projectDocuments(current)
         const accepted = new Map<string, string | null>()
         if (canApply && safeView() && !localWorkBusy()) {
@@ -377,8 +382,9 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
         let deferredPush = false
         for (const key of pushCandidates) {
           const freshDecision = decideSync(freshHashes.get(key) ?? null, remote.get(key), next.bases[key])
-          if (freshDecision === 'push') deferredPush = true
-          if (freshDecision === 'push' && !acknowledgedBases.has(key) && !approved.has(key)) {
+          const optedIn = acknowledgedBases.has(key) || approved.has(key)
+          if (freshDecision === 'push' && optedIn) deferredPush = true
+          if (freshDecision === 'push' && !optedIn) {
             const payload = freshLocal.get(key) ?? null
             const kind = key.startsWith('novel:') ? 'novel' : key.startsWith('inspiration:') ? 'inspiration' : 'knowledge'
             newPending.push({ key, title: documentTitle(key, payload), kind })
@@ -386,7 +392,8 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
         }
         next.pendingUploads = newPending
         const locallyChanged = [...freshLocal.keys(), ...local.keys()].some(key => freshLocal.get(key) !== local.get(key))
-        const complete = !deferredPush && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged && !newPending.length
+        // 作者没勾选加入同步的本机内容不算未完成：照常记下同步时间，状态栏另外提示待确认上传。
+        const complete = !deferredPush && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged
         if (complete) next.lastSync = new Date().toISOString()
         await persistCloudState(next, newConflicts)
         state.value = next
@@ -410,6 +417,13 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       for (const key of pushCandidates) {
         check()
         if (localWorkBusy() || !safeView()) { blockedUpload = true; break }
+        // 作者还没选择加入同步的内容：直接列入待确认，不为它重新拍项目快照。
+        if (!acknowledgedBases.has(key) && !approved.has(key)) {
+          const payload = freshLocal.get(key) ?? null
+          const kind = key.startsWith('novel:') ? 'novel' : key.startsWith('inspiration:') ? 'inspiration' : 'knowledge'
+          newPending.push({ key, title: documentTitle(key, payload), kind })
+          continue
+        }
         await flush()
         const latestDocs = projectDocuments(await capture())
         freshLocal.clear()
@@ -426,14 +440,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
             continue
           }
         }
-        
-        if (!acknowledgedBases.has(key) && !approved.has(key)) {
-          const payload = freshLocal.get(key) ?? null
-          const kind = key.startsWith('novel:') ? 'novel' : key.startsWith('inspiration:') ? 'inspiration' : 'knowledge'
-          newPending.push({ key, title: documentTitle(key, payload), kind })
-          continue
-        }
-        
+
         const outgoingPayload = freshLocal.get(key) ?? null
         if (outgoingPayload !== null) {
           const doc = parseCloudDocument(key, outgoingPayload)
@@ -464,7 +471,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       
       next.pendingUploads = newPending
       const locallyChanged = [...freshLocal.keys(), ...local.keys()].some(key => freshLocal.get(key) !== local.get(key))
-      const complete = !blockedUpload && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged && !newPending.length
+      const complete = !blockedUpload && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged
       if (complete) next.lastSync = new Date().toISOString()
       await persistCloudState(next, newConflicts)
       state.value = next
@@ -485,6 +492,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       busy.value = false
       running = null
       abort = null
+      if (attempted) lastFinishedAt = Date.now()
     }).then(() => attempted)
     return running
   }

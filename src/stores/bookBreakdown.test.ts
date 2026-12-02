@@ -138,4 +138,22 @@ describe('independent breakdown checkpoints', () => {
     expect(callAI).not.toHaveBeenCalled()
     expect(store.jobs.find(job => job.id === second.id)?.status).toBe('budget')
   })
+
+  it('删除拆书记录时连同各版原文一起删除，不影响其他记录', async () => {
+    const store = useBookBreakdownStore()
+    await store.initialize()
+    const source = sourceOf('檐下听雨。')
+    const removed = await store.create(source, 'opening', openingSections(source), null, '节奏', 1, 9000)
+    const newer = makeBreakdownSource('书', source.text + '\r\n第三章 归途\r\n雨停了。', { kind: 'file' })
+    await store.refreshSource(removed, newer)
+    const kept = await store.create(source, 'opening', openingSections(source), null, '人物', 1, 9000)
+    await store.remove(store.jobs.find(job => job.id === removed.id)!)
+    for (const ids of [store.jobs.map(job => job.id), (await loadBreakdownJobs()).map(job => job.id)]) {
+      expect(ids).toContain(kept.id)
+      expect(ids).not.toContain(removed.id)
+    }
+    expect(await loadBreakdownSource(removed.id, source.version)).toBeUndefined()
+    expect(await loadBreakdownSource(removed.id, newer.version)).toBeUndefined()
+    expect((await loadBreakdownSource(kept.id, source.version))?.text).toBe(source.text)
+  })
 })

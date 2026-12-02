@@ -1,4 +1,4 @@
-import type { ProjectBackup } from '@/services/projectBackup'
+import type { ProjectBackup, ProjectWorkspaceSnapshot } from '@/services/projectBackup'
 import type { ProjectHistoryScope } from './projectHistory'
 import type { SyncConflict, SyncState } from '@/services/cloudSyncModel'
 
@@ -50,6 +50,7 @@ export type ProjectKernelRequest =
   | { method: 'checkpoint'; baseRevision: string | null; novelId: string }
   | { method: 'restoreNovel'; baseRevision: string; revision: string; novelId: string; scope: ProjectHistoryScope }
   | { method: 'commit'; baseRevision: string | null; backup: ProjectBackup; sync?: ProjectLibraryState['sync'] }
+  | { method: 'commitWorkspace'; baseRevision: string; workspace: ProjectWorkspaceSnapshot; exportedAt: string }
   | { method: 'history' }
   | { method: 'historyRuns'; projectId: string; baseRevision: string | null; cursor: number }
   | { method: 'historyRetention' }

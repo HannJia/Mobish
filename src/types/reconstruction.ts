@@ -385,6 +385,9 @@ export interface ReviewFinding {
   quotedText?: string
   expectedState?: string
   suggestedFix?: string
+  replacementText?: string
+  /** Review basis recorded when a local suggestion survives an edit. */
+  carriedReviewVersion?: string
   evidence: EvidenceRef[]
   blocksFinalization: boolean
   status: ReviewFindingStatus

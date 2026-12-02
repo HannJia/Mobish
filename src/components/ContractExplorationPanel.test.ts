@@ -7,13 +7,14 @@ import { useConfigStore } from '@/stores/config'
 import { callAI } from '@/services/ai'
 import ContractExplorationPanel from './ContractExplorationPanel.vue'
 import type { ContractExploration } from '@/types/reconstruction'
+import { contractExplorationPersisters } from './contractExplorationRuns'
 
 vi.mock('@/services/ai', () => ({ callAI: vi.fn() }))
 const now = '2026-11-10T00:00:00.000Z'
 beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks() })
-function fixture(flush = vi.fn(async () => {})) {
+function fixture(flush = vi.fn(async () => {}), runKey: string = crypto.randomUUID()) {
   vi.spyOn(useConfigStore(), 'getModelForTask').mockReturnValue({ id: 'test', apiKey: 'private-test-key', modelName: 'test' } as never)
-  return mount(ContractExplorationPanel, { props: { contract: createEmptyCreationDraft({ id: 'test', now }).contract, flush } })
+  return mount(ContractExplorationPanel, { props: { contract: createEmptyCreationDraft({ id: 'test', now }).contract, flush, runKey } })
 }
 function latest(wrapper: ReturnType<typeof fixture>) {
   return wrapper.emitted('change')!.slice(-1)[0][0] as ContractExploration
@@ -76,5 +77,33 @@ describe('contract exploration persistence boundary', () => {
     expect(latest(wrapper).messages[1]).toMatchObject({ status: 'interrupted', content: '部分回复' })
     expect(wrapper.emitted('busy')?.slice(-1)[0]).toEqual([false])
     wrapper.unmount()
+  })
+  it('keeps replying after the page closes, saves through the registered page and shows the reply when reopened', async () => {
+    const key = 'book-left-page'
+    const saved: ContractExploration[] = []
+    contractExplorationPersisters.set(key, value => saved.push(value))
+    let finish!: () => void, signal: AbortSignal | undefined
+    const content = JSON.stringify({ reply: '离开后写完的建议。', suggestions: [] })
+    vi.mocked(callAI).mockImplementation(options => {
+      signal = options.signal
+      options.onChunk?.('{"reply":"离开')
+      return new Promise(resolve => { finish = () => resolve({ content, finishReason: 'stop' }) })
+    })
+    const wrapper = fixture(undefined, key)
+    await wrapper.get('textarea').setValue('结局怎么收？')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(false)
+
+    const reopened = fixture(undefined, key)
+    await flushPromises()
+    expect(reopened.emitted('busy')?.slice(-1)[0]).toEqual([true])
+    expect(reopened.get('.message.assistant > p').text()).toBe('正在整理建议…')
+    finish(); await flushPromises()
+    expect(saved.slice(-1)[0].messages[1]).toMatchObject({ status: 'completed', reply: '离开后写完的建议。' })
+    expect(reopened.get('.message.assistant > p').text()).toBe('离开后写完的建议。')
+    expect(reopened.emitted('busy')?.slice(-1)[0]).toEqual([false])
+    reopened.unmount()
+    contractExplorationPersisters.delete(key)
   })
 })

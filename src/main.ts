@@ -17,7 +17,7 @@ import { useCloudPreferencesStore } from './stores/cloudPreferences'
 import { useInspirationSessionsStore } from './stores/inspirationSessions'
 import { useOnboardingStore } from './stores/onboarding'
 import { hadProjectSnapshotBeforeInit, initializeProjectKernel } from './services/projectKernelClient'
-import { windowCloseContext } from './services/windowClose'
+import { decideWindowClose } from './services/windowClose'
 
 // 全局样式
 import './v3/styles/base.css'
@@ -65,8 +65,7 @@ async function bootstrap() {
         configStore.flushPendingSaves(),
       ])
       if (CLOUD_SYNC_AVAILABLE) await useCloudSyncStore().flushBeforeClose()
-      return windowCloseContext(router.currentRoute.value.path)
-    })
+    }, () => decideWindowClose(router.currentRoute.value.path))
     window.electronAPI?.onBeforeUpdate?.(prepareUpdateInstall)
   } catch (err) {
     console.error('数据初始化失败:', err)

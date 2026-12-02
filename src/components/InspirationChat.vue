@@ -151,7 +151,7 @@
 
       </main>
       <InspirationSettingsSummary v-show="!settingsCollapsed" :form="discussionSettings" :busy="busy || finishing" :extracting="extracting"
-        :can-extract="canExtract" :can-finish="hasSettingsDraft || canExtract" :settings-status="settingsStatus"
+        :can-extract="canExtract" :can-finish="hasSettingsDraft || canExtract" :settings-status="settingsStatus" :settings-current="settingsCurrent"
         :finishing="finishing" :finish-label="finishLabel"
         @draft-change="updateDiscussionSettings" @extract="extract" @finish="finish" @collapse="collapseSettingsPanel" />
     </div>
@@ -170,7 +170,7 @@
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
 import { useDialog, useMessage } from '@/v3/feedback'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
@@ -202,6 +202,8 @@ import { knowledgeDraftWithSources } from '@/services/softwareAssistantContext'
 import type { ChatSearchRecord } from '@/types/chat'
 import { useInspirationSessionsStore } from '@/stores/inspirationSessions'
 import type { InspirationSession } from '@/services/inspirationSessions'
+import { inspirationRuns, type InspirationRun } from './inspirationRuns'
+import { finishAiActivity, startAiActivity, type AiActivity } from '@/services/aiActivity'
 import { inspirationKnowledgeExcerpt, type InspirationKnowledgeReference } from '@/services/inspirationKnowledge'
 import { stopInspirationKnowledgeIndexing } from '@/services/inspirationKnowledgeVectors'
 
@@ -302,7 +304,10 @@ const knowledgeDraft = ref('')
 const saveReminder = ref<{ index: number; title: string }>()
 let savingSuggestedReply = false
 const composing = ref(false)
-const streamText = ref('')
+// 回复与整理按会话记录（见 inspirationRuns.ts）：离开页面或切换会话后在后台继续。
+const instanceId = Symbol('inspiration-chat')
+const run = computed(() => selectedSessionId.value ? inspirationRuns.get(selectedSessionId.value) : undefined)
+const streamText = computed(() => run.value?.kind === 'reply' ? run.value.stream : '')
 const streamReplyText = computed(() => inspirationReplyText(streamText.value))
 function isSaveReceipt(item: InspirationMessage) {
   return item.role === 'assistant' && /^【(?:软件保存回执|保存成功)】/.test(item.content)
@@ -330,20 +335,22 @@ const suggestedQuestions = computed(() => {
   const latest = history.value[latestDiscussionIndex.value]
   return latest?.role === 'assistant' ? latest.questions || [] : []
 })
+const settingsCurrent = computed(() => settingsMessageCount.value !== undefined
+  && latestDiscussionIndex.value < settingsMessageCount.value && !pendingIdea.value)
 const settingsStatus = computed(() => {
   if (settingsMessageCount.value === undefined) return hasSettingsDraft.value
     ? '已有设定草稿，可整理当前讨论后再检查。'
     : '当前讨论尚未整理为设定，可先整理，或点击完成后手动补充。'
-  return latestDiscussionIndex.value >= settingsMessageCount.value || pendingIdea.value
-    ? '有新增讨论待整理，点击完成将带入当前设定。'
-    : '设定已整理到最新讨论，点击完成进入详细检查。'
+  return settingsCurrent.value
+    ? '设定已整理到最新讨论，点击完成进入详细检查。'
+    : '有新增讨论待整理，点击完成将带入当前设定。'
 })
 const error = ref('')
-const busy = ref(false)
-const extracting = ref(false)
-const extractionProgress = ref('正在整理设定…')
-const compacting = ref(false)
-const compactionProgress = ref('正在自动压缩较早的对话…')
+const busy = computed(() => !!run.value)
+const extracting = computed(() => run.value?.kind === 'extract')
+const extractionProgress = computed(() => run.value?.progress || '正在整理设定…')
+const compacting = computed(() => !!run.value?.compacting)
+const compactionProgress = computed(() => run.value?.progress || '正在自动压缩较早的对话…')
 const conversationContext = ref<InspirationSession['context']>()
 const webSearch = ref(false)
 const requestWebSearch = ref(false)
@@ -388,9 +395,29 @@ const contextTooltip = computed(() => [
   compacting.value ? compactionProgress.value
     : compressedMessageCount.value ? `已压缩前 ${compressedMessageCount.value} 条消息` : '接近上限时自动压缩',
 ].join('。'))
-let controller: AbortController | null = null
-
+let disposed = false
 let restoring = false
+
+/** 页面已关闭或切到别的会话时，回复直接写进它所属的会话记录。 */
+function saveToSession(sessionId: string, update: (session: InspirationSession) => InspirationSession) {
+  const session = savedSessions.value.find(item => item.id === sessionId)
+  if (session) sessionsStore.upsert({ ...update(JSON.parse(JSON.stringify(session))), updatedAt: new Date().toISOString() })
+}
+/** 后台写完后，正在看这条会话的页面从会话记录刷新对话、上下文和设定草稿（不动输入框）。 */
+function reloadFromSession(sessionId: string) {
+  const session = savedSessions.value.find(item => item.id === sessionId)
+  if (!session || selectedSessionId.value !== sessionId) return
+  restoring = true
+  try {
+    history.value = cloneHistory(session.messages)
+    conversationContext.value = session.context
+    restoreDiscussionSettings(session.settingsDraft, session.settingsMessageCount)
+  } finally { restoring = false; activateDiscussionSettings() }
+  void scrollToLatestMessage()
+}
+watch(run, (current, previous) => {
+  if (previous && !current && previous.owner !== instanceId && selectedSessionId.value) reloadFromSession(selectedSessionId.value)
+})
 
 function cloneHistory(messages: InspirationMessage[]): InspirationMessage[] {
   return JSON.parse(JSON.stringify(messages)) as InspirationMessage[]
@@ -448,6 +475,8 @@ function updateDiscussionSettings(form: InspirationSettingsDraft) {
 
 function persistCurrentHistory() {
   if (restoring || !sessionsStore.initialized) return
+  // 别的页面实例发起的回复还没写完：这里的对话不是最新的，先不覆盖会话记录。
+  if (run.value && run.value.owner !== instanceId) return
   if (selectedSessionId.value) {
     if (removingSessionId === selectedSessionId.value || !savedSessions.value.some(session => session.id === selectedSessionId.value)) return
   } else if (!hasSettingsDraft.value && !history.value.some(message => message.role === 'user') && !input.value.trim()) return
@@ -521,7 +550,6 @@ function loadSession(id: string | null, preserveCurrent = true) {
   pendingIdea.value = ''
   restoring = true
   try {
-  stop()
   selectedTurn.value = null
   hoveredTurn.value = null
   focusedTurn.value = null
@@ -619,21 +647,15 @@ async function scrollToLatestMessage() {
 
 async function scrollToReplyStart(request: AbortController, replyIndex: number) {
   await nextTick()
-  if (controller !== request || request.signal.aborted || !props.active) return
+  if (disposed || run.value?.controller !== request || request.signal.aborted || !props.active) return
   const container = historyElement.value
   scrollMessageToStart(container?.querySelector<HTMLElement>(
     `[data-message-index="${replyIndex}"], [data-streaming-assistant], .inspiration-progress`,
   ) || null)
 }
 
-function stop() {
-  controller?.abort()
-  controller = null
-  busy.value = false
-  extracting.value = false
-  compacting.value = false
-  streamText.value = ''
-}
+/** 作者点「停止」：中断当前会话正在进行的回复或整理。离开页面、切换会话不会中断。 */
+function stop() { run.value?.controller.abort() }
 function handleInputKeydown(event: KeyboardEvent) {
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
   // IME Enter confirms the selected character, not the whole chat message.
@@ -669,65 +691,86 @@ function startDiscussion(idea: string) {
   void respond()
 }
 
+/** 开始一次按会话记录的请求；返回 undefined 表示没有可用的会话。 */
+function beginRun(kind: InspirationRun['kind'], progress: string) {
+  persistCurrentHistory()
+  const sessionId = selectedSessionId.value
+  if (!sessionId) return
+  // 状态栏「返回」回到这里：后续提问等请求可能在作者离开后才发出，记录的页面以这一项为准。
+  let activity: AiActivity
+  try { activity = startAiActivity(kind === 'reply' ? '灵感对话回复' : '整理灵感设定') }
+  catch (cause) { error.value = errorText(cause, '暂时不能开始'); return }
+  const request = new AbortController()
+  inspirationRuns.set(sessionId, { kind, owner: instanceId, stream: '', progress, compacting: false, controller: markRaw(request) })
+  const live = inspirationRuns.get(sessionId)!
+  return {
+    sessionId, request, live,
+    /** 作者还在这个页面、看着这条会话：照常更新页面。否则写进会话记录。 */
+    onScreen: () => !disposed && props.active && selectedSessionId.value === sessionId,
+    end: () => {
+      if (inspirationRuns.get(sessionId) !== live) return
+      inspirationRuns.delete(sessionId)
+      finishAiActivity(activity)
+    },
+  }
+}
+/** 写进会话记录；这个页面还看着这条会话（只是暂时切到了别的步骤）时同时刷新显示。 */
+function deliver(sessionId: string, update: (session: InspirationSession) => InspirationSession) {
+  saveToSession(sessionId, update)
+  if (!disposed) reloadFromSession(sessionId)
+}
+
 async function respond() {
   if (busy.value) return
   const model = config.getModelForTask('chat')
   if (!model?.apiKey.trim()) { error.value = '请先在设置中配置对话 / 联网模型（默认跟随大纲模型）及有效的 API 密钥，再重试回复'; return }
-  const request = new AbortController()
-  controller = request
-  busy.value = true
+  const started = beginRun('reply', '正在自动压缩较早的对话…')
+  if (!started) return
+  const { sessionId, request, live, onScreen, end } = started
   error.value = ''
-  streamText.value = ''
   requestWebSearch.value = webSearch.value
   const replyIndex = history.value.length
   let startedStreaming = false
   void scrollToReplyStart(request, replyIndex)
   try {
     const snapshot = JSON.parse(JSON.stringify(history.value)) as InspirationMessage[]
-    if (inspirationContextLength(snapshot, conversationContext.value, discussionSettings.value) >= INSPIRATION_COMPACT_AT) {
-      compacting.value = true
-      compactionProgress.value = '正在自动压缩较早的对话…'
-      const compacted = await compactInspirationContext(
-        { ...model },
-        snapshot,
-        conversationContext.value,
-        request.signal,
-        (completed, total) => {
-          if (controller === request) {
-            compactionProgress.value = total
-              ? `正在自动压缩上下文：已完成 ${completed}/${total} 批…`
-              : '正在整理上下文…'
-          }
-        },
-      )
-      if (controller !== request || request.signal.aborted) return
-      conversationContext.value = compacted
-      persistCurrentHistory()
-      compacting.value = false
+    let context = conversationContext.value
+    if (inspirationContextLength(snapshot, context, discussionSettings.value) >= INSPIRATION_COMPACT_AT) {
+      live.compacting = true
+      context = await compactInspirationContext({ ...model }, snapshot, context, request.signal, (completed, total) => {
+        live.progress = total ? `正在自动压缩上下文：已完成 ${completed}/${total} 批…` : '正在整理上下文…'
+      })
+      request.signal.throwIfAborted()
+      const compacted = context
+      if (onScreen()) { conversationContext.value = compacted; persistCurrentHistory() }
+      else deliver(sessionId, session => ({ ...session, context: compacted }))
+      live.compacting = false
     }
     const result = await chatInspiration({ ...model }, snapshot, request.signal, chunk => {
-      if (controller === request && !request.signal.aborted) {
-        streamText.value += chunk
-        if (!startedStreaming && streamText.value) {
-          startedStreaming = true
-          void scrollToReplyStart(request, replyIndex)
-        }
+      if (request.signal.aborted) return
+      live.stream += chunk
+      if (!startedStreaming && live.stream) {
+        startedStreaming = true
+        void scrollToReplyStart(request, replyIndex)
       }
-    }, requestWebSearch.value, [...knowledgeIds.value], conversationContext.value, JSON.parse(JSON.stringify(discussionSettings.value)))
-    if (controller === request && !request.signal.aborted && props.active) {
-      // 改用搜索服务的说明只提示一次，不写入对话记录。
-      const { fallback, saveTitle, ...reply } = result
-      if (fallback) useMessage().info(fallback)
+    }, requestWebSearch.value, [...knowledgeIds.value], context, JSON.parse(JSON.stringify(discussionSettings.value)))
+    request.signal.throwIfAborted()
+    // 改用搜索服务的说明只提示一次，不写入对话记录。
+    const { fallback, saveTitle, ...reply } = result
+    if (fallback) useMessage().info(fallback)
+    if (onScreen()) {
       history.value.push({ role: 'assistant', ...reply })
       saveReminder.value = saveTitle ? { index: history.value.length - 1, title: saveTitle } : undefined
+      live.stream = ''
       persistCurrentHistory()
-      streamText.value = ''
       await scrollToReplyStart(request, replyIndex)
+    } else {
+      deliver(sessionId, session => ({ ...session, messages: [...session.messages, { role: 'assistant', ...reply }] }))
     }
   } catch (err) {
-    if (controller === request && !request.signal.aborted) error.value = errorText(err, '对话失败')
+    if (!request.signal.aborted && onScreen()) error.value = errorText(err, '对话失败')
   } finally {
-    if (controller === request) stop()
+    end()
   }
 }
 async function extract() {
@@ -735,35 +778,36 @@ async function extract() {
   const model = config.getModelForTask('outline')
   if (!model?.apiKey.trim()) { error.value = '请先在设置中配置大纲模型及有效的 API 密钥。'; return }
   commitExtractionInput()
-  persistCurrentHistory()
-  const request = new AbortController()
-  controller = request
-  busy.value = extracting.value = true
+  const started = beginRun('extract', '正在整理设定…')
+  if (!started) return
+  const { sessionId, request, live, onScreen, end } = started
   error.value = ''
-  extractionProgress.value = '正在整理设定…'
   void scrollToReplyStart(request, history.value.length)
   try {
     const base = JSON.parse(JSON.stringify(discussionSettings.value)) as InspirationSettingsDraft
     const snapshot = JSON.parse(JSON.stringify(history.value)) as InspirationMessage[]
     const form = await extractInspirationSettings({ ...model }, snapshot, base, request.signal, (completed, total) => {
-      if (controller === request) extractionProgress.value = `正在整理设定：已完成 ${completed}/${total} 步…`
+      live.progress = `正在整理设定：已完成 ${completed}/${total} 步…`
     })
-    if (controller !== request || request.signal.aborted || !props.active) return
-    extractionProgress.value = '设定已整理，正在压缩已聊内容…'
+    request.signal.throwIfAborted()
+    live.progress = '设定已整理，正在压缩已聊内容…'
     const context = await compactInspirationContext({ ...model }, snapshot, undefined, request.signal,
-      (completed, total) => {
-        if (controller === request) extractionProgress.value = `正在压缩已聊内容：已完成 ${completed}/${total} 批…`
-      }, 0)
-    if (controller === request && !request.signal.aborted && props.active) {
+      (completed, total) => { live.progress = `正在压缩已聊内容：已完成 ${completed}/${total} 批…` }, 0)
+    request.signal.throwIfAborted()
+    if (onScreen()) {
       conversationContext.value = context
       settingsMessageCount.value = snapshot.length
       updateDiscussionSettings(form)
       persistCurrentHistory()
+    } else {
+      // 整理结果存成这条会话的设定草稿；回到这条会话时照常带入。
+      deliver(sessionId, session => ({ ...session, context, settingsMessageCount: snapshot.length,
+        settingsDraft: inspirationSettingsSnapshot({ ...JSON.parse(JSON.stringify(form)), writingMode: base.writingMode }) }))
     }
   } catch (err) {
-    if (controller === request && !request.signal.aborted) error.value = errorText(err, '整理失败')
+    if (!request.signal.aborted && onScreen()) error.value = errorText(err, '整理失败')
   } finally {
-    if (controller === request) stop()
+    end()
   }
 }
 
@@ -806,7 +850,7 @@ watch([() => props.active, () => props.initialIdea], ([active], previous) => {
     }
     activateDiscussionSettings(); carryInitialIdea(); void scrollToLatestMessage()
   }
-  else { stop(); showKnowledgeDraft.value = false; headerMenu.value = null }
+  else { showKnowledgeDraft.value = false; headerMenu.value = null }
 }, { immediate: true })
 let handledStartRequest = 0
 watch([() => props.active, () => props.startRequest], ([active, request]) => {
@@ -815,7 +859,7 @@ watch([() => props.active, () => props.startRequest], ([active, request]) => {
   startDiscussion(request.idea)
 }, { flush: 'post', immediate: true })
 watch(history, value => emit('history-change', cloneHistory(value)), { deep: true, immediate: true })
-onBeforeUnmount(() => { persistCurrentHistory(); stop() })
+onBeforeUnmount(() => { persistCurrentHistory(); disposed = true })
 </script>
 
 <style scoped>

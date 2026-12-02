@@ -136,6 +136,8 @@
 .v3 .status-l { display: flex; align-items: center; gap: 16px; min-width: 0; overflow: hidden; }
 .v3 .status-it { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .v3 button.status-it:hover { color: var(--ink); }
+.v3 .status-it.ai-task { min-width: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.v3 .status-it.ai-task b { color: var(--zhu); font-weight: 600; }
 .v3 .status-it .ok { width: 7px; height: 7px; border-radius: 50%; background: var(--qing); }
 .v3 .status-it .warn { width: 7px; height: 7px; border-radius: 50%; background: var(--zhu-solid); }
 .v3 .status-it .busy { width: 7px; height: 7px; border-radius: 50%; background: var(--jin); animation: m-pulse 1.4s infinite; }

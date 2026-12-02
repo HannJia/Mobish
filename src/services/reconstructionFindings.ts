@@ -58,6 +58,7 @@ function makeFinding(input: {
   title: string
   explanation: string
   suggestedFix?: string
+  replacementText?: string
   quote?: string
   type?: ReviewFindingType
 }): ReviewFinding {
@@ -72,6 +73,7 @@ function makeFinding(input: {
     sourceVersionId: input.sourceVersionId,
     quotedText: quote || undefined,
     suggestedFix: input.suggestedFix,
+    ...(input.replacementText ? { replacementText: input.replacementText } : {}),
     evidence: evidenceRef(input.chapterId, input.sourceVersionId, input.content, quote, input.id),
     blocksFinalization: input.severity === 'blocker',
     status: 'open',
@@ -108,7 +110,7 @@ export function parseReviewFindings(input: {
   let itemLines: string[] = []
   let ignoreSection = false
   let itemIndent: number | undefined
-  const detailLabel = /^(?:原文证据|证据|问题原因|原因|问题说明|修改建议|建议修复|修复建议)\s*[：:]/
+  const detailLabel = /^(?:原文证据|证据|问题原因|原因|问题说明|修改建议|建议修复|修复建议|替换正文)\s*[：:]/
   const plainDetail = (line: string) => line.trim().replace(/^[-*+]\s+/, '').replace(/\*\*|__/g, '')
 
   const flush = () => {
@@ -128,6 +130,7 @@ export function parseReviewFindings(input: {
         fixLines.push(line)
       }
     }
+    const replacement = details.find(line => /^替换正文\s*[：:]/.test(line))?.match(/^替换正文\s*[：:]\s*「([^」]{1,500})」\s*$/)?.[1]
     findings.push(makeFinding({
       id: 'report:' + hash(input.chapterId + ':' + input.sourceVersionId + ':' + explanation),
       chapterId: input.chapterId,
@@ -138,6 +141,7 @@ export function parseReviewFindings(input: {
       explanation,
       quote: extractQuote(quoteLine || explanation),
       suggestedFix: fixLines.join('\n').trim() || undefined,
+      replacementText: replacement,
     }))
     itemLines = []
   }

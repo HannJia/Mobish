@@ -20,7 +20,7 @@ describe.each(['sql', 'kernel'] as const)('initial story creation (%s)', backend
   let pinia: ReturnType<typeof createPinia>
   let root: string | undefined
   let failure = false
-  let kernel: { commit: (request: unknown) => Promise<unknown>; read: () => Promise<any> } | undefined
+  let kernel: { commit: (request: unknown) => Promise<unknown>; commitWorkspace: (request: unknown) => Promise<unknown>; read: () => Promise<any> } | undefined
   let novels: ReturnType<(typeof import('@/stores/novel'))['useNovelStore']>
   let workspace: ReturnType<(typeof import('@/stores/reconstructionWorkspace'))['useReconstructionWorkspaceStore']>
   let repository: typeof import('./storyAggregate')
@@ -45,8 +45,11 @@ describe.each(['sql', 'kernel'] as const)('initial story creation (%s)', backend
       kernel = await createProjectKernel({ root, validateBackup, fault: async () => {} })
       await kernel!.commit({ baseRevision: null, backup })
       window.electronAPI!.projectRequest = async (request: any) => {
-        if (failure && request.method === 'commit') return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
-        try { return { ok: true, value: copy(await (request.method === 'read' ? kernel!.read() : kernel!.commit(request))) } }
+        if (failure && request.method !== 'read') return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
+        try {
+          if (request.method === 'commitWorkspace') return { ok: true, value: copy(await kernel!.commitWorkspace(request)) }
+          return { ok: true, value: copy(await (request.method === 'read' ? kernel!.read() : kernel!.commit(request))) }
+        }
         catch (error) { return { ok: false, error: { code: 'PROJECT_INVALID', message: (error as Error).message } } }
       }
       await (await import('./projectKernelClient')).initializeProjectKernel()

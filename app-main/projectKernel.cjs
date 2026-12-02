@@ -647,6 +647,35 @@ async function createProjectKernel(options) {
     })
     return { id: novel.id, key, snapshot }
   }
+  async function writeProjectWorkspace(ref, workspace) {
+    const manifest = await projectManifest(ref)
+    const workspaceBytes = json([workspace])
+    const workspaceHash = hash(workspaceBytes)
+    if (workspaceHash === manifest.files['workspace.json']) return ref
+    const next = { ...manifest, files: { ...manifest.files, 'workspace.json': workspaceHash } }
+    const manifestBytes = json(next)
+    const snapshot = hash(manifestBytes)
+    const prefix = 'projects/' + ref.key + '/snapshots/'
+    const destination = prefix + snapshot
+    const exists = await directory(location(destination), false).then(
+      () => true, cause => { if (cause.code === 'ENOENT') return false; throw cause },
+    )
+    const target = exists ? destination : prefix + '.tmp-' + randomUUID()
+    const write = exists ? immutableFile : writeNew
+    for (const file of ['project.json', 'revisions.json']) {
+      const source = await bytes(prefix + ref.snapshot + '/' + file, manifest.files[file])
+      await write(target + '/' + file, source)
+    }
+    await write(target + '/workspace.json', workspaceBytes)
+    await write(target + '/manifest.json', manifestBytes)
+    if (!exists) {
+      await syncDir(location(target))
+      await fsp.rename(location(target), location(destination))
+      await syncDir(location(prefix.slice(0, -1)))
+    }
+    await projectWorkspaces({ ...ref, snapshot }, await projectManifest({ ...ref, snapshot }))
+    return { ...ref, snapshot }
+  }
   function indexProjection(ref, backup) {
     const novel = backup.novels.find(row => row.id === ref.id)
     return createIndexProjection(ref, novel, backup.reconstructionWorkspaces.find(row => row.novelId === ref.id),
@@ -683,17 +712,24 @@ async function createProjectKernel(options) {
       try { if (await regular(temp, true)) await fsp.unlink(location(temp)) } catch { /* Only our unique staging file; retry does not depend on cleanup. */ }
     }
   }
-  async function publish(baseRevision, backup, suppliedSync, historyAction, retention) {
-    const entries = await markers(), latest = entries.at(-1)
+  async function publish(baseRevision, backup, suppliedSync, historyAction, retention, workspaceCommit) {
+    const entries = workspaceCommit?.entries ?? await markers(), latest = entries.at(-1)
+    const current = workspaceCommit?.current ?? await load(latest)
     await retentionState(entries)
-    const current = await load(latest)
     if (baseRevision !== current.revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
     const sync = suppliedSync === undefined ? current.sync : suppliedSync
     const refs = []
-    for (const novel of backup.novels) {
-      const ref = await writeProject(novel, backup)
-      refs.push(ref)
+    if (workspaceCommit) {
+      for (const ref of latest.marker.projects) {
+        refs.push(ref.id === workspaceCommit.workspace.novelId ? await writeProjectWorkspace(ref, workspaceCommit.workspace) : ref)
+      }
       if (fault) await fault('after-project-write')
+    } else {
+      for (const novel of backup.novels) {
+        const ref = await writeProject(novel, backup)
+        refs.push(ref)
+        if (fault) await fault('after-project-write')
+      }
     }
     const library = { metadata: { format: backup.format, version: backup.version, exportedAt: backup.exportedAt },
       knowledgeBases: backup.knowledgeBases, inspirationSessions: backup.inspirationSessions,
@@ -710,7 +746,7 @@ async function createProjectKernel(options) {
     const temp = 'commits/.tmp-' + randomUUID()
     await writeNew(temp, markerBytes)
     // Verify the complete candidate through the disk reader before publication.
-    const result = await load({ revision: name, marker })
+    const result = workspaceCommit ? { revision: name, backup, sync } : await load({ revision: name, marker })
     if (fault) await fault('before-publish')
     check(!(await regular('commits/' + name + '.json', true)), 'Commit already exists')
     await fsp.rename(location(temp), location('commits/' + name + '.json'))
@@ -736,6 +772,26 @@ async function createProjectKernel(options) {
     let sync
     try { if (input.sync !== undefined) sync = syncData(input.sync) } catch (cause) { throw error('PROJECT_INVALID', cause.message, cause) }
     return writer(() => publish(input.baseRevision, backup, sync))
+  }
+  async function commitWorkspace(input) {
+    inputRevision(input.baseRevision)
+    if (!input.baseRevision || !object(input.workspace) || typeof input.workspace.novelId !== 'string'
+      || typeof input.exportedAt !== 'string' || !Number.isFinite(Date.parse(input.exportedAt))) {
+      throw error('PROJECT_INVALID', 'Invalid workspace commit')
+    }
+    return writer(async () => {
+      const entries = await markers(), latest = entries.at(-1)
+      if (input.baseRevision !== latest?.revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
+      const current = await load(latest)
+      const index = current.backup.reconstructionWorkspaces.findIndex(row => row.novelId === input.workspace.novelId)
+      if (index < 0) throw error('PROJECT_INVALID', 'Workspace no longer belongs to an existing project')
+      const workspaces = current.backup.reconstructionWorkspaces.slice()
+      workspaces[index] = input.workspace
+      const backup = validate({ ...current.backup, exportedAt: input.exportedAt, reconstructionWorkspaces: workspaces }, 'PROJECT_INVALID')
+      const result = await publish(input.baseRevision, backup, undefined, undefined, undefined,
+        { entries, current, workspace: backup.reconstructionWorkspaces[index] })
+      return { revision: result.revision, ...(result.indexWarnings ? { indexWarnings: result.indexWarnings } : {}) }
+    })
   }
   async function history() {
     return writer(async () => {
@@ -1009,7 +1065,7 @@ async function createProjectKernel(options) {
     // Opening a damaged initialized library fails, just as a subsequent read.
     await load((await markers()).at(-1))
   })
-  return { read, commit, history, historyRuns, historyRetention, previewHistoryRetention, confirmHistoryRetention, restore, readSnapshot, checkpoint, restoreNovel, getProjectLocation, rebuildIndex, indexStatus, historyCapacity, cleanupHistory }
+  return { read, commit, commitWorkspace, history, historyRuns, historyRetention, previewHistoryRetention, confirmHistoryRetention, restore, readSnapshot, checkpoint, restoreNovel, getProjectLocation, rebuildIndex, indexStatus, historyCapacity, cleanupHistory }
 }
 
 module.exports = { createProjectKernel }

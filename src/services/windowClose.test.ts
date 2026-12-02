@@ -1,90 +1,87 @@
 // @vitest-environment happy-dom
 import { createRequire } from 'node:module'
-import { describe, expect, it, vi } from 'vitest'
-import { registerWindowCloseGuard, windowCloseContext } from './windowClose'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { decideWindowClose, registerWindowCloseGuard, windowCloseContext } from './windowClose'
+import { dialogs, dismissDialog, runDialogAction } from '@/v3/feedback'
 import router from '@/router'
 
 const require = createRequire(import.meta.url)
-const { finishWindowClose, approveWindowUnload } = require('../../app-main/windowClose.cjs')
+const { approveWindowUnload } = require('../../app-main/windowClose.cjs')
+
+function openDialog() {
+  expect(dialogs).toHaveLength(1)
+  return dialogs[0]
+}
 
 describe('desktop close confirmation', () => {
+  beforeEach(() => { dialogs.splice(0) })
+
   const workspaces = ['/create', '/generate/book', '/settings', '/breakdown', '/breakdown/job',
     '/write/book', '/write/book/chapter', '/plan/book', '/codex/book', '/knowledge', '/knowledge/book',
     '/review/book', '/auto/book', '/characters/book', '/data/book', '/inspiration/book', '/chapters/book', '/outline/book']
-  it.each(workspaces)('requires confirmation before closing %s and preserves dirty warnings', path => {
+  it.each(workspaces)('asks inside the app before closing %s and keeps dirty warnings', async path => {
     const route = router.resolve(path)
     expect(route.name).not.toBe('V3NotFound')
-    const context = () => windowCloseContext(route.path)
-    const win = { close: vi.fn() }
-    const dialog = { showMessageBoxSync: vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(1) }
-    const approve = vi.fn()
-    expect(context()).toEqual({ dirty: false, inspiration: false })
-    expect(finishWindowClose(win, dialog, context(), approve)).toBe(false)
-    expect(approve).not.toHaveBeenCalled()
-    expect(win.close).not.toHaveBeenCalled()
+    expect(windowCloseContext(route.path)).toEqual({ dirty: false, inspiration: false })
+
+    const kept = decideWindowClose(route.path)
+    const first = openDialog()
+    expect(first).toMatchObject({ kind: 'warning', title: '退出墨笔生花？', positiveText: '退出', negativeText: '继续编辑' })
+    await runDialogAction(first.id, 'negative')
+    await expect(kept).resolves.toEqual({ proceed: false, confirmed: false })
 
     const unregister = registerWindowCloseGuard(() => ({ dirty: true }))
     try {
-      expect(context()).toEqual({ dirty: true, inspiration: false })
-      expect(finishWindowClose(win, dialog, context(), approve)).toBe(true)
-      expect(dialog.showMessageBoxSync.mock.calls[1][1].message).toContain('未保存')
-      expect(approve).toHaveBeenCalledExactlyOnceWith('confirmed')
-      expect(win.close).toHaveBeenCalledOnce()
+      const leaving = decideWindowClose(route.path)
+      const second = openDialog()
+      expect(second.content).toContain('未保存')
+      await runDialogAction(second.id, 'positive')
+      await expect(leaving).resolves.toEqual({ proceed: true, confirmed: true })
     } finally { unregister() }
   })
 
-  it('closes the shelf directly even if a guard from the previous page is registered', () => {
+  it('closes the shelf without asking even if a guard from the previous page is registered', async () => {
     const unregister = registerWindowCloseGuard(() => ({ dirty: true, inspiration: true }))
     try {
-      const context = windowCloseContext(router.resolve('/').path)
-      const win = { close: vi.fn() }, dialog = { showMessageBoxSync: vi.fn() }, approve = vi.fn()
-      expect(context).toBeUndefined()
-      expect(finishWindowClose(win, dialog, context, approve)).toBe(true)
-      expect(dialog.showMessageBoxSync).not.toHaveBeenCalled()
-      expect(approve).toHaveBeenCalledExactlyOnceWith('saved')
-      expect(win.close).toHaveBeenCalledOnce()
+      await expect(decideWindowClose(router.resolve('/').path)).resolves.toEqual({ proceed: true, confirmed: false })
+      expect(dialogs).toHaveLength(0)
     } finally { unregister() }
   })
 
-  it('gives creation and breakdown discussion their inspiration recovery copy', () => {
-    const win = { close: vi.fn() }, dialog = { showMessageBoxSync: vi.fn().mockReturnValue(1) }, approve = vi.fn()
+  it('gives creation and breakdown discussion their inspiration recovery copy', async () => {
     const unregister = registerWindowCloseGuard(() => ({ inspiration: true }))
     try {
-      expect(finishWindowClose(win, dialog, windowCloseContext(router.resolve('/create').path), approve)).toBe(true)
+      void decideWindowClose(router.resolve('/create').path)
+      expect(openDialog().content).toContain('历史会话')
     } finally { unregister() }
-    const discussion = windowCloseContext(router.resolve('/breakdown/discuss/session').path)
-    expect(discussion).toEqual({ dirty: false, inspiration: true })
-    expect(finishWindowClose(win, dialog, discussion, approve)).toBe(true)
-    for (const [, options] of dialog.showMessageBoxSync.mock.calls) {
-      expect(options).toMatchObject({
-        detail: expect.stringContaining('历史会话'), buttons: ['继续编辑', '退出'], defaultId: 0, cancelId: 0,
-      })
-    }
-    expect(win.close).toHaveBeenCalledTimes(2)
+    dialogs.splice(0)
+    expect(windowCloseContext(router.resolve('/breakdown/discuss/session').path)).toEqual({ dirty: false, inspiration: true })
+    void decideWindowClose(router.resolve('/breakdown/discuss/session').path)
+    expect(openDialog().content).toContain('历史会话')
   })
 
-  it('cancel keeps the window open, retry prompts once, and approval allows dirty unload', () => {
-    const unregister = registerWindowCloseGuard(() => ({ dirty: true }))
-    try {
-      const win = { close: vi.fn() }, dialog = { showMessageBoxSync: vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(1) }
-      const event = { preventDefault: vi.fn() }, reset = vi.fn()
-      let approval: string | undefined
-      const approve = (value: string) => { approval = value }
-      expect(finishWindowClose(win, dialog, windowCloseContext('/settings'), approve)).toBe(false)
-      expect(win.close).not.toHaveBeenCalled()
-      expect(finishWindowClose(win, dialog, windowCloseContext('/settings'), approve)).toBe(true)
-      approveWindowUnload(event, win, dialog, approval, reset)
-      expect(dialog.showMessageBoxSync).toHaveBeenCalledTimes(2)
-      expect(dialog.showMessageBoxSync.mock.calls[0][1].message).toContain('未保存')
-      expect(win.close).toHaveBeenCalledOnce()
+  it('Esc or the close button keeps the window', async () => {
+    const decision = decideWindowClose('/settings')
+    dismissDialog(openDialog().id)
+    await expect(decision).resolves.toEqual({ proceed: false, confirmed: false })
+  })
+
+  it('shows a hidden window again before asking about a dirty unload', () => {
+    const win = { isVisible: vi.fn(() => false), show: vi.fn() }
+    const dialog = { showMessageBoxSync: vi.fn(() => 0) }
+    const reset = vi.fn()
+    approveWindowUnload({ preventDefault: vi.fn() }, win, dialog, 'saved', reset)
+    expect(win.show).toHaveBeenCalledOnce()
+    expect(win.show.mock.invocationCallOrder[0]).toBeLessThan(dialog.showMessageBoxSync.mock.invocationCallOrder[0])
+    expect(reset).toHaveBeenCalledOnce()
+  })
+
+  it('allows a confirmed or approved update unload without prompting', () => {
+    for (const approval of ['confirmed', 'update']) {
+      const event = { preventDefault: vi.fn() }, dialog = { showMessageBoxSync: vi.fn() }
+      approveWindowUnload(event, {}, dialog, approval, vi.fn())
       expect(event.preventDefault).toHaveBeenCalledOnce()
-    } finally { unregister() }
-  })
-
-  it('allows an approved update to unload through the old dirty guard without prompting', () => {
-    const event = { preventDefault: vi.fn() }, dialog = { showMessageBoxSync: vi.fn() }
-    approveWindowUnload(event, {}, dialog, 'update', vi.fn())
-    expect(event.preventDefault).toHaveBeenCalledOnce()
-    expect(dialog.showMessageBoxSync).not.toHaveBeenCalled()
+      expect(dialog.showMessageBoxSync).not.toHaveBeenCalled()
+    }
   })
 })

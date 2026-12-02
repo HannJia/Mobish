@@ -90,7 +90,7 @@ beforeEach(() => {
     coverage: { completed: 2, total: 2, covered: content.value.length, chars: content.value.length }, blockers: [], openFindings: [], pendingCandidates: [],
     gate: [{ key: 'review', label: '全章审校', state: 'ok', detail: '当前正文已审校通过' }], primary: 'finalize' })
   state.session = { novel: ref(novel), chapter: ref(currentChapter), title: ref(currentChapter.title), content,
-    loading: ref(false), loadError: ref(''), saveError: ref(''), saving: ref(false),
+    loading: ref(false), loadError: ref(''), saveError: ref(''), saving: ref(false), stale: ref(false),
     saved: computed(() => content.value === currentChapter.content),
     stableContent: computed(() => content.value),
     contentVersion: computed(() => buildAnalysisSourceVersionId(content.value)), contextVersion: ref('ctx'), reviewSourceVersion: ref('review-source'),
@@ -343,19 +343,19 @@ describe('V3 写作台原型交互', () => {
     revealRange.mockClear()
     expect(wrapper.findAll('.margin-note')).toHaveLength(1)
     expect(wrapper.get('.margin-note').classes()).toContain('stale')
-    await button('审校').trigger('click')
+    await wrapper.get('#desk-tab-review').trigger('click')
     await wrapper.get('.finding').trigger('click')
     expect(revealRange).toHaveBeenCalledWith(7, 12, { focus: false })
-    expect(wrapper.get('.finding').text()).toContain('待重审')
+    expect(wrapper.get('.finding').text()).toContain('需复核')
     expect(wrapper.findAll('button').some(item => item.text() === '已处理')).toBe(false)
-    expect(wrapper.get('.finding .m-btn.pri').text()).toContain('修改候选')
+    expect(wrapper.find('.finding .m-btn.pri').exists()).toBe(false)
   })
   it('引文所在段落已改的旧批注不进页边，只在案头列为待重审', async () => {
     ;(state.session.findings as Ref<ReviewFinding[]>).value = [{ id: 'f-gone', chapterId: currentChapter.id, type: 'plot', severity: 'warning', title: '情节跳跃',
       explanation: '', quotedText: '已经被作者删掉的一句话', startOffset: 1, endOffset: 7, evidence: [], status: 'open', blocksFinalization: false, sourceVersionId: 'old-version' } as ReviewFinding]
     await mountDesk({ tab: 'review' })
     expect(wrapper.find('.paper-margins').exists()).toBe(false)
-    expect(wrapper.get('.finding').text()).toContain('所在段落已改')
+    expect(wrapper.get('.finding').text()).toContain('原文位置已变化')
     expect(wrapper.find('.finding .m-btn.pri').exists()).toBe(false)
   })
   it('从审校中心跳入时打开审校并定位到指定批注', async () => {

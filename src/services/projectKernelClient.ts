@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import type { ProjectKernelRequest, ProjectKernelResponse, ProjectLibraryState, ProjectSnapshotEntry, ProjectIndexStatus } from '@/types/projectKernel'
-import { createProjectBackup, parseProjectBackup, type ProjectBackup } from './projectBackup'
+import { createProjectBackup, parseProjectBackup, type ProjectBackup, type ProjectWorkspaceSnapshot } from './projectBackup'
 import type { ProjectHistoryRunsPage, ProjectHistoryCapacity, ProjectHistoryCleanupResult, ProjectHistoryRetentionState, ProjectHistoryRetentionPreview, ProjectHistoryRetentionResult } from '@/types/projectHistory'
 
 let library: ProjectLibraryState | null = null
@@ -96,6 +96,31 @@ export async function mutateProjectLibrary(change: (draft: ProjectLibraryState &
     parseProjectBackup(JSON.stringify(draft.backup))
     const committed = await invoke<ProjectLibraryState>({ method: 'commit', baseRevision: library!.revision, backup: draft.backup, sync: draft.sync })
     library = checkedLibrary(committed)
+  })
+}
+
+export async function mutateProjectWorkspace(novelId: string, change: (workspace: ProjectWorkspaceSnapshot) => void): Promise<void> {
+  return serialize(async () => {
+    assertReady()
+    const current = library!
+    const backup = current.backup!
+    const index = backup.reconstructionWorkspaces.findIndex(row => row.novelId === novelId)
+    if (index < 0) throw new Error('作品尚未保存，不能保存其创作工作区。')
+    const draft = clone(backup.reconstructionWorkspaces[index])
+    change(draft)
+    const workspace = clone(draft)
+    const exportedAt = new Date().toISOString()
+    const receipt = await invoke<Pick<ProjectLibraryState, 'indexWarnings'> & { revision: string }>({
+      method: 'commitWorkspace', baseRevision: current.revision!, workspace, exportedAt,
+    })
+    if (typeof receipt?.revision !== 'string' || !receipt.revision) throw new ProjectKernelError('PROJECT_CORRUPT', '草稿保存回执无效。')
+    const workspaces = backup.reconstructionWorkspaces.slice()
+    workspaces[index] = workspace
+    library = { ...current, revision: receipt.revision, backup: { ...backup, exportedAt, reconstructionWorkspaces: workspaces } }
+    if (receipt.indexWarnings?.length) {
+      const warned = new Set(receipt.indexWarnings.map(row => row.projectId))
+      projectIndexWarnings.value = [...projectIndexWarnings.value.filter(row => !warned.has(row.projectId)), ...receipt.indexWarnings]
+    }
   })
 }
 

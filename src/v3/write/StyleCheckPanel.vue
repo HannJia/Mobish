@@ -177,6 +177,9 @@ watch(() => props.chapterId, () => { report.value = undefined; aiResult.value = 
 
 <style scoped>
 .style-panel { display: grid; gap: 10px; }
+/* 写作台的 .panel-title / .context-note 是父组件作用域样式，子组件里单独声明一份。 */
+.style-panel .panel-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; margin: 0; }
+.style-panel .context-note { margin: 0; font-size: 13px; color: var(--ink-3); line-height: 1.7; }
 .style-actions, .style-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .style-remind { margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--panel); color: var(--ink-2); font-size: 12px; }
 .style-stale { margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--jin-soft); color: var(--ink-2); font-size: 12px; }

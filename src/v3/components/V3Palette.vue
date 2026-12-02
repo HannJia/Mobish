@@ -44,6 +44,7 @@ const all = computed<Item[]>(() => {
   }
   list.push(
     { key: 'shelf', group: '跳转', icon: 'shelf', label: '书架', hint: '', run: go('/') },
+    { key: 'style', group: '跳转', icon: 'type', label: '文风', hint: '', run: go('/style') },
     { key: 'create', group: '跳转', icon: 'plus', label: '新建作品', hint: '', run: go('/create') },
     { key: 'kb', group: '跳转', icon: 'archive', label: '资料库', hint: '书架级', run: go('/knowledge') },
     { key: 'settings', group: '跳转', icon: 'sliders', label: '设置', hint: '', run: go('/settings') },

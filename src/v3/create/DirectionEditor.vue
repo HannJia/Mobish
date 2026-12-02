@@ -28,7 +28,7 @@
     <p v-if="showContractEditor && hasError" class="generate-error" role="alert">{{ errorMessage }}</p>
 
     <!-- 1. 作品契约页 -->
-    <StoryContractEditor v-if="creationDraft && (!contractConfirmed || editingContract)" :contract="contractInput || creationDraft.contract"
+    <StoryContractEditor v-if="creationDraft && (!contractConfirmed || editingContract)" :run-key="novelId" :contract="contractInput || creationDraft.contract"
       :exploration="contractExploration" :knowledge-ids="novel?.knowledgeBaseIds" :story-clock="novel?.storyClock"
       :initial-title-suggestions="creationDraft.initialInput?.titleSuggestions"
       :flush="flushContractRecovery" :busy="initializing || contractBusy || generationBusy || acceptingOutline"
@@ -227,7 +227,7 @@
 
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
-import { ref, watch, onMounted, computed, onUnmounted } from 'vue'
+import { ref, watch, onMounted, computed, onUnmounted, markRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from '@/v3/feedback'
 import V3Icon from '@/v3/components/V3Icon.vue'
@@ -251,8 +251,10 @@ import type { CreationEdit } from '@/services/creationTransactions'
 import { safeAiErrorMessage, structuredOutputDiagnostic } from '@/services/aiDiagnostics'
 import { parsePlotSkeletonResponse, recoverPartialSkeletons } from '@/services/plotSkeletonResponse'
 import StorySkeletonPicker from '@/components/StorySkeletonPicker.vue'
+import { outlineGenerationRuns, skeletonGenerationRuns, type SkeletonGenerationRun } from './skeletonGenerationRuns'
 import StorySkeletonHistory from '@/components/StorySkeletonHistory.vue'
 import StoryContractEditor from '@/components/StoryContractEditor.vue'
+import { contractExplorationPersisters, contractExplorationRuns } from '@/components/contractExplorationRuns'
 import CreationEntrySource from '@/components/CreationEntrySource.vue'
 import type { PlotSkeleton, StoryContract, ContractExploration, CreationEditorDraft, SkeletonGenerationAttempt, SkeletonSourceSelection } from '@/types/reconstruction'
 
@@ -377,7 +379,9 @@ function reopenSkeleton() {
 defineExpose({ reopenContract, reopenSkeleton })
 
 const streamContent = ref('')
-const streamingOutline = ref('')
+const outlineGeneration = computed(() => outlineGenerationRuns.get(novelId))
+// 已有候选时重新生成，旧候选保持可见，直到新结果保存。
+const streamingOutline = computed(() => outlineGeneration.value && !isDone.value ? sanitizeOutlineContent(outlineGeneration.value.text) : '')
 const isDone = ref(false)
 const skeletonPicker = ref<InstanceType<typeof StorySkeletonPicker>>()
 const hasError = ref(false)
@@ -392,9 +396,10 @@ const hasOutlineForDirection = computed(() => {
   return isDone.value && (!outlineSkeletonId || outlineSkeletonId === selectedSkeleton.value?.id)
 })
 const outlineDraft = ref('')
-const generationBusy = ref(false)
+// 骨架与大纲生成按作品记录，离开页面后在后台继续（见 skeletonGenerationRuns.ts）。
+const skeletonGeneration = computed(() => skeletonGenerationRuns.get(novelId))
+const generationBusy = computed(() => !!outlineGeneration.value || !!skeletonGeneration.value)
 const manualOutline = ref('')
-let abortController: AbortController | null = null
 let disposed = false
 let editorReady = false
 let editorSessionId: string = crypto.randomUUID()
@@ -419,7 +424,33 @@ function checkpointSurface(value: CreationSurface) {
 }
 function setContractExploring(value: boolean) {
   contractExploring.value = value
-  if (disposed && !value && !generationBusy.value && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
+  releaseDraftSaverIfIdle()
+}
+function releaseDraftSaverIfIdle() {
+  if (disposed && !generationBusy.value && !contractExploring.value && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
+}
+/**
+ * 同一份草稿或同一次生成记录，同一时间最多一次在写、一次在等；等待中的那次写入时取最新内容。
+ * 桌面版每次保存都会写整个项目文件，逐段输出时不合并会让保存越积越多，打开作品要排在后面一直等。
+ */
+function coalescedWriter<T extends { id: string }>(pending: Map<string, T>, save: (value: T, token?: DraftFlushToken) => Promise<void>) {
+  const waiting = new Map<string, Promise<void>>(), running = new Map<string, Promise<void>>()
+  return (value: T, token?: DraftFlushToken): Promise<void> => {
+    pending.set(value.id, value)
+    const queued = waiting.get(value.id)
+    if (queued) return queued
+    const write = (running.get(value.id) || Promise.resolve()).catch(() => undefined).then(async () => {
+      waiting.delete(value.id)
+      const latest = pending.get(value.id)!
+      const current = save(latest, token)
+      running.set(value.id, current)
+      try { await current } finally { if (running.get(value.id) === current) running.delete(value.id) }
+      if (pending.get(value.id) === latest) pending.delete(value.id)
+      releaseDraftSaverIfIdle()
+    })
+    waiting.set(value.id, write)
+    return write
+  }
 }
 function changeContractInput(contract: StoryContract, exploration?: ContractExploration) {
   if (initializing.value) return
@@ -430,19 +461,18 @@ function changeContractInput(contract: StoryContract, exploration?: ContractExpl
     exploration: contractExploration.value, manualOutline: '', outlineText: '', updatedAt: new Date().toISOString() }).catch(() => undefined)
 }
 async function flushContractRecovery() { await editorWrite }
-async function queueAttempt(attempt: SkeletonGenerationAttempt, token?: DraftFlushToken) {
-  const snapshot = JSON.parse(JSON.stringify(attempt)) as SkeletonGenerationAttempt
-  pendingAttempts.set(snapshot.id, snapshot)
-  await reconstructionWorkspaceStore.saveCreationRecovery(novelId, { kind: 'attempt', value: snapshot }, token)
-  if (pendingAttempts.get(snapshot.id) === snapshot) pendingAttempts.delete(snapshot.id)
-  if (disposed && !generationBusy.value && !contractExploring.value && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
+// 探索对话的回复在页面关闭后写完时，交给这一页保存（最后打开的那一页）。
+contractExplorationPersisters.set(novelId, exploration => {
+  const contract = contractInput.value || creationDraft.value?.contract
+  if (contract) changeContractInput(contract, exploration)
+})
+const writeAttempt = coalescedWriter(pendingAttempts, (value, token) => reconstructionWorkspaceStore.saveCreationRecovery(novelId, { kind: 'attempt', value }, token))
+const writeEditorDraft = coalescedWriter(pendingEditors, (value, token) => reconstructionWorkspaceStore.saveCreationRecovery(novelId, { kind: 'editor', value }, token))
+function queueAttempt(attempt: SkeletonGenerationAttempt, token?: DraftFlushToken) {
+  return writeAttempt(JSON.parse(JSON.stringify(attempt)) as SkeletonGenerationAttempt, token)
 }
 function queueEditorDraft(draft: CreationEditorDraft, token?: DraftFlushToken) {
-  pendingEditors.set(draft.id, draft)
-  editorWrite = reconstructionWorkspaceStore.saveCreationRecovery(novelId, { kind: 'editor', value: draft }, token).then(() => {
-    if (pendingEditors.get(draft.id) === draft) pendingEditors.delete(draft.id)
-    if (disposed && !generationBusy.value && !contractExploring.value && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
-  }).catch(error => {
+  editorWrite = writeEditorDraft(draft, token).catch(error => {
     if (!disposed) { hasError.value = true; errorMessage.value = '输入暂存失败：' + safeAiErrorMessage(error) }
     throw error
   })
@@ -536,7 +566,7 @@ async function retryRecoverySaves() {
     hasError.value = false; message.success('保留的输入与输出已保存')
   } catch (error) { message.error(safeAiErrorMessage(error)) }
 }
-function cancelGeneration() { abortController?.abort(new DOMException('作者停止生成', 'AbortError')) }
+function cancelGeneration() { (skeletonGeneration.value || outlineGeneration.value)?.controller.abort(new DOMException('作者停止生成', 'AbortError')) }
 
 // Markdown 渲染
 const visibleOutlineContent = computed(() => streamingOutline.value || sanitizeOutlineContent(streamContent.value))
@@ -737,14 +767,25 @@ async function confirmSkeleton() {
 
 
 // 生成中逐个方案先在页面出现：每个方案的 JSON 对象闭合后即可解析，不等整批返回。
-const skeletonGeneration = ref<{ previews: PlotSkeleton[]; chars: number; saving: boolean }>()
 let streamPreviewTimer: ReturnType<typeof setTimeout> | undefined
-function previewStreamedSkeletons(output: string) {
-  if (!skeletonGeneration.value || !novel.value) return
-  skeletonGeneration.value.chars = output.length
-  try { skeletonGeneration.value.previews = recoverPartialSkeletons(novel.value, output, new Date().toISOString()) }
+function previewStreamedSkeletons(run: SkeletonGenerationRun, output: string) {
+  if (!novel.value) return
+  run.chars = output.length
+  try { run.previews = recoverPartialSkeletons(novel.value, output, new Date().toISOString()) }
   catch { /* 预览失败不影响原始输出的保存。 */ }
 }
+// 后台跑完的生成写入了新候选：刷新本页的设定基线，之后的操作不会被误判为「设定已变化」；
+// 大纲是在页面离开期间完成的，就在这里接上结果并切到大纲页。
+watch(generationBusy, (running, wasRunning) => {
+  if (!wasRunning || running || initializing.value) return
+  pageBaseline = reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)
+  const saved = creationDraft.value?.outlineCandidate
+  if (!saved?.content || saved.content === streamContent.value) return
+  streamContent.value = saved.content
+  isDone.value = true
+  viewingSkeleton.value = false
+  if (saved.complete === false) { hasError.value = true; errorMessage.value = '大纲候选未完整生成，请编辑补齐后保存，或手动重新生成' }
+})
 async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode'] = 'generate', parentId?: string) {
   if (disposed || generationBusy.value || contractBusy.value || acceptingOutline.value) return
   if (!novel.value || !creationDraft.value || !contractConfirmed.value || editingContract.value) { message.warning('请先确认作品契约'); return }
@@ -755,7 +796,10 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
   let checkpoint: Promise<void> = Promise.resolve(), checkpointError: unknown
   let timer: ReturnType<typeof setTimeout> | undefined
   let committed = false
-  const controller = new AbortController(); abortController = controller
+  // 不挂到 abortController：离开页面只中断大纲生成，骨架生成继续。
+  const controller = new AbortController()
+  skeletonGenerationRuns.set(novelId, { previews: [], chars: 0, saving: false, controller: markRaw(controller) })
+  const run = skeletonGenerationRuns.get(novelId)!
   const persistAttempt = () => {
     if (!attempt) return Promise.resolve()
     attempt.updatedAt = new Date().toISOString()
@@ -764,9 +808,8 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     return checkpoint
   }
   try {
-    activity = startAiActivity('骨架生成与恢复保存')
-    skeletonGeneration.value = { previews: [], chars: 0, saving: false }
-    generationBusy.value = true; hasError.value = false
+    activity = startAiActivity('生成故事骨架')
+    hasError.value = false
     await editorWrite
     if (pageBaseline !== reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)) throw new Error('作品设定或候选已变化，请核对当前设定后再发起请求；暂存输入仍保留')
     const parent = parentId ? creationDraft.value.skeletonAttempts?.find(item => item.id === parentId) : undefined
@@ -791,13 +834,13 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
         attempt!.output += chunk
         if (!streamPreviewTimer) streamPreviewTimer = setTimeout(() => {
           streamPreviewTimer = undefined
-          previewStreamedSkeletons(attempt!.output)
+          previewStreamedSkeletons(run, attempt!.output)
         }, 250)
         if (!timer) timer = setTimeout(() => { timer = undefined; void persistAttempt().catch(() => undefined) }, 350)
       } })
     clearTimeout(streamPreviewTimer); streamPreviewTimer = undefined
-    previewStreamedSkeletons(attempt.output || response.content)
-    skeletonGeneration.value.saving = true
+    previewStreamedSkeletons(run, attempt.output || response.content)
+    run.saving = true
     clearTimeout(timer); timer = undefined; await checkpoint
     if (checkpointError) throw checkpointError
     if (!attempt.output) attempt.output = response.content
@@ -809,17 +852,16 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     attempt.status = complete ? 'completed' : 'partial'
     await persistAttempt()
     controller.signal.throwIfAborted()
-    if (disposed) throw new DOMException('页面已离开', 'AbortError')
     candidates = candidates.map((item, index) => ({ ...item, id: 'skeleton:' + attempt!.id + ':' + index,
       beats: item.beats.map((beat, beatIndex) => ({ ...beat, id: 'beat:' + attempt!.id + ':' + index + ':' + beatIndex })), complete: complete && item.complete !== false }))
     if (candidates.length) {
       try { await commitCreation({ action: 'skeleton-candidates', candidates, attemptId: attempt.id }, attempt.baseline); committed = true }
       catch (error) { attempt.status = 'conflict'; throw error }
     }
-    if (!complete) { hasError.value = true; errorMessage.value = '部分输出已保留；可明确续作、重试，或恢复后手工补齐并保存。' }
+    if (!complete && !disposed) { hasError.value = true; errorMessage.value = '部分输出已保留；可明确续作、重试，或恢复后手工补齐并保存。' }
   } catch (error) {
     if (attempt) {
-      if (attempt.status !== 'conflict') attempt.status = controller.signal.aborted ? (disposed ? 'interrupted' : 'cancelled') : 'failed'
+      if (attempt.status !== 'conflict') attempt.status = controller.signal.aborted ? 'cancelled' : 'failed'
       attempt.error = safeAiErrorMessage(checkpointError || error, configStore.models.map(item => item.apiKey))
     }
     if (!disposed) { hasError.value = true; errorMessage.value = attempt?.error || safeAiErrorMessage(error) }
@@ -831,9 +873,8 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     } catch (error) { if (!disposed) { hasError.value = true; errorMessage.value = '输出保存未完成，请重试保存：' + safeAiErrorMessage(error) } }
     if (activity) finishAiActivity(activity, checkpointError)
     clearTimeout(streamPreviewTimer); streamPreviewTimer = undefined
-    skeletonGeneration.value = undefined
-    generationBusy.value = false
-    if (disposed && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
+    if (skeletonGenerationRuns.get(novelId) === run) skeletonGenerationRuns.delete(novelId)
+    releaseDraftSaverIfIdle()
   }
 }
 
@@ -857,12 +898,12 @@ async function startGenerate() {
     return
   }
 
-  abortController?.abort()
   editingOutline.value = false
   hasError.value = false
   errorMessage.value = ''
-  abortController = new AbortController()
-  generationBusy.value = true
+  const controller = new AbortController()
+  outlineGenerationRuns.set(novelId, { text: '', controller: markRaw(controller) })
+  const run = outlineGenerationRuns.get(novelId)!
   let generated = ''
   const outlineRequestDraftId = crypto.randomUUID()
   const requestBaseline = pageBaseline
@@ -873,30 +914,27 @@ async function startGenerate() {
   let activity: AiActivity | undefined
 
   try {
-    activity = startAiActivity('大纲生成与草稿保存')
+    activity = startAiActivity('生成大纲')
     await editorWrite
-    abortController.signal.throwIfAborted()
-    if (disposed) return
+    controller.signal.throwIfAborted()
     if (!skeletonConfirmed.value) return
     if (requestBaseline !== reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)) throw new Error('生成前设定发生变化，请重新核对；原有输入已保留')
     const messages = buildOutlinePrompt(novel.value, creationDraft.value)
     messages.push({ role: 'user', content: buildConfirmedSkeletonConstraint(creationDraft.value!) })
     const response = await callAI({
       model, skillTask: 'planning', messages, stream: true, noAutomaticRetry: true,
-      signal: abortController.signal,
+      signal: controller.signal,
       activityParentId: activity.id,
       onChunk: chunk => {
         generated += chunk
-        // Keep the existing candidate visible until a complete replacement is saved.
-        if (!isDone.value) streamingOutline.value = sanitizeOutlineContent(generated)
+        run.text = generated
         if (!outlineCheckpointTimer) outlineCheckpointTimer = setTimeout(() => {
           outlineCheckpointTimer = undefined
-          void saveOutlinePartial().catch(() => abortController?.abort())
+          void saveOutlinePartial().catch(() => controller.abort())
         }, 350)
       },
     })
-    abortController.signal.throwIfAborted()
-    if (disposed) return
+    controller.signal.throwIfAborted()
     const text = sanitizeOutlineContent(generated || response.content)
     if (!text) throw new Error('大纲未返回可用正文（' + structuredOutputDiagnostic(response) + '）')
     const complete = (!response.finishReason || response.finishReason === 'stop') && isOutlineComplete(text)
@@ -904,15 +942,16 @@ async function startGenerate() {
     outlineAccepted = complete
     streamContent.value = text
     isDone.value = true
+    // 离开页面后完成的也记下停在大纲页，回来直接看到结果。
     continueToOutline()
-    if (!complete) {
+    if (!complete && !disposed) {
       hasError.value = true
       errorMessage.value = '大纲候选未完整生成，请编辑补齐后保存，或手动重新生成（' + structuredOutputDiagnostic(response) + '）'
     }
 
 
   } catch (err: any) {
-    if (err.name === 'AbortError') return
+    if (err.name === 'AbortError' || disposed) return
     hasError.value = true
     errorMessage.value = safeAiErrorMessage(err, configStore.models.map(model => model.apiKey)) || '生成失败，请检查 API 配置'
   } finally {
@@ -922,9 +961,8 @@ async function startGenerate() {
       catch (error) { if (!disposed) { hasError.value = true; errorMessage.value = '这部分大纲还没保存成功：' + safeAiErrorMessage(error) } }
     }
     if (activity) finishAiActivity(activity)
-    streamingOutline.value = ''
-    generationBusy.value = false
-    if (disposed && !pendingEditors.size && !pendingAttempts.size) unregisterDraftSaver()
+    if (outlineGenerationRuns.get(novelId) === run) outlineGenerationRuns.delete(novelId)
+    releaseDraftSaverIfIdle()
   }
 }
 
@@ -991,7 +1029,12 @@ onMounted(async () => {
     const contractEditor = creationDraft.value?.editorDrafts?.filter(item => item.surface === 'contract').slice(-1)[0]
     if (contractEditor?.savedAt && contractEditor.exploration) contractExploration.value = JSON.parse(JSON.stringify(contractEditor.exploration))
     if (contractEditor && !contractEditor.savedAt && surface === 'contract') restoreEditorDraft(contractEditor, false)
+    // 探索对话还在后台回复：显示正在写的那份，不把它标成「中断」。
+    const liveExploration = contractExplorationRuns.get(novelId)
+    if (liveExploration) contractExploration.value = JSON.parse(JSON.stringify(liveExploration.state))
     for (const surface of ['skeleton', 'manual-outline', 'outline'] as const) {
+      // 后台还在生成大纲时，它的阶段输出也暂存在这里，不当作作者的未保存修改恢复。
+      if (surface === 'outline' && outlineGeneration.value) continue
       const editor = editors.filter(item => item.surface === surface || !item.surface).slice(-1)[0]
       if (editor && (editor.skeleton || editor.manualOutline || editor.outlineText && editor.outlineText !== text)) restoreEditorDraft(editor, false)
     }
@@ -1004,7 +1047,6 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   disposed = true
-  abortController?.abort()
   titleRequest?.abort()
   if (!pendingSurface && !pendingEditors.size && !pendingAttempts.size && !generationBusy.value && !contractExploring.value) unregisterDraftSaver()
 })

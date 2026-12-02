@@ -13,7 +13,7 @@ const GITEE_STATIC_UPDATE_BASE = undefined
 const { createUpdateHandshake } = require('./updateHandshake.cjs')
 const { createCloudSessionStorage } = require('./cloudSession.cjs')
 const { createProjectKernelHandler, validateBackup } = require('./projectKernelRpc.cjs')
-const { finishWindowClose, approveWindowUnload } = require('./windowClose.cjs')
+const { approveWindowUnload } = require('./windowClose.cjs')
 const { createClipboardWriter } = require('./clipboard.cjs')
 const { createWebSearchProxy } = require('./webSearchProxy.cjs')
 const { macMenuTemplate } = require('./macMenu.cjs')
@@ -69,6 +69,8 @@ let closeRequestId = 0
 let closeSaveFailed = false
 let closeApproval = null
 let closeHandshakeTimer = null
+// 作者已确认退出（或无需确认）后窗口先隐藏，保存与云同步在后台完成再关闭；保存失败时重新显示窗口。
+let closePendingApproval = null
 let recoveryPrepared = false
 let updates = null
 const updateHandshake = createUpdateHandshake(requestId => {
@@ -371,18 +373,21 @@ function clearCloseHandshakeTimer() {
   closeHandshakeTimer = null
 }
 
-function finishCloseHandshake({ requestId, ok, context, error = '' }) {
+function finishCloseHandshake({ requestId, ok, error = '' }) {
   if (!closeHandshakeInFlight || closeSaveFailed || requestId !== closeRequestId) return
   clearCloseHandshakeTimer()
 
   if (ok) {
-    const workflowSmoke = isSmokeTest && process.env.AI_NOVEL_WRITER_SMOKE_WORKFLOW
-    const closed = finishWindowClose(mainWindow, dialog, workflowSmoke ? undefined : context, value => { closeApproval = value })
+    closeApproval = closePendingApproval || 'saved'
+    closePendingApproval = null
     closeHandshakeInFlight = false
-    if (closed && closeApproval && workflowSmoke) setImmediate(() => app.exit(0))
+    mainWindow.close()
+    if (isSmokeTest && process.env.AI_NOVEL_WRITER_SMOKE_WORKFLOW) setImmediate(() => app.exit(0))
     return
   }
 
+  closePendingApproval = null
+  if (!mainWindow.isVisible()) mainWindow.show()
   closeSaveFailed = true
   mainWindow.webContents.send('app:exit-confirm', {
     errorDetail: error || '本地数据保存失败。建议：取消退出，重试保存。',
@@ -393,6 +398,7 @@ function createWindow() {
   closeHandshakeInFlight = false
   closeSaveFailed = false
   closeApproval = null
+  closePendingApproval = null
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -418,15 +424,11 @@ function createWindow() {
     if (closeHandshakeInFlight) return
     closeHandshakeInFlight = true
     const requestId = ++closeRequestId
-    mainWindow.webContents.send('app:before-close', requestId)
-    closeHandshakeTimer = setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      finishCloseHandshake({
-        requestId,
-        ok: false,
-        error: '保存响应超时。',
-      })
-    }, 30_000)
+    // 退出确认在页面里弹出：从任务栏关闭最小化的窗口时先还原，确认框才看得见。
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+    // 冒烟测试由程序关窗，不弹退出确认。
+    mainWindow.webContents.send('app:before-close', requestId, { skipConfirm: Boolean(isSmokeTest && process.env.AI_NOVEL_WRITER_SMOKE_WORKFLOW) })
   })
   mainWindow.webContents.on('will-prevent-unload', event => {
     approveWindowUnload(event, mainWindow, dialog, closeApproval, () => { closeApproval = null })
@@ -1047,11 +1049,26 @@ ipcMain.handle('config:write', async (event, data) => {
 ipcMain.on('app:close-ready', (event, result = {}) => {
   if (!isMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame
     || !isTrustedRendererUrl(event.senderFrame?.url) || !result || typeof result !== 'object') return
-  const context = result.context && {
-    dirty: result.context.dirty === true,
-    inspiration: result.context.inspiration === true,
+  finishCloseHandshake({ requestId: result.requestId, ok: result.ok === true, error: String(result.error || '') })
+})
+
+// 页面里的退出确认有了结果：继续编辑则作废这次关窗；退出则窗口马上隐藏，等保存与云同步完成再关闭。
+ipcMain.on('app:close-decision', (event, result = {}) => {
+  if (!isMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame
+    || !isTrustedRendererUrl(event.senderFrame?.url) || !result || typeof result !== 'object') return
+  if (!closeHandshakeInFlight || closeSaveFailed || result.requestId !== closeRequestId) return
+  if (result.proceed !== true) {
+    closeHandshakeInFlight = false
+    closeRequestId++
+    return
   }
-  finishCloseHandshake({ requestId: result.requestId, ok: result.ok === true, context, error: String(result.error || '') })
+  closePendingApproval = result.confirmed === true ? 'confirmed' : 'saved'
+  mainWindow.hide()
+  const requestId = closeRequestId
+  closeHandshakeTimer = setTimeout(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    finishCloseHandshake({ requestId, ok: false, error: '保存响应超时。' })
+  }, 30_000)
 })
 
 ipcMain.on('app:exit-choice', (event, confirmed) => {

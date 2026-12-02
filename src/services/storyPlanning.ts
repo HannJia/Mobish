@@ -7,12 +7,13 @@ import { bindStoryProposalSource } from './storyProposalSource'
 import type { ModelConfig } from '@/stores/config'
 import type {
   Chapter, ChapterPlan, ChapterPlanHorizon, Novel, StoryStateProposal,
-  StoryArcType, StoryStateProposalField, StoryStateTargetType,
+  StoryArcType, StoryStateProposalField, StoryStateTargetType, Volume,
 } from '@/types/novel'
 import { callAI } from '@/services/ai'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
-import { assertStructuredOutputComplete } from './aiDiagnostics'
+import { assertStructuredOutputComplete, validateStructuredJson } from './aiDiagnostics'
+import { volumeChapterRanges } from './volumeParsing'
 
 export type ChapterPlanDraft = Omit<ChapterPlan, 'id' | 'createdAt' | 'updatedAt'>
 export type StoryStateProposalDraft = Omit<StoryStateProposal, 'id' | 'status' | 'createdAt' | 'updatedAt'>
@@ -275,6 +276,107 @@ ${JSON.stringify(targets)}
   const drafts = normalizeChapterPlanDrafts(novel, Array.isArray(rawPlans) ? rawPlans : [])
   if (!drafts.some(plan => plan.horizon === 'next')) throw new Error('模型没有返回可用的下一章计划')
   return drafts
+}
+
+export function missingVolumeChapterIndexes(novel: Novel, volumeId: string): number[] {
+  const range = volumeChapterRanges(novel.volumes).find(item => item.volumeId === volumeId)
+  if (!range) return []
+  const covered = new Set((novel.chapterPlans || [])
+    .filter(plan => plan.status !== 'archived' && plan.targetChapterStart === (plan.targetChapterEnd ?? plan.targetChapterStart))
+    .map(plan => plan.targetChapterStart))
+  const missing: number[] = []
+  for (let index = range.start; index < range.endExclusive; index += 1) {
+    if (!covered.has(index)) missing.push(index)
+  }
+  return missing
+}
+
+export async function generateVolumeChapterPlanDrafts(
+  novel: Novel, volume: Volume, model: ModelConfig, storyMemories: StoryMemoryRecord[] = [],
+  onProgress?: (completed: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<{ drafts: ChapterPlanDraft[]; missing: number; error?: unknown }> {
+  novel = withCurrentStoryEntities(novel)
+  const range = volumeChapterRanges(novel.volumes).find(item => item.volumeId === volume.id)
+  if (!range || range.endExclusive <= range.start) throw new Error('请先保存本卷的计划章数')
+  const requested = missingVolumeChapterIndexes(novel, volume.id)
+  const drafts: ChapterPlanDraft[] = []
+  const batchSize = Math.max(1, Math.min(8, Math.floor((model.maxTokens || 4096) / 500)))
+  const nextChapter = nextWritableChapterIndex(novel)
+  const targets = planningTargets(novel)
+  const arcIds = new Set(targets.arcs.map(arc => arc.id))
+  const eventIds = new Set(targets.events.map(event => event.id))
+  const knowledgeContext = buildBoundKnowledgeContext(novel, `${novel.title}\n${volume.title}\n${volume.summary}\n${volume.keyTurningPoints}`, 10, 900)
+  const existing = (novel.chapterPlans || []).filter(plan => plan.status !== 'archived'
+    && plan.targetChapterStart >= range.start && plan.targetChapterStart < range.endExclusive)
+  const recentChapters = novel.chapters.filter(chapter => chapter.content.trim() && chapter.chapterIndex < range.endExclusive)
+    .slice(-5).map(chapter => `第${chapter.chapterIndex + 1}章 ${chapter.title}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 360)}`).join('\n')
+  onProgress?.(0, requested.length)
+  for (let offset = 0; offset < requested.length; offset += batchSize) {
+    const batch = requested.slice(offset, offset + batchSize)
+    const requestedSet = new Set(batch)
+    const context = [...existing, ...drafts].sort((a, b) => a.targetChapterStart - b.targetChapterStart)
+    const preceding = context.filter(plan => plan.targetChapterStart < batch[0]).slice(-5)
+    const following = context.filter(plan => plan.targetChapterStart >= batch[0]).slice(0, 3)
+    const nearby = [...preceding, ...following].map(plan => `第${plan.targetChapterStart + 1}章起 ${plan.title}：${compact(plan.summary || plan.objective, 240)}`).join('\n')
+    try {
+      const result = await callAI({
+        model, skillTask: 'planning', maxTokens: model.maxTokens, signal,
+        messages: [{
+          role: 'system',
+          content: `你是长篇小说的章节策划编辑，按已保存的本卷大纲生成逐章细纲。只输出严格 JSON。\n\n${knowledgeContext}`,
+        }, {
+          role: 'user',
+          content: `为《${novel.title}》第 ${volume.volumeIndex + 1} 卷《${volume.title}》生成本卷逐章章纲。
+本卷范围：第 ${range.start + 1}–${range.endExclusive} 章（全书章号，从 1 开始）。
+本批必须逐章生成：${batch.map(index => index + 1).join('、')}。每个指定章号恰好一条，不跨卷、不合并、不重排章号。给出章目标、剧情推进与 3–6 个可写作的节拍，依次落实本卷转折和收束。
+
+【本卷大纲】
+主题：${volume.theme}
+剧情：${volume.summary}
+转折：${volume.keyTurningPoints}
+角色变化：${volume.characterChanges}
+
+【总纲】（仅用作本卷的上下文）
+${novel.outline.slice(0, 6000)}
+
+【相关已写章节】${recentChapters || '暂无'}
+【相邻章纲】${nearby || '暂无'}
+${formatStoryMemoryContext(novel, storyMemories, batch[0], 2000)}
+
+【可关联目标】${JSON.stringify(targets)}
+输出 {"plans":[{"targetChapterStart":${batch[0] + 1},"targetChapterEnd":${batch[0] + 1},"title":"章节标题","objective":"本章目标","summary":"冲突、推进与变化","beats":["节拍"],"relatedArcIds":[],"relatedEventIds":[]}]}。`,
+        }],
+      })
+      assertStructuredOutputComplete(result, '本卷章纲')
+      validateStructuredJson(result.content, '本卷章纲')
+      const parsed = parseAiJsonObject<{ plans?: AiPlan[] }>(result.content)
+      for (const raw of Array.isArray(parsed?.plans) ? parsed.plans : []) {
+        if (!raw || typeof raw !== 'object') continue
+        const index = Number(raw.targetChapterStart) - 1
+        if (!requestedSet.has(index) || Number(raw.targetChapterEnd) - 1 !== index) continue
+        const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 120) : ''
+        const summary = typeof raw.summary === 'string' ? raw.summary.trim().slice(0, 1200) : ''
+        const objective = typeof raw.objective === 'string' ? raw.objective.trim().slice(0, 600) : ''
+        const beats = stringList(raw.beats)
+        if (!title || !(objective || summary) || !beats.length) continue
+        requestedSet.delete(index)
+        drafts.push({
+          title, objective: objective || summary.slice(0, 600), summary, beats,
+          horizon: index === nextChapter ? 'next' : 'near',
+          targetChapterStart: index, targetChapterEnd: index,
+          relatedArcIds: stringList(raw.relatedArcIds).filter(id => arcIds.has(id)),
+          relatedEventIds: stringList(raw.relatedEventIds).filter(id => eventIds.has(id)),
+          status: 'planned', source: 'ai',
+        })
+      }
+      onProgress?.(drafts.length, requested.length)
+    } catch (error) {
+      if (signal?.aborted || !drafts.length) throw error
+      return { drafts, missing: requested.length - drafts.length, error }
+    }
+  }
+  return { drafts, missing: requested.length - drafts.length }
 }
 
 function currentTargetValue(novel: Novel, raw: AiProposal): {

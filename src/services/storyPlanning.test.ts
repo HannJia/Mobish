@@ -4,7 +4,7 @@ import * as ai from '@/services/ai'
 import type { ModelConfig } from '@/stores/config'
 import type { Chapter, Novel } from '@/types/novel'
 import {
-  formatChapterPlanContext, generateChapterPlanDrafts, normalizeChapterPlanDrafts, normalizeStoryArcDrafts, normalizeStoryPromiseDrafts, normalizeStoryStateProposalDrafts,
+  formatChapterPlanContext, generateChapterPlanDrafts, generateVolumeChapterPlanDrafts, normalizeChapterPlanDrafts, normalizeStoryArcDrafts, normalizeStoryPromiseDrafts, normalizeStoryStateProposalDrafts,
 } from '@/services/storyPlanning'
 
 function createNovel(): Novel {
@@ -30,6 +30,46 @@ function createNovel(): Novel {
 }
 
 describe('chapter planning', () => {
+  it('only returns unique single-chapter plans inside the requested batch and volume', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    const volume = { id: 'first', volumeIndex: 0, title: '码头', theme: '追查', summary: '寻找凭证', keyTurningPoints: '账簿被调换', characterChanges: '', estimatedChapters: 40, estimatedWordCount: 10 }
+    const next = { ...volume, id: 'second', volumeIndex: 1, title: '灯塔', estimatedChapters: 10 }
+    novel.volumes = [volume, next]
+    const plan = (start: number, end = start) => ({
+      horizon: 'next', title: `章纲 ${start}`, objective: '找到来源', beats: ['收到信号'],
+      targetChapterStart: start, targetChapterEnd: end,
+    })
+    let omitChapter = 0
+    const request = vi.spyOn(ai, 'callAI').mockImplementation(async ({ messages }) => {
+      const prompt = messages[1].content
+      const batch = /本批必须逐章生成：([\d、]+)/.exec(String(prompt))![1].split('、').map(Number)
+      const rows = [plan(500), plan(batch[0], batch[0] + 1), ...batch.map(index => plan(index)), plan(batch[0])]
+      return { content: JSON.stringify({ plans: rows.filter(row => row.targetChapterStart !== omitChapter) }), finishReason: 'stop' }
+    })
+    try {
+      const model = { maxTokens: 4096 } as ModelConfig
+      const first = await generateVolumeChapterPlanDrafts(novel, volume, model)
+      expect(first.missing).toBe(0)
+      expect(first.drafts.map(draft => draft.targetChapterStart + 1)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1))
+      expect(first.drafts.every(draft => draft.targetChapterEnd === draft.targetChapterStart)).toBe(true)
+      expect(request).toHaveBeenCalledTimes(5)
+      expect(request.mock.calls[0][0].messages[1].content).toContain('转折：账簿被调换')
+      omitChapter = 45
+      const second = await generateVolumeChapterPlanDrafts(novel, next, model)
+      expect(second.missing).toBe(1)
+      expect(second.drafts.map(draft => draft.targetChapterStart + 1)).toEqual([41, 42, 43, 44, 46, 47, 48, 49, 50])
+      expect(request.mock.calls[5][0].messages[1].content).toContain('本卷范围：第 41–50 章')
+      novel.chapterPlans = [...first.drafts, ...second.drafts].map((draft, index) => ({ ...draft,
+        id: `plan-${index}`, createdAt: novel.createdAt, updatedAt: novel.updatedAt }))
+      omitChapter = 0
+      const filled = await generateVolumeChapterPlanDrafts(novel, next, model)
+      expect(filled.missing).toBe(0)
+      expect(filled.drafts.map(draft => draft.targetChapterStart + 1)).toEqual([45])
+      expect(request.mock.lastCall?.[0].messages[1].content).toContain('本批必须逐章生成：45。')
+    } finally { request.mockRestore() }
+  })
+
   it.each([8192, 800])('uses the configured output budget of %i and rejects incomplete plans', async maxTokens => {
     setActivePinia(createPinia())
     const request = vi.spyOn(ai, 'callAI').mockResolvedValueOnce({ content: '{"plans":[]}', finishReason: 'length' })

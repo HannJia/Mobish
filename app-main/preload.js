@@ -47,16 +47,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('app:before-update', listener)
     return () => ipcRenderer.removeListener('app:before-update', listener)
   },
-  onBeforeClose: (callback) => {
-    const listener = (_event, requestId) => {
-      Promise.resolve()
-        .then(callback)
-        .then(context => ipcRenderer.send('app:close-ready', { requestId, ok: true, context }))
-        .catch((error) => ipcRenderer.send('app:close-ready', {
-          requestId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        }))
+  // decide 在软件内弹出退出确认并报告结果（主进程据此隐藏窗口或作废这次关窗），选择退出后 callback 再保存。
+  onBeforeClose: (callback, decide) => {
+    const listener = (_event, requestId, options = {}) => {
+      Promise.resolve(decide && !options.skipConfirm ? decide() : { proceed: true, confirmed: true })
+        .then(decision => {
+          ipcRenderer.send('app:close-decision', { requestId, proceed: decision.proceed === true, confirmed: decision.confirmed === true })
+          if (decision.proceed !== true) return
+          return Promise.resolve().then(callback)
+            .then(() => ipcRenderer.send('app:close-ready', { requestId, ok: true }))
+            .catch((error) => ipcRenderer.send('app:close-ready', {
+              requestId,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }))
+        })
     }
     ipcRenderer.on('app:before-close', listener)
     return () => ipcRenderer.removeListener('app:before-close', listener)

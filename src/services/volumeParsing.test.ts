@@ -21,6 +21,35 @@ describe('shared volume parsing', () => {
     expect(volumes[1].summary).not.toContain('全书共200')
   })
 
+  it('reads a volume suggestion table, one volume per row, as in the reported outline', () => {
+    const volumes = parseVolumesFromText(`## 一句话概括
+作者改写的概括
+## 分卷建议
+建议 8 卷、440 章。章号用于规划事件先后。
+| 卷次 | 主题 | 章段与关键事件 | 卷末落点 |
+| --- | --- | --- | --- |
+| **第一卷《后勤那一栏》** | 第一次为自己开条件 | **第1-55章，55章。** 开篇落在报名和让位。 | 他已经进了组。 |
+| 第二卷《禁令不算战术》 | 合作冲突扩展到站队压力 | 第56-115章，60章。在共同推进项目时……<br>后段让林昭承受代价。 | 他打算走一遍退队流程。 |
+## 预估总字数分配
+全书约 100 万字。`)
+    expect(volumes).toHaveLength(2)
+    expect(volumes[0]).toMatchObject({ title: '后勤那一栏', sourceVolumeNumber: 1, theme: '第一次为自己开条件', estimatedChapters: 55 })
+    expect(volumes[0].summary).toContain('开篇落在报名和让位')
+    expect(volumes[0].summary).toContain('收束：他已经进了组')
+    expect(volumes[1]).toMatchObject({ title: '禁令不算战术', estimatedChapters: 60 })
+    expect(volumes[1].summary).toContain('后段让林昭承受代价')
+    expect(volumes[1].summary).not.toContain('全书约')
+  })
+
+  it('treats a chapter range as numbering, using its length only when no count is given', () => {
+    expect(parseVolumeEstimates('第56-115章，60章。')).toMatchObject({ estimatedChapters: 60 })
+    expect(parseVolumeEstimates('第116～170章')).toMatchObject({ estimatedChapters: 55 })
+  })
+
+  it('leaves tables without volume rows as ordinary text', () => {
+    expect(parseVolumesFromText('## 主要角色表\n| 角色 | 身份 |\n| --- | --- |\n| 林昭 | 后勤 |')).toEqual([])
+  })
+
   it('handles title estimates, raw word counts and missing values', () => {
     expect(parseVolumeEstimates('第一卷（约67章）（约15万字）')).toEqual({ estimatedChapters: 67, estimatedWordCount: 15 })
     expect(parseVolumesFromText('第一卷（约67章）（约15万字）')[0]).toMatchObject({ sourceVolumeNumber: 1, estimatedChapters: 67, estimatedWordCount: 15 })

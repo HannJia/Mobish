@@ -857,7 +857,7 @@ describe('inspiration search controls', () => {
     wrapper.unmount()
   })
 
-  it.each(['停止', '退出灵感', '卸载'] as const)('%s cancels and rejects a late search reply', async action => {
+  it('停止 cancels and rejects a late search reply', async () => {
     let finish!: (result: { content: string }) => void
     vi.mocked(chatInspiration).mockImplementation(() => new Promise(resolve => { finish = resolve }))
     const wrapper = mountChat()
@@ -865,17 +865,58 @@ describe('inspiration search controls', () => {
     await wrapper.find('textarea').setValue('查背景')
     await button(wrapper, '发送').trigger('click')
     const signal = vi.mocked(chatInspiration).mock.calls[0][2]
-    if (action === '停止') await button(wrapper, '停止').trigger('click')
-    else if (action === '退出灵感') await wrapper.setProps({ active: false })
-    else wrapper.unmount()
+    await button(wrapper, '停止').trigger('click')
     expect(signal.aborted).toBe(true)
     finish({ content: '不应出现的旧回复' })
     await flushPromises()
     expect(wrapper.emitted('apply')).toBeUndefined()
-    if (action !== '卸载') {
-      expect(wrapper.text()).not.toContain('不应出现的旧回复')
+    expect(wrapper.text()).not.toContain('不应出现的旧回复')
+    wrapper.unmount()
+  })
+
+  it.each(['退出灵感', '卸载'] as const)('%s keeps the reply running and saves it into the session', async action => {
+    let finish!: (result: { content: string }) => void
+    vi.mocked(chatInspiration).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountChat()
+    await wrapper.find('textarea').setValue('查背景')
+    await button(wrapper, '发送').trigger('click')
+    await flushPromises()
+    const signal = vi.mocked(chatInspiration).mock.calls[0][2]
+    if (action === '退出灵感') await wrapper.setProps({ active: false })
+    else wrapper.unmount()
+    expect(signal.aborted).toBe(false)
+    finish({ content: '离开后写完的回复' })
+    await flushPromises()
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    const session = useInspirationSessionsStore().sessions[0]
+    expect(session.messages.map(item => item.content)).toEqual(['查背景', '离开后写完的回复'])
+    if (action === '退出灵感') {
+      await wrapper.setProps({ active: true }); await flushPromises()
+      expect(wrapper.text()).toContain('离开后写完的回复')
       wrapper.unmount()
     }
+  })
+
+  it('a reopened chat shows the reply still running and then the finished reply', async () => {
+    let finish!: (result: { content: string }) => void
+    vi.mocked(chatInspiration).mockImplementation((_model, _messages, _signal, onChunk) => {
+      onChunk?.('正在写的回复')
+      return new Promise(resolve => { finish = resolve })
+    })
+    const wrapper = mountChat()
+    await wrapper.find('textarea').setValue('结局怎么写')
+    await button(wrapper, '发送').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    const reopened = mountChat()
+    await flushPromises()
+    expect(reopened.find('[data-streaming-assistant]').text()).toContain('正在写的回复')
+    expect(button(reopened, '停止').exists()).toBe(true)
+    finish({ content: '回来后看到的完整回复' })
+    await flushPromises()
+    expect(reopened.find('[data-streaming-assistant]').exists()).toBe(false)
+    expect(reopened.text()).toContain('回来后看到的完整回复')
+    reopened.unmount()
   })
 
   it('surfaces unsupported search errors without changing the switch or silently retrying', async () => {

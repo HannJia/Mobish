@@ -248,4 +248,29 @@ describe('volume planning persistence and request baselines', () => {
     expect(novel.volumes[1].title).toBe('渡船大单')
     expect(wrapper.find('.volume-detail-panel').text()).toContain('老街的夏天')
   })
+
+  it('keeps planning volumes after leaving the page, shows progress when reopened, and saves the result', async () => {
+    const { novel } = setup()
+    let finish!: () => void
+    let signal!: AbortSignal
+    vi.mocked(callAI).mockImplementationOnce((opts: any) => new Promise(resolve => {
+      signal = opts.signal
+      opts.onChunk('## 第1卷《离开后》\n**主题**：继续\n')
+      finish = () => { opts.onChunk('**剧情概要**：页面离开后完成\n**预估章节数和字数**：约12章，约3万字'); resolve({ content: '', finishReason: 'stop' }) }
+    }))
+    await button('AI 重新规划全部').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    expect(signal.aborted).toBe(false)
+
+    wrapper = shallowMount(VolumeOutline, { global: { renderStubDefaultSlot: true } })
+    await flushPromises()
+    expect(wrapper.findAll('.volc')).toHaveLength(1)
+    expect(wrapper.find('.volume-detail-panel').text()).toContain('离开后')
+    finish()
+    await flushPromises()
+    expect(novel.volumes).toHaveLength(1)
+    expect(novel.volumes[0].summary).toContain('页面离开后完成')
+    expect(wrapper.findAll('.volc.pending')).toHaveLength(0)
+  })
 })

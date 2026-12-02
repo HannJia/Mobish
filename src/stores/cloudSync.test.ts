@@ -5,7 +5,7 @@ import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
 import { useInspirationSessionsStore } from './inspirationSessions'
 import { parseInspirationSession } from '@/services/inspirationSessions'
-import { useCloudSyncStore } from './cloudSync'
+import { AUTO_SYNC_INTERVAL_MS, AUTO_SYNC_MIN_GAP_MS, useCloudSyncStore } from './cloudSync'
 import { canonicalJson, emptySyncState, hashKnowledgeMergeFields, hashPayload, projectDocuments, type CloudRecord } from '@/services/cloudSyncModel'
 import { captureProjectSnapshot } from '@/services/projectSnapshot'
 import { cloudPreferencesBusy } from '@/services/appLifecycle'
@@ -421,10 +421,32 @@ describe('云同步状态机', () => {
   it('drains a scheduled sync on close without leaving another timer to fire', async () => {
     await loginAndEnable()
     memory.requests = []
+    vi.setSystemTime(Date.now() + AUTO_SYNC_MIN_GAP_MS)
     sync.schedule()
     await sync.flushBeforeClose()
     await vi.advanceTimersByTimeAsync(1000)
     expect(memory.requests.map(item => item.path)).toEqual(['sync/manifest?include=inspiration'])
+  })
+  it('does not start another automatic sync within a minute of the last one, but a manual sync still runs', async () => {
+    await loginAndEnable()
+    memory.requests = []
+    sync.schedule()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(memory.requests).toEqual([])
+    await sync.syncNow()
+    expect(memory.requests.map(item => item.path)).toEqual(['sync/manifest?include=inspiration'])
+    memory.requests = []
+    await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS + 1000)
+    expect(memory.requests.map(item => item.path)).toEqual(['sync/manifest?include=inspiration'])
+  })
+  it('records the sync time while local works the author has not opted in stay pending', async () => {
+    const book = addBook()
+    await sync.authenticate('login', 'owner', 'fixture-password')
+    await sync.setEnabled(true)
+    expect(sync.pendingUploads.map(item => item.key)).toEqual(['novel:' + book.id])
+    expect(sync.state.lastSync).toBeTruthy()
+    expect(sync.statusText).toBe('1 项本机内容待确认上传')
+    expect(memory.records.has('novel:' + book.id)).toBe(false)
   })
   it('waits for an in-flight account operation before checking whether sync is enabled', async () => {
     await loginAndEnable()

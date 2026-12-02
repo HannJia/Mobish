@@ -41,6 +41,8 @@
     <button class="top-save" data-guide="write.save" type="button" :disabled="session.saving.value || locked" aria-label="保存正文" @click="save"><i :class="session.saved.value ? 'ok' : 'warn'" />{{ session.saving.value ? '保存中…' : session.saved.value ? '已保存' : '未保存' }}</button>
   </Teleport>
   <Teleport defer to="#v3-view-tools">
+    <button v-if="session.novel.value" type="button" class="m-btn sm" :disabled="busy" @click="bookStyleOpen = true"
+      :title="session.novel.value.writingStyle.styleBinding?.name || '设置本书文风'">当前文风<span v-if="session.novel.value.writingStyle.styleBinding"> · {{ session.novel.value.writingStyle.styleBinding.name }}</span></button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': sideOpen && !focused }" title="目录" aria-label="切换目录" :aria-pressed="sideOpen && !focused" @click="toggleSide"><V3Icon name="sideL" /></button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': deskOpen && !focused }" title="案头" aria-label="切换案头" :aria-pressed="deskOpen && !focused" @click="toggleDesk"><V3Icon name="sideR" /></button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': focused }" title="专注（Esc 退出）" aria-label="切换专注模式" :aria-pressed="focused" @click="focused = !focused"><V3Icon name="expand" /></button>
@@ -217,7 +219,9 @@
           @click="onMarkClick('f:' + finding.id)" @keydown.enter.self.prevent="onMarkClick('f:' + finding.id)" @keydown.space.self.prevent="onMarkClick('f:' + finding.id)">
           <div class="finding-head"><span class="m-tag" :class="findingTagClass(finding.severity)">{{ severityLabel[finding.severity] }}</span><span class="finding-type">{{ findingTypeLabel[finding.type] }}</span><span class="finding-loc m-num">{{ anyFindingAnchor(finding) ? `字 ${anyFindingAnchor(finding)!.start}` : '本章' }}</span></div>
           <strong class="finding-title">{{ finding.title }}</strong>
-          <small v-if="!isCurrentFinding(finding) && isOpenFinding(finding)" class="finding-stale">{{ relocatedAnchor(finding) ? '正文已改，这段未动 · 待重审' : '所在段落已改 · 待重审' }}</small>
+          <small v-if="!isCurrentFinding(finding) && isOpenFinding(finding)" class="finding-stale">
+            {{ findingEvidence(finding) && !anyFindingAnchor(finding) ? '需复核 · 原文位置已变化' : '需复核' }}
+          </small>
           <small v-else-if="!isCurrentFinding(finding)" class="finding-stale">上一版正文的记录</small>
           <p v-if="findingEvidence(finding)" class="finding-quote">“{{ findingEvidence(finding) }}”</p>
           <div v-if="selectedFindingId === finding.id" class="finding-detail">
@@ -225,14 +229,11 @@
             <div v-if="finding.suggestedFix" class="finding-suggestion">{{ finding.suggestedFix }}</div>
           </div>
           <div class="finding-actions" v-if="isCurrentFinding(finding) && isOpenFinding(finding)">
-            <button v-if="findingAnchor(finding)" class="m-btn xs pri" type="button" :disabled="busy || locked" @click.stop="generateFindingRevision(finding)"><V3Icon name="spark" size="s" />修改候选</button>
-            <button class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'accepted')">已处理</button>
-            <button class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'intentional')">有意设计</button>
-            <button class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'deferred')">延后</button>
-          </div>
-          <div class="finding-actions" v-else-if="relocatedAnchor(finding)">
-            <button class="m-btn xs pri" type="button" :disabled="busy || locked" @click.stop="generateFindingRevision(finding)"><V3Icon name="spark" size="s" />修改候选</button>
-            <span class="finding-hint">重审后可标记处理</span>
+            <button v-if="localFindingRange(session.content.value, finding)" class="m-btn xs pri" type="button" :disabled="busy || locked" @click.stop="openReviewReplacement(finding)">采纳修改</button>
+            <button v-else-if="findingAnchor(finding)" class="m-btn xs pri" type="button" :disabled="busy || locked" @click.stop="generateFindingRevision(finding)"><V3Icon name="spark" size="s" />修改候选</button>
+            <button v-if="session.workflow.value?.reviewCurrent" class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'accepted')">已处理</button>
+            <button v-if="session.workflow.value?.reviewCurrent" class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'intentional')">有意设计</button>
+            <button v-if="session.workflow.value?.reviewCurrent" class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'deferred')">延后</button>
           </div>
         </article>
         <pre v-if="ai.reviewReport.value" class="review-report">{{ ai.reviewReport.value }}</pre>
@@ -343,6 +344,16 @@
     </template>
     <button type="button" @click="openSampleStyle">提炼写法</button>
   </div>
+  <V3Modal v-if="reviewReplacement" :show="true" title="采纳审校修改" :closable="!busy" @update:show="reviewReplacement = undefined">
+    <blockquote>{{ reviewReplacement.quote }}</blockquote>
+    <p v-if="reviewReplacement.suggestion">{{ reviewReplacement.suggestion }}</p>
+    <V3Field label="替换正文"><V3Input v-model:value="reviewReplacement.text" type="textarea" :rows="4" :disabled="busy" /></V3Field>
+    <template #footer>
+      <button class="m-btn" type="button" :disabled="busy" @click="reviewReplacement = undefined">取消</button>
+      <button class="m-btn zhu" type="button" :disabled="busy || reviewReplacement.text === reviewReplacement.quote" @click="confirmReviewReplacement">采纳入正文</button>
+    </template>
+  </V3Modal>
+  <BookStyleDialog v-if="bookStyleOpen && session.novel.value" :book="session.novel.value" @close="bookStyleOpen = false" />
   <SampleStyleDialog v-if="styleSample" :novel-id="styleSample.novelId" :sample="styleSample.text" :previous-rules="styleSample.previousRules"
     @close="styleSample = undefined" @saved="finishSampleStyle" />
   <button v-if="focused" type="button" class="focus-hint" @click="focused = false">专注模式 · 按 Esc 退出</button>
@@ -416,6 +427,11 @@ import { writeCommand } from '../shell'
 import { useMessage } from '../feedback'
 import { MAX_STYLE_SAMPLE_LENGTH } from '@/services/sampleStyle'
 import SampleStyleDialog from './SampleStyleDialog.vue'
+import BookStyleDialog from '@/v3/style/BookStyleDialog.vue'
+import V3Modal from '@/v3/components/V3Modal.vue'
+import V3Field from '@/v3/components/form/V3Field.vue'
+import V3Input from '@/v3/components/form/V3Input.vue'
+import { canUseReviewFinding, localFindingRange } from '@/services/reviewFindingCarry'
 import InsertTermPanel from './InsertTermPanel.vue'
 import QuickNotesDialog from '../components/QuickNotesDialog.vue'
 import { collectCodexTerms } from './codexTerms'
@@ -605,6 +621,8 @@ const findingTypeLabel: Record<ReviewFinding['type'], string> = {
 }
 const reviewFilter = ref<'all' | 'open' | 'blocker' | 'warning' | 'suggestion' | 'foreshadowing'>('all')
 const selectedFindingId = ref('')
+const bookStyleOpen = ref(false)
+const reviewReplacement = ref<{ id: string; version: string; content: string; quote: string; start: number; end: number; text: string; suggestion?: string }>()
 const candidateTypeLabel: Record<CandidateChange['type'], string> = { fact: '事实', state: '状态', relationship: '关系', timeline: '时间', plotline: '情节线', foreshadowing: '伏笔', knowledge: '知情', event_causality: '因果' }
 const chapters = computed(() => [...(session.novel.value?.chapters || [])].sort((a, b) => a.chapterIndex - b.chapterIndex))
 const chapterGroups = computed(() => {
@@ -703,11 +721,11 @@ const deskReview = computed(() => deriveDeskReview({ signature: session.reviewSi
   coverage: reviewCoverage.value, reviewCurrent: session.workflow.value?.reviewCurrent === true,
   running: ai.reviewBusy.value, hasPreviousReview: !!session.latestReview.value || session.findings.value.length > 0 }))
 function isCurrentFinding(finding: ReviewFinding) {
-  return session.workflow.value?.reviewCurrent === true && finding.status !== 'stale' && finding.sourceVersionId === session.contentVersion.value
+  return !session.stale.value && canUseReviewFinding(finding, session.contentVersion.value, session.reviewSourceVersion.value, session.workflow.value?.reviewCurrent === true)
 }
 function isOpenFinding(finding: ReviewFinding) { return finding.status === 'open' || finding.status === 'deferred' }
 const currentFindings = computed(() => session.findings.value.filter(isCurrentFinding))
-const openFindings = computed(() => currentFindings.value.filter(isOpenFinding))
+const openFindings = computed(() => session.findings.value.filter(isOpenFinding))
 const anchoredFindings = computed(() => anchorFindings(session.content.value, currentFindings.value))
 function findingAnchor(finding: ReviewFinding) { return anchoredFindings.value.find(item => item.finding.id === finding.id)?.anchor }
 // 正文或依据改动后，上一轮仍待处理的批注按引文重新定位；记录本身不改，重审前不能标记处理。
@@ -799,14 +817,14 @@ const canSubmitCompletion = computed(() => !!session.workflow.value?.primary && 
   : session.workflow.value.length.status === 'within' && session.storyTime.value?.known === true && !revisionViews.value.length))
 const visibleFindings = computed(() => session.findings.value.filter(finding => {
   if (reviewFilter.value === 'all') return true
+  if (reviewFilter.value === 'open') return isOpenFinding(finding)
   if (!isCurrentFinding(finding)) return false
-  if (reviewFilter.value === 'open') return finding.status === 'open' || finding.status === 'deferred'
   if (reviewFilter.value === 'foreshadowing') return finding.type === 'foreshadowing'
   return finding.severity === reviewFilter.value
 }))
 const reviewFilters = computed(() => [
   { id: 'all' as const, label: '全部', count: session.findings.value.length },
-  { id: 'open' as const, label: '待处理', count: currentFindings.value.filter(item => item.status === 'open' || item.status === 'deferred').length },
+  { id: 'open' as const, label: '待处理', count: openFindings.value.length },
   { id: 'blocker' as const, label: '阻塞', count: currentFindings.value.filter(item => item.severity === 'blocker').length },
   { id: 'warning' as const, label: '警告', count: currentFindings.value.filter(item => item.severity === 'warning').length },
   { id: 'suggestion' as const, label: '建议', count: currentFindings.value.filter(item => item.severity === 'suggestion').length },
@@ -1177,6 +1195,23 @@ async function runDecision(action: () => Promise<unknown>, lockBody = false) {
   finally { decisionBusy.value = false; bodyBusy.value = false }
 }
 async function resolveFinding(finding: ReviewFinding, status: 'accepted' | 'intentional' | 'deferred') { await runDecision(() => ai.resolveFinding(finding, status)) }
+function openReviewReplacement(finding: ReviewFinding) {
+  const content = session.content.value
+  const range = localFindingRange(content, finding)
+  if (!range || !isCurrentFinding(finding)) return
+  reviewReplacement.value = { ...range, id: finding.id, version: session.reviewSourceVersion.value, content,
+    text: finding.replacementText || range.quote, suggestion: finding.suggestedFix }
+}
+async function confirmReviewReplacement() {
+  const edit = reviewReplacement.value
+  if (!edit) return
+  await runDecision(async () => {
+    if (await session.acceptReviewReplacement(edit.id, edit.version, edit.content, edit.text, edit.start, edit.end)) {
+      reviewReplacement.value = undefined
+      ai.statusText.value = '已采纳修改。处理完其余建议后，可发起全章审校。'
+    }
+  }, true)
+}
 async function acceptCandidate(candidate: CandidateChange) { await runDecision(async () => { await ai.acceptCandidate(candidate); activeTab.value = pendingCandidates.value.length ? 'candidate' : 'memory' }) }
 function editCandidate(candidate: CandidateChange) {
   editingCandidate.value = JSON.parse(JSON.stringify(candidate)); editingDecisionVersion.value = session.reviewSourceVersion.value

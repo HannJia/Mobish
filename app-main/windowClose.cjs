@@ -1,10 +1,11 @@
-function closeDialogOptions({ dirty, inspiration }) {
+// 点窗口 X 的退出确认在页面里弹出（src/services/windowClose.ts 的 decideWindowClose）。
+// 这里只剩最后一道保护：书架等无需确认的页面关窗时，若页面仍拦下卸载，用系统框问一次。
+function dirtyUnloadDialogOptions() {
   return {
     type: 'warning',
     title: '退出墨笔生花？',
-    message: dirty ? '当前页面还有未保存的修改。' : '确定退出墨笔生花吗？',
-    ...(dirty ? { detail: '继续退出会丢弃这些修改。已保存的灵感对话和输入框草稿可从历史会话恢复。' }
-      : inspiration ? { detail: '灵感对话草稿已保存，可从「历史会话」找回。' } : {}),
+    message: '当前页面还有未保存的修改。',
+    detail: '继续退出会丢弃这些修改。已保存的灵感对话和输入框草稿可从历史会话恢复。',
     buttons: ['继续编辑', '退出'],
     defaultId: 0,
     cancelId: 0,
@@ -12,20 +13,15 @@ function closeDialogOptions({ dirty, inspiration }) {
   }
 }
 
-function finishWindowClose(window, dialog, context, approve) {
-  if (context && dialog.showMessageBoxSync(window, closeDialogOptions(context)) !== 1) return false
-  approve(context ? 'confirmed' : 'saved')
-  window.close()
-  return true
-}
-
 function approveWindowUnload(event, window, dialog, approval, reset) {
   if (approval === 'discard' || approval === 'confirmed' || approval === 'update') {
     event.preventDefault()
   } else if (approval === 'saved') {
-    if (dialog.showMessageBoxSync(window, closeDialogOptions({ dirty: true })) === 1) event.preventDefault()
+    // 关窗时窗口已先隐藏；重新显示，确认框才看得见。
+    if (window.isVisible && !window.isVisible()) window.show()
+    if (dialog.showMessageBoxSync(window, dirtyUnloadDialogOptions()) === 1) event.preventDefault()
     else reset()
   }
 }
 
-module.exports = { finishWindowClose, approveWindowUnload }
+module.exports = { approveWindowUnload }

@@ -142,7 +142,7 @@ const candidate = object({ id, novelId: optional(id), chapterId: optional(id), t
 const finding = (value, path) => {
     object({ id, type: oneOf('continuity', 'character', 'timeline', 'plot', 'foreshadowing', 'knowledge', 'world_rule', 'style', 'pacing', 'format'),
         severity: oneOf('blocker', 'warning', 'suggestion'), ...strings('title explanation'), chapterId: id, sourceVersionId: optional(id), sceneId: optional(id),
-        startOffset: optional(integer), endOffset: optional(integer), ...optionalStrings('quotedText expectedState suggestedFix authorNote'),
+        startOffset: optional(integer), endOffset: optional(integer), ...optionalStrings('quotedText expectedState suggestedFix replacementText carriedReviewVersion authorNote'),
         evidence: list(evidence), blocksFinalization: boolean, status: oneOf('open', 'accepted', 'rejected', 'intentional', 'deferred', 'stale'),
     })(value, path);
     range(value, path, 'startOffset', 'endOffset');
