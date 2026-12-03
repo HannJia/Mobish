@@ -1,13 +1,22 @@
 name: Build macOS Test Package
 
-# 未签名、未公证的 macOS 测试包。
+# macOS 测试包。默认对整个 .app 做临时签名（ad-hoc，codesign -s -），不需要 Apple 账号。
+# 不签名时 .app 只剩 Electron 链接器留下的签名，没有封印 Info.plist 和资源，
+# 浏览器下载后（带隔离属性）Gatekeeper 会直接报「已损坏，无法打开」，用户无从放行（issue #2）。
+# 临时签名后提示变成「无法验证开发者」，可在「系统设置 → 隐私与安全性 → 仍要打开」放行。
+# 仓库配置了 MAC_CERT_P12_BASE64 等 Secrets 时改用 Developer ID 签名并公证，首次打开不再拦截。
 # 每个架构在自己的原生 runner 上构建：package.json 的 build.electronDist 指向本机安装的 Electron，
 # 交叉架构构建会拿错架构的 Electron。
 on:
   workflow_dispatch:
+    inputs:
+      publish_to_draft:
+        description: '从版本标签构建并上传到对应的 Release 草稿'
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-macos-${{ github.ref }}
@@ -15,7 +24,7 @@ concurrency:
 
 jobs:
   build-macos:
-    name: Build macOS ${{ matrix.arch }} (unsigned)
+    name: Build macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -33,12 +42,26 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'npm'
+
+      - name: Verify matching release draft
+        if: inputs.publish_to_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo '::error::请选择与 package.json 版本一致的 Git 标签'
+            exit 1
+          fi
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true
 
       - name: Install dependencies
         run: npm ci
@@ -55,14 +78,55 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Build unsigned macOS dmg and zip
+      - name: Build signed macOS dmg
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          NOTARIZE_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARIZE_APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          NOTARIZE_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAC_ARCH: ${{ matrix.arch }}
+          MAC_CHIP: ${{ matrix.chip }}
         # Mac 上应用名、Helper 进程名和 Info.plist 的 CFBundleName 必须一致（Electron 按名字找 Helper），
         # 所以直接改产品名，不能只改 Info.plist。Windows 仍用 mobish。
-        run: >-
-          npm run build -- --mac dmg zip --${{ matrix.arch }} --publish never -c.productName=墨笔生花
-          '-c.mac.artifactName=mobish-${version}-mac-${{ matrix.chip }}.${ext}'
+        run: |
+          sign_args=()
+          if [ -n "$MAC_CERT_P12_BASE64" ]; then
+            echo "使用 Developer ID 证书签名"
+            export CSC_LINK="$MAC_CERT_P12_BASE64"
+            export CSC_KEY_PASSWORD="$MAC_CERT_PASSWORD"
+            if [ -n "$NOTARIZE_APPLE_ID" ] && [ -n "$NOTARIZE_APPLE_PASSWORD" ] && [ -n "$NOTARIZE_APPLE_TEAM_ID" ]; then
+              echo "签名后提交 Apple 公证"
+              export APPLE_ID="$NOTARIZE_APPLE_ID"
+              export APPLE_APP_SPECIFIC_PASSWORD="$NOTARIZE_APPLE_PASSWORD"
+              export APPLE_TEAM_ID="$NOTARIZE_APPLE_TEAM_ID"
+              echo "NOTARIZED=true" >> "$GITHUB_ENV"
+            else
+              echo "::warning::未配置公证 Secrets，Developer ID 签名包首次打开仍会被拦截"
+            fi
+            echo "SIGN_MODE=developer-id" >> "$GITHUB_ENV"
+          else
+            echo "未配置 Developer ID 证书，对整个 .app 做临时签名（ad-hoc）"
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            sign_args=(-c.mac.identity=-)
+            echo "SIGN_MODE=adhoc" >> "$GITHUB_ENV"
+          fi
+          npm run build -- --mac dmg "--$MAC_ARCH" --publish never -c.productName=墨笔生花 \
+            "-c.mac.artifactName=mobish-\${version}-mac-$MAC_CHIP.\${ext}" "${sign_args[@]}"
+
+      # 防止再发出没有完整签名的包：.app 必须带签名封印（_CodeSignature），且能通过严格校验。
+      - name: Verify app code signature
+        run: |
+          app="$(ls -d release/mac*/*.app | head -1)"
+          test -f "$app/Contents/_CodeSignature/CodeResources" || { echo "::error::$app 没有签名封印，下载后会被报「已损坏」"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature|Authority|TeamIdentifier|Runtime)'
+          if [ "$NOTARIZED" = "true" ]; then
+            spctl --assess --type execute --verbose=2 "$app"
+          else
+            echo "未经公证，spctl 预期拒绝，仅打印结果："
+            spctl --assess --type execute --verbose=2 "$app" || true
+          fi
 
       - name: Show bundle names
         run: |
@@ -79,15 +143,26 @@ jobs:
 
       - name: Write SHA-256 checksums
         working-directory: release
-        run: for file in mobish-*-mac-*.dmg mobish-*-mac-*.zip; do shasum -a 256 "$file" | awk '{print $1}' > "$file.sha256"; cat "$file.sha256"; done
+        run: |
+          for file in mobish-*-mac-*.dmg; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+
+      - name: Upload macOS packages to the release draft
+        if: inputs.publish_to_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true || exit 1
+          gh release upload "$GITHUB_REF_NAME" release/mobish-*-mac-*.dmg release/mobish-*-mac-*.dmg.sha256 --repo "$GITHUB_REPOSITORY"
 
       - name: Upload macOS build artifacts
+        if: '!inputs.publish_to_draft'
         uses: actions/upload-artifact@v4
         with:
-          name: mobish-macos-${{ matrix.chip }}-unsigned
+          name: mobish-macos-${{ matrix.chip }}-${{ env.SIGN_MODE }}
           path: |
             release/mobish-*-mac-*.dmg
-            release/mobish-*-mac-*.zip
-            release/mobish-*-mac-*.sha256
+            release/mobish-*-mac-*.dmg.sha256
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

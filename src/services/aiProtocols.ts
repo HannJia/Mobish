@@ -111,6 +111,7 @@ export function decodeAiEvent(protocol: AiProtocol, event: string | undefined, v
     const done = type === 'response.completed' || type === 'response.incomplete'
     const result = done ? decodeAiReply(protocol, data.response) : null
     return { delta: type === 'response.output_text.delta' ? asText(data.delta) : undefined,
+      thinking: /^response\.reasoning(?:_summary)?_text\.delta$/.test(String(type)) && Boolean(asText(data.delta)),
       summary: result?.content, finishReason: result?.finishReason, usage: result?.usage ?? usage, done: done && Boolean(result),
       failed: type === 'response.failed' || type === 'error' || (done && !result) }
   }
@@ -120,12 +121,14 @@ export function decodeAiEvent(protocol: AiProtocol, event: string | undefined, v
     const text = type === 'content_block_start' && block.type === 'text' ? asText(block.text)
       : type === 'content_block_delta' && delta.type === 'text_delta' ? asText(delta.text) : undefined
     const nextUsage = type === 'message_start' ? aiObject(data.message).usage : data.usage
-    return { delta: text, finishReason: anthropicStop(delta.stop_reason), usage: tokenUsage(nextUsage, usage),
+    return { delta: text, thinking: type === 'content_block_delta' && delta.type === 'thinking_delta' && Boolean(asText(delta.thinking)),
+      finishReason: anthropicStop(delta.stop_reason), usage: tokenUsage(nextUsage, usage),
       done: type === 'message_stop', failed: type === 'error' || Boolean(data.error) }
   }
   const choices = rows(data.choices)
   const choice = choices.find(item => item.index === 0) ?? choices[0]
   const delta = aiObject(choice?.delta)
-  return { delta: asText(delta.content), finishReason: delta.refusal ? 'content_filter' : asText(choice?.finish_reason),
+  return { delta: asText(delta.content), thinking: Boolean(asText(delta.reasoning_content) || asText(delta.reasoning)),
+    finishReason: delta.refusal ? 'content_filter' : asText(choice?.finish_reason),
     usage: safeAiUsage(data.usage) ?? usage, done: false, failed: Boolean(data.error) }
 }

@@ -9,7 +9,7 @@ import type { ModelConfig } from '@/stores/config'
 import type { Novel } from '@/types/novel'
 import type { AiChapterDraft, CandidateChange, CanonMutationRecord, CreationDraft } from '@/types/reconstruction'
 import type { AutonomousChapterContext, AutonomousChapterResult } from './reconstructionAutonomous'
-import { buildAutonomousChapterReview } from './reconstructionAutonomousReview'
+import { AUTONOMOUS_IDLE_TIMEOUT_MS, buildAutonomousChapterReview } from './reconstructionAutonomousReview'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildReviewContextVersion, type ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
 import { buildChapterReviewInput, mergeLocalChapterReview } from './chapterReviewInput'
 import { ChapterReviewCoverageError } from './chapterReviewCoverage'
@@ -81,11 +81,21 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       context = await augmentWritingContextWithVectorMemory(novel, target, context, undefined, runtime.getStoryMemories)
       ensureCurrent(); signal?.throwIfAborted()
       const messages = buildChapterPrompt(novel, context.outlineContext, context.chapterGuidance || '第' + (chapterIndex + 1) + '章', context.previousSummary, context.lastParagraph, '', buildChapterFactCard(novel, target, context))
-      const result = await callAI({ model: runtime.writingModel, skillTask: 'writing', taskName: '自动写作第' + (chapterIndex + 1) + '章',
+      const generate = () => callAI({ model: runtime.writingModel, skillTask: 'writing', taskName: '自动写作第' + (chapterIndex + 1) + '章',
         messages: appendPersonalStyle(messages, runtime.getPersonalStyle?.(novel, chapterIndex)),
         maxTokens: chapterOutputTokenBudget(runtime.writingModel.maxTokens, resolveChapterLengthPolicy(novel.chapterLengthPolicy).targetWords),
-        stream: true, onChunk: () => {}, signal, noAutomaticRetry: true, requestLifecycle: requestLifecycle('writing') })
-      const content = cleanInvisibleChars(result.content).text
+        // 关闭思考（只对已核实的 DeepSeek 官方接口生效）：默认 4096 的输出上限会被思考用光，写不出正文。
+        disableThinking: true,
+        stream: true, onChunk: () => {}, idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS, signal, noAutomaticRetry: true, requestLifecycle: requestLifecycle('writing') })
+      let result = await generate()
+      let content = cleanInvisibleChars(result.content).text
+      // 实测有模型偶尔只输出几十个推理 Token 就正常结束、正文为空；这种回复几乎不计费，自动重发一次。
+      // 因输出上限截断（length）的空正文已花掉整份额度，不重发。
+      if (!content.trim() && (result.finishReason ?? 'stop') === 'stop') {
+        ensureCurrent(); signal?.throwIfAborted()
+        result = await generate()
+        content = cleanInvisibleChars(result.content).text
+      }
       if (!content.trim()) return { status: 'needs_author', message: '模型没有返回可保存的正文（' + structuredOutputDiagnostic(result) + '）' }
       ensureCurrent()
       const now = new Date().toISOString()
@@ -108,7 +118,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       let report: string
       try { report = await requestCoveredContentReview({ source: draft!.content, chapterIndex, model: runtime.reviewModel,
         buildContext: input.buildContext,
-        ensureCurrent: () => { ensureCurrent(); signal?.throwIfAborted() }, signal, requestLifecycle: requestLifecycle('review'),
+        ensureCurrent: () => { ensureCurrent(); signal?.throwIfAborted() }, signal, requestLifecycle: requestLifecycle('review'), idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS,
         checkpoint: draft!.reviewCoverage?.checkpoint, checkpointKey: signature,
         onCheckpoint: async coverage => { await persist({ ...draft!, reviewCoverage: { ...coverage, signature }, updatedAt: new Date().toISOString() }) },
         onProgress: value => runtime.onReviewProgress?.(runtime.novelId, chapter.id, value) }) }

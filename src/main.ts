@@ -17,6 +17,7 @@ import { useCloudPreferencesStore } from './stores/cloudPreferences'
 import { useInspirationSessionsStore } from './stores/inspirationSessions'
 import { useOnboardingStore } from './stores/onboarding'
 import { hadProjectSnapshotBeforeInit, initializeProjectKernel } from './services/projectKernelClient'
+import { scheduleHistoryMaintenance } from './services/projectHistory'
 import { decideWindowClose } from './services/windowClose'
 
 // 全局样式
@@ -45,6 +46,7 @@ async function bootstrap() {
     const configLoaded = await configStore.loadConfig()
 
     await initializeProjectKernel()
+    scheduleHistoryMaintenance()
 
     const novelStore = useNovelStore()
     await novelStore.initStore()
@@ -55,7 +57,7 @@ async function bootstrap() {
     await useOnboardingStore().initialize({ hadPreExistingSnapshot: hadProjectSnapshotBeforeInit(), configLoadFailed: !configLoaded })
     void initializeAiTaskHistory().catch(error => console.warn('AI task recovery update failed', error))
 
-    window.electronAPI?.onBeforeClose?.(async () => {
+    const saveBeforeClose = async () => {
       await flushEditorDrafts()
       await knowledgeStore.flushPendingSaves()
       await novelStore.flushPendingSaves()
@@ -64,8 +66,11 @@ async function bootstrap() {
         useReconstructionWorkspaceStore().flushPendingSaves(novelStore.novels.map(novel => novel.id)),
         configStore.flushPendingSaves(),
       ])
-      if (CLOUD_SYNC_AVAILABLE) await useCloudSyncStore().flushBeforeClose()
-    }, () => decideWindowClose(router.currentRoute.value.path))
+    }
+    window.electronAPI?.onBeforeClose?.(
+      () => CLOUD_SYNC_AVAILABLE ? useCloudSyncStore().flushBeforeClose(saveBeforeClose) : saveBeforeClose(),
+      () => decideWindowClose(router.currentRoute.value.path),
+    )
     window.electronAPI?.onBeforeUpdate?.(prepareUpdateInstall)
   } catch (err) {
     console.error('数据初始化失败:', err)

@@ -32,6 +32,7 @@
       </div>
     </div>
     <p v-if="errorText" class="error" role="alert">{{ errorText }}</p>
+    <p class="adopt-note">只有点过「采用到卡片」并确认的内容会写进作品契约，用来生成故事骨架；只在对话里说过的不会自动带入。</p>
     <form class="compose" @submit.prevent="send">
       <div class="compose-inner">
         <textarea aria-label="探索对话输入" :value="state.input" :disabled="disabled || busy" rows="2"
@@ -212,6 +213,7 @@ onUnmounted(() => { disposed = true })
 .status-note, .error { color: var(--jin); font-size: 12px; }
 .status-note { display: block; margin-top: 6px; }
 .error { margin: 0; padding: 6px 16px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--jin) 8%, var(--paper)); }
+.adopt-note { margin: 0; padding: 6px 20px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .suggestion-groups { display: grid; gap: 12px; margin-top: 12px; }
 .suggestion-group h4 { margin: 0 0 7px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
 .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }

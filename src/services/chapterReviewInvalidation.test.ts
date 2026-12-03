@@ -39,7 +39,7 @@ describe('chapter review invalidation coordinator', () => {
     expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written * 2)
   })
 
-  it('the async runner returns exactly what the synchronous one does and still lets the page breathe', async () => {
+  it.each(['timer', 'message'] as const)('keeps async review results identical with the %s scheduler', async scheduler => {
     const make = () => {
       const { novel } = characterStateFixture()
       // 写过正文的章节达到 8 章才会分批让出主线程，这里补足到 10 章。
@@ -53,15 +53,26 @@ describe('chapter review invalidation coordinator', () => {
     const left = make(), right = make()
     const sync = withStoryReviewInvalidation(left, [], change(left))
     const timers = vi.spyOn(globalThis, 'setTimeout')
+    const messages = vi.spyOn(MessagePort.prototype, 'postMessage')
+    if (scheduler === 'message') vi.stubGlobal('window', { MessageChannel })
     let tick = 0
     vi.spyOn(performance, 'now').mockImplementation(() => (tick += 30))
-    const asynchronous = await withStoryReviewInvalidationAsync(right, [], change(right))
-    expect(asynchronous.value).toBe(sync.value)
-    const indexes = (aggregate: ReturnType<typeof make>, ids: string[]) => ids.map(id => aggregate.novel.chapters.findIndex(chapter => chapter.id === id))
-    expect(indexes(right, asynchronous.reviewChapterIds)).toEqual(indexes(left, sync.reviewChapterIds))
-    expect(right.novel.chapters.map(chapter => chapter.contentReviewSignature)).toEqual(left.novel.chapters.map(chapter => chapter.contentReviewSignature))
-    expect(timers).toHaveBeenCalled()
-    vi.restoreAllMocks()
+    try {
+      const asynchronous = await withStoryReviewInvalidationAsync(right, [], change(right))
+      expect(asynchronous.value).toBe(sync.value)
+      const indexes = (aggregate: ReturnType<typeof make>, ids: string[]) => ids.map(id => aggregate.novel.chapters.findIndex(chapter => chapter.id === id))
+      expect(indexes(right, asynchronous.reviewChapterIds)).toEqual(indexes(left, sync.reviewChapterIds))
+      expect(right.novel.chapters.map(chapter => chapter.contentReviewSignature)).toEqual(left.novel.chapters.map(chapter => chapter.contentReviewSignature))
+      if (scheduler === 'message') {
+        expect(messages).toHaveBeenCalled()
+        expect(timers).not.toHaveBeenCalled()
+      } else {
+        expect(timers).toHaveBeenCalled()
+      }
+    } finally {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps the public invalidation helper conservative outside a transaction', () => {

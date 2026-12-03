@@ -10,6 +10,14 @@ export interface ProjectLibraryState {
   indexWarnings?: Array<{ projectId: string; message: string }>
 }
 
+export interface ProjectHistoryMaintenanceResult {
+  revision: string | null
+  prunedRevisions: number
+  removedFiles: number
+  removedBytes: number
+  reclaimError?: string
+}
+
 export interface ProjectIndexStats {
   mode: 'rebuilt' | 'incremental'
   inserted: number
@@ -44,12 +52,26 @@ export interface ProjectSnapshotEntry {
   action?: { kind: string; novelId: string; sourceRevision: string | null; label: string }
 }
 
+export interface ProjectDelta {
+  projects: Array<{
+    id: string
+    novel: ProjectBackup['novels'][number]
+    workspace: ProjectWorkspaceSnapshot
+    revisions: ProjectBackup['chapterRevisions']
+  }>
+  deletedProjectIds: string[]
+  knowledgeBases?: ProjectBackup['knowledgeBases']
+  inspirationSessions?: ProjectBackup['inspirationSessions']
+  revisionOrder: string[]
+}
+
 export type ProjectKernelRequest =
   | { method: 'read' }
   | { method: 'readSnapshot'; revision: string }
   | { method: 'checkpoint'; baseRevision: string | null; novelId: string }
   | { method: 'restoreNovel'; baseRevision: string; revision: string; novelId: string; scope: ProjectHistoryScope }
   | { method: 'commit'; baseRevision: string | null; backup: ProjectBackup; sync?: ProjectLibraryState['sync'] }
+  | ({ method: 'commitDelta'; baseRevision: string; exportedAt: string } & ProjectDelta)
   | { method: 'commitWorkspace'; baseRevision: string; workspace: ProjectWorkspaceSnapshot; exportedAt: string }
   | { method: 'history' }
   | { method: 'historyRuns'; projectId: string; baseRevision: string | null; cursor: number }
@@ -58,6 +80,7 @@ export type ProjectKernelRequest =
   | { method: 'confirmHistoryRetention'; token: string; baseRevision: string | null }
   | { method: 'historyCapacity' }
   | { method: 'cleanupHistory'; token: string; baseRevision: string | null }
+  | { method: 'maintainHistory'; baseRevision: string | null }
   | { method: 'restore'; baseRevision: string | null; revision: string }
   | { method: 'location'; projectId: string }
   | { method: 'rebuildIndex'; projectId: string }

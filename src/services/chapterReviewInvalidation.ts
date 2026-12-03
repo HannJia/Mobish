@@ -25,7 +25,23 @@ function runSync<T>(steps: Steps<T>): T {
   return step.value
 }
 
-const yieldToPage = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+function yieldToPage(): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof window === 'undefined' || typeof window.MessageChannel === 'undefined') {
+      setTimeout(resolve, 0)
+      return
+    }
+
+    // Hidden Chromium pages throttle chained timers, delaying the whole save transaction.
+    const { port1, port2 } = new window.MessageChannel()
+    port1.onmessage = () => {
+      port1.close()
+      port2.close()
+      resolve()
+    }
+    port2.postMessage(null)
+  })
+}
 
 async function runAsync<T>(steps: Steps<T>): Promise<T> {
   let sliceStart = performance.now()

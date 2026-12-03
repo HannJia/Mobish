@@ -25,7 +25,7 @@ describe.each(['sql', 'kernel'] as const)('knowledge summary transactions (%s)',
   let store: ReturnType<(typeof import('@/stores/knowledge'))['useKnowledgeStore']>
   let editVersion: (typeof import('@/stores/knowledge'))['knowledgeSummaryEditVersion']
   let kb: KnowledgeBase
-  let kernel: { commit: (request: unknown) => Promise<unknown>; commitWorkspace: (request: unknown) => Promise<unknown>; read: () => Promise<any> } | undefined
+  let kernel: { commit: (request: unknown) => Promise<unknown>; commitWorkspace: (request: unknown) => Promise<unknown>; commitDelta: (request: unknown) => Promise<unknown>; read: () => Promise<any> } | undefined
   let nextWrite: (() => Promise<void>) | undefined
   let releases: Array<() => void>
   let writes: number
@@ -66,6 +66,7 @@ describe.each(['sql', 'kernel'] as const)('knowledge summary transactions (%s)',
       window.electronAPI!.projectRequest = async (request: ProjectKernelRequest) => {
         try {
           if (request.method === 'commitWorkspace') return { ok: true, value: copy(await kernel!.commitWorkspace(request)) }
+          if (request.method === 'commitDelta') return { ok: true, value: copy(await kernel!.commitDelta(request)) }
           if (request.method !== 'read' && request.method !== 'commit') throw new Error('Unexpected request')
           return { ok: true, value: copy(await (request.method === 'read' ? kernel!.read() : kernel!.commit(request))) }
         } catch (error) { return { ok: false, error: { code: 'PROJECT_INVALID', message: (error as Error).message } } }

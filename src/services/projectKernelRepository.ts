@@ -4,7 +4,7 @@ import type { Novel, ChapterRevision } from '@/types/novel'
 import type { KnowledgeBase } from '@/stores/knowledge'
 import type { ReconstructionWorkspaceSnapshot, AiRun } from '@/types/reconstruction'
 import type { ProjectWorkspaceSnapshot } from './projectBackup'
-import { mutateProjectLibrary, mutateProjectWorkspace, readKernelBackup } from './projectKernelClient'
+import { mutateProjectLibrary, mutateProjectNovel, mutateProjectWorkspace, readKernelNovel } from './projectKernelClient'
 
 export function emptyKernelWorkspace(novelId: string): ProjectWorkspaceSnapshot {
   return { novelId, editorDrafts: [], candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [], impactReports: [] }
@@ -12,14 +12,11 @@ export function emptyKernelWorkspace(novelId: string): ProjectWorkspaceSnapshot 
 
 export async function saveKernelNovel(novel: Novel): Promise<void> {
   const captured = JSON.parse(JSON.stringify(novel)) as Novel
-  await mutateProjectLibrary(({ backup }) => {
-    const index = backup.novels.findIndex(book => book.id === captured.id)
-    if (index < 0) {
-      backup.novels.push(captured)
-      backup.reconstructionWorkspaces.push(emptyKernelWorkspace(captured.id))
-    } else backup.novels[index] = captured
+  await mutateProjectNovel(captured.id, draft => {
+    if (!draft.novel) draft.workspace = emptyKernelWorkspace(captured.id)
+    draft.novel = captured
     const chapters = new Set([...captured.chapters, ...(captured.archivedChapters || [])].map(chapter => chapter.id))
-    backup.chapterRevisions = backup.chapterRevisions.filter(revision => revision.novelId !== captured.id || chapters.has(revision.chapterId))
+    draft.revisions = draft.revisions.filter(revision => chapters.has(revision.chapterId))
   })
 }
 
@@ -49,7 +46,7 @@ export async function deleteKernelKnowledge(id: string): Promise<void> {
 }
 
 export async function loadKernelWorkspace(novelId: string): Promise<ReconstructionWorkspaceSnapshot> {
-  const workspace = (await readKernelBackup()).reconstructionWorkspaces.find(item => item.novelId === novelId)
+  const { workspace } = await readKernelNovel(novelId)
   if (!workspace) return emptyKernelWorkspace(novelId)
   const { novelId: _owner, ...snapshot } = workspace
   return snapshot
@@ -69,7 +66,7 @@ export async function saveKernelWorkspace(novelId: string, snapshot: Reconstruct
 
 export async function saveKernelRevision(revision: ChapterRevision): Promise<void> {
   const captured = JSON.parse(JSON.stringify(revision)) as ChapterRevision
-  await mutateProjectLibrary(({ backup }) => { backup.chapterRevisions.push(captured) })
+  await mutateProjectNovel(captured.novelId, draft => { draft.revisions.push(captured) })
 }
 
 export async function saveKernelRun(novelId: string, run: AiRun): Promise<void> {

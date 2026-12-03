@@ -20,6 +20,7 @@ import { exportProjectSnapshot, projectTransferBusy } from '@/services/projectTr
 const SESSION_KEY = 'mojian-v3-cloud-session'
 export const AUTO_SYNC_INTERVAL_MS = 5 * 60_000
 export const AUTO_SYNC_MIN_GAP_MS = 60_000
+const CLOSE_SYNC_BUDGET_MS = 1500
 
 export const useCloudSyncStore = defineStore('cloudSync', () => {
   const state = ref<SyncState>(emptySyncState())
@@ -36,6 +37,8 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
   let abort: AbortController | null = null
   let running: Promise<boolean> | null = null
   let operation: Promise<unknown> | null = null
+  let projectApply: Promise<void> | null = null
+  let closing = false
   let timer: ReturnType<typeof setInterval> | undefined
   let lastFinishedAt = 0
   let scheduled: ReturnType<typeof setTimeout> | undefined
@@ -130,15 +133,15 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
     }
   }
   function schedule() {
-    if (!state.value.enabled || !session.value || busy.value || running || operation || scheduled) return
+    if (closing || !safeView() || !state.value.enabled || !session.value || busy.value || running || operation || scheduled) return
     if (Date.now() - lastFinishedAt < AUTO_SYNC_MIN_GAP_MS) return
     scheduled = setTimeout(() => {
       scheduled = undefined
-      void syncNow()
+      if (safeView()) void syncNow()
     }, 1000)
   }
   async function exclusively<T>(action: () => Promise<T>): Promise<T> {
-    if (busy.value || operation || cloudPreferencesBusy.value) throw new Error('请等待当前同步操作结束。')
+    if (closing || busy.value || operation || cloudPreferencesBusy.value) throw new Error('请等待当前同步操作结束。')
     busy.value = true
     const task = Promise.resolve().then(action)
     operation = task
@@ -178,11 +181,14 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
     schedule()
     return recovery
   }
-  async function stop() {
+  function cancelSync() {
     generation++
     abort?.abort()
     clearTimeout(scheduled)
     scheduled = undefined
+  }
+  async function stop() {
+    cancelSync()
     await running
   }
   async function logout() {
@@ -227,7 +233,14 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
     finally { transferring.value = false }
   }
   async function syncNow() {
-    await syncProject()
+    if (!closing) await syncProject()
+  }
+  async function applyCloudProject(next: SyncState, conflicts: SyncConflict[], project?: Awaited<ReturnType<typeof capture>>) {
+    const task = persistCloudState(next, conflicts, project).then(() => {
+      if (project) adoptProjectSnapshot(project)
+    })
+    projectApply = task
+    try { await task } finally { projectApply = null }
   }
   function hasPendingLocalChanges(hashes: Map<string, string | null>, current: SyncState): boolean {
     const conflicts = new Set(pendingConflicts.value.map(item => item.key))
@@ -248,7 +261,10 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
     if (busy.value || operation || cloudApplyBusy.value || cloudPreferencesBusy.value || !session.value || !state.value.enabled) return false
     const version = generation
     const auth = session.value
-    const check = () => { if (generation !== version) throw new Error('同步已停止。') }
+    const check = () => {
+      signal.throwIfAborted()
+      if (generation !== version) throw new Error('同步已停止。')
+    }
     if (localWorkBusy()) { phase.value = 'waiting'; return false }
     abort = new AbortController()
     const signal = abort.signal
@@ -267,6 +283,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       const local = projectDocuments(snapshot)
       const hashes = new Map<string, string | null>()
       for (const [key, payload] of local) hashes.set(key, await hashPayload(payload))
+      check()
       const next = JSON.parse(JSON.stringify(state.value)) as SyncState
       if (onlyIfLocalChanges) {
         if (!hasPendingLocalChanges(hashes, next)) return
@@ -337,7 +354,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       
       // Apply downloads first
       check()
-      const canApply = updates.size > 0 && safeView() && !localWorkBusy()
+      const canApply = !closing && updates.size > 0 && safeView() && !localWorkBusy()
       if (canApply) cloudApplyBusy.value = true
       try {
         // 没有要下载的内容时不再给整个项目重新拍一次快照。
@@ -359,10 +376,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
         pendingDownloads.value = updates.size - accepted.size
         
         if (accepted.size > 0) {
-          await persistCloudState(next, newConflicts, project)
-          if (project) {
-            adoptProjectSnapshot(project)
-          }
+          await applyCloudProject(next, newConflicts, project)
           state.value = next
           conflicts.value = await readCloudConflicts()
         }
@@ -373,6 +387,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       if (pendingDownloads.value || cloudApplyBusy.value || localWorkBusy() || !safeView()) {
         // Defer push, update pending list
         await flush()
+        check()
         const freshSnapshot = await capture()
         const freshLocal = projectDocuments(freshSnapshot)
         const freshHashes = new Map<string, string | null>()
@@ -395,6 +410,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
         // 作者没勾选加入同步的本机内容不算未完成：照常记下同步时间，状态栏另外提示待确认上传。
         const complete = !deferredPush && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged
         if (complete) next.lastSync = new Date().toISOString()
+        check()
         await persistCloudState(next, newConflicts)
         state.value = next
         if (session.value?.user.id === auth.user.id) session.value.user.usedBytes = [...remote.values()].reduce((total, item) => total + item.bytes, 0)
@@ -405,6 +421,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       
       // Actually push approved candidates
       await flush()
+      check()
       const freshSnapshot = await capture()
       const freshLocal = projectDocuments(freshSnapshot)
       const freshHashes = new Map<string, string | null>()
@@ -473,6 +490,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       const locallyChanged = [...freshLocal.keys(), ...local.keys()].some(key => freshLocal.get(key) !== local.get(key))
       const complete = !blockedUpload && !pendingDownloads.value && !pendingConflicts.value.length && !newConflicts.length && !locallyChanged
       if (complete) next.lastSync = new Date().toISOString()
+      check()
       await persistCloudState(next, newConflicts)
       state.value = next
       if (session.value?.user.id === auth.user.id) session.value.user.usedBytes = [...remote.values()].reduce((total, item) => total + item.bytes, 0)
@@ -556,6 +574,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       const latest = await cloudRequest<{ records: CloudRecord[] }>(auth.endpoint, 'sync/pull', {
         token: auth.token, body: { keys: [item.key] },
       })
+      if (closing) return
       const remote = checkedRecord(latest.records[0], true)
       if (remote.key !== item.key || await hashPayload(remote.payload ?? null) !== remote.hash) throw new Error('云端文档校验失败。')
       if (remote.payload !== null) parseCloudDocument(item.key, remote.payload!)
@@ -567,6 +586,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
         const refreshed = { ...item, id: crypto.randomUUID(), title: documentTitle(item.key, currentPayload ?? latestPayload),
           local: currentPayload, remote: latestPayload, remoteHash: remote.hash, remoteVersion: remote.version, createdAt: new Date().toISOString() }
         const currentState = JSON.parse(JSON.stringify(state.value)) as SyncState
+        if (closing) return
         await persistCloudState(currentState, [{ ...item, resolution: 'superseded' }, refreshed])
         conflicts.value = await readCloudConflicts()
         throw new Error('云端版本又有更新，已刷新冲突记录，请重新选择。')
@@ -581,10 +601,8 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       const currentPayload = projectDocuments(current).get(item.key) ?? null
       const archives: SyncConflict[] = [{ ...item, resolution: choice }]
       if (currentPayload !== item.local) archives.push({ ...item, id: crypto.randomUUID(), local: currentPayload, resolution: choice })
-      await persistCloudState(next, archives, project)
-      if (project) {
-        adoptProjectSnapshot(project)
-      }
+      if (closing) return
+      await applyCloudProject(next, archives, project)
       state.value = next
       conflicts.value = await readCloudConflicts()
       error.value = ''
@@ -622,15 +640,28 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
       catch { error.value = '密码已修改，旧登录已失效；本机凭据清理失败，请重新登录。' }
     })
   }
-  async function flushBeforeClose() {
-    await operation
-    if (!session.value || !state.value.enabled) return
+  async function flushBeforeClose(saveLocal?: () => Promise<void>) {
+    closing = true
     const wasScheduled = scheduled !== undefined
-    await stop()
-    const timeout = setTimeout(() => abort?.abort(), 12000)
+    const wasBusy = Boolean(running || operation)
+    cancelSync()
     try {
-      const attempted = await syncProject(!wasScheduled)
-      if (attempted && error.value) throw new Error(`本地已保存，但云同步未完成：${error.value}`)
+      // An atomic project replacement already writing to disk must finish before the final local save.
+      await projectApply?.catch(() => undefined)
+      await saveLocal?.()
+    } catch (cause) {
+      closing = false
+      schedule()
+      throw cause
+    }
+    if (wasBusy || !safeView() || !session.value || !state.value.enabled) return
+
+    // Give a quick upload a chance on the shelf. Local durability does not depend on it.
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([syncProject(!wasScheduled), new Promise<void>(resolve => {
+        timeout = setTimeout(() => { cancelSync(); resolve() }, CLOSE_SYNC_BUDGET_MS)
+      })])
     } finally { clearTimeout(timeout) }
   }
   function dispose() {

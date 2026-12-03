@@ -69,7 +69,7 @@ let closeRequestId = 0
 let closeSaveFailed = false
 let closeApproval = null
 let closeHandshakeTimer = null
-// 作者已确认退出（或无需确认）后窗口先隐藏，保存与云同步在后台完成再关闭；保存失败时重新显示窗口。
+// 作者确认后先隐藏窗口，等本机保存完成再关闭；本机保存失败时重新显示窗口。
 let closePendingApproval = null
 let recoveryPrepared = false
 let updates = null

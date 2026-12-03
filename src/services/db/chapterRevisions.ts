@@ -1,7 +1,7 @@
 import { execute, initDb, queryAll, runTransaction } from '@/services/database'
 import type { ChapterRevision, ChapterRevisionSource, ChapterRevisionStatus, ChapterSelectionRevision } from '@/types/novel'
 import { createTextDiff } from '@/utils/textDiff'
-import { usesProjectKernel, readKernelBackup, mutateProjectLibrary } from '../projectKernelClient'
+import { usesProjectKernel, readKernelSelection, mutateProjectNovel } from '../projectKernelClient'
 import { saveKernelRevision } from '../projectKernelRepository'
 import { validateSelectionRevision } from '../selectionRevisionMetadata'
 
@@ -46,7 +46,7 @@ function rowToRevision(row: RevisionRow): ChapterRevision {
 }
 
 export async function loadProjectChapterRevisions(): Promise<ChapterRevision[]> {
-  if (usesProjectKernel()) return (await readKernelBackup()).chapterRevisions
+  if (usesProjectKernel()) return readKernelSelection(backup => backup.chapterRevisions)
   await initDb()
   return readProjectChapterRevisionRows()
 }
@@ -110,10 +110,10 @@ export async function editPendingChapterRevision(expected: ChapterRevision, prop
   const assertCurrent = (current: ChapterRevision | undefined) => {
     if (!current || JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('候选已经变化，请刷新后重试。')
   }
-  if (usesProjectKernel()) await mutateProjectLibrary(({ backup }) => {
-    const index = backup.chapterRevisions.findIndex(revision => revision.id === expected.id)
-    assertCurrent(backup.chapterRevisions[index])
-    backup.chapterRevisions[index] = edited
+  if (usesProjectKernel()) await mutateProjectNovel(expected.novelId, ({ revisions }) => {
+    const index = revisions.findIndex(revision => revision.id === expected.id)
+    assertCurrent(revisions[index])
+    revisions[index] = edited
   })
   else {
     await initDb()
@@ -127,15 +127,15 @@ export async function editPendingChapterRevision(expected: ChapterRevision, prop
 }
 
 export async function getChapterRevision(id: string): Promise<ChapterRevision | null> {
-  if (usesProjectKernel()) return (await readKernelBackup()).chapterRevisions.find(item => item.id === id) || null
+  if (usesProjectKernel()) return readKernelSelection(backup => backup.chapterRevisions.find(item => item.id === id) || null)
   await initDb()
   const row = queryAll<RevisionRow>('SELECT * FROM chapter_revisions WHERE id = ?', [id])[0]
   return row ? rowToRevision(row) : null
 }
 
 export async function listChapterRevisions(chapterId: string, limit = 50): Promise<ChapterRevision[]> {
-  if (usesProjectKernel()) return (await readKernelBackup()).chapterRevisions.filter(item => item.chapterId === chapterId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit)
+  if (usesProjectKernel()) return readKernelSelection(backup => backup.chapterRevisions.filter(item => item.chapterId === chapterId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit))
   await initDb()
   return queryAll<RevisionRow>(
     'SELECT * FROM chapter_revisions WHERE chapter_id = ? ORDER BY created_at DESC LIMIT ?',
@@ -153,11 +153,18 @@ export async function updateChapterRevisionStatus(
     if (!revision) throw new Error('正文修订记录已不存在。')
     if (expectedStatus && revision.status !== expectedStatus) throw new Error('正文修订记录已经变化，请刷新后重试。')
   }
-  if (usesProjectKernel()) return mutateProjectLibrary(({ backup }) => {
-    const revision = backup.chapterRevisions.find(item => item.id === id)
-    assertStatus(revision)
-    Object.assign(revision!, { status, updatedAt: new Date().toISOString(), appliedAt })
-  })
+  if (usesProjectKernel()) {
+    const novelId = await readKernelSelection(backup => {
+      const revision = backup.chapterRevisions.find(item => item.id === id)
+      assertStatus(revision)
+      return revision!.novelId
+    })
+    return mutateProjectNovel(novelId, ({ revisions }) => {
+      const revision = revisions.find(item => item.id === id)
+      assertStatus(revision)
+      Object.assign(revision!, { status, updatedAt: new Date().toISOString(), appliedAt })
+    })
+  }
   await initDb()
   const now = new Date().toISOString()
   await runTransaction(() => {

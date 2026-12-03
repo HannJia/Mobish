@@ -106,9 +106,11 @@ export function buildPlotSkeletonFromOutline(novel: Novel, outline: string, now:
   }
 }
 
-export function buildPlotSkeletonPrompt(contract: StoryContract): string {
+/** settings 是建书时整理的作品设定（含灵感对话整理出的内容），契约没覆盖的细节靠它带给模型。 */
+export function buildPlotSkeletonPrompt(contract: StoryContract, settings = ''): string {
   if (contract.approval !== 'approved') throw new Error('请先确认作品契约')
   return '请根据作者已经确认的作品契约生成 2-3 个可比较的原创故事骨架候选。遵守世界规则、禁用内容、叙事视角、读者承诺和结局方向；标为暂不确定的部分可以提出备选建议。只输出 JSON，不要 Markdown 或解释。每个候选包含 title、premise、logline、promise、ending 和 beats；beats 为 4-8 个节点，每个节点包含 title、description、kind（opening|inciting|turning_point|midpoint|low_point|climax|resolution|custom）。\n\n作品契约：' + JSON.stringify(contractContent(contract))
+    + (settings.trim() ? '\n\n作者整理的作品设定（人物、世界观、力量体系、反派等细节，骨架和节点要用上这些设定；与作品契约冲突时以契约为准）：\n' + settings.trim() : '')
     + '\n输出格式：{"skeletons":[{"title":"","premise":"","logline":"","promise":"","ending":"","beats":[{"title":"","description":"","kind":"custom"}]}]}'
 }
 

@@ -18,69 +18,28 @@ function findGenreNames(genreVal: string, subGenreVal: string): { genre: string;
   return { genre: g?.label || genreVal, subGenre: s?.label || subGenreVal }
 }
 
-// 格式化核心设定为文本
-function formatSettings(novel: Novel): string {
+/** 作者在建书时整理的作品设定（含灵感对话整理出的内容），逐项列出有值的字段。 */
+export function formatSettings(novel: Novel): string {
   const s = novel.settings
-  const parts: string[] = []
-
-  // 主角
-  if (s.protagonist.name || s.protagonist.background) {
-    parts.push(`【主角设定】`)
-    if (s.protagonist.name) parts.push(`姓名：${s.protagonist.name}`)
-    if (s.protagonist.gender) parts.push(`性别：${s.protagonist.gender}`)
-    if (s.protagonist.age) parts.push(`年龄：${s.protagonist.age}`)
-    if (s.protagonist.background) parts.push(`身份背景：${s.protagonist.background}`)
-    if (s.protagonist.personality.length > 0) parts.push(`性格特点：${s.protagonist.personality.join('、')}`)
-    if (s.protagonist.initialPower) parts.push(`初始实力：${s.protagonist.initialPower}`)
-    if (s.protagonist.cheatDescription) parts.push(`金手指/外挂：${s.protagonist.cheatDescription}`)
-  }
-
-  // 世界观
-  if (s.worldBuilding.worldType || s.worldBuilding.specialRules) {
-    parts.push(`\n【世界观设定】`)
-    if (s.worldBuilding.worldType) parts.push(`世界类型：${s.worldBuilding.worldType}`)
-    if (s.worldBuilding.worldScale) parts.push(`世界规模：${s.worldBuilding.worldScale}`)
-    if (s.worldBuilding.socialStructure) parts.push(`社会结构：${s.worldBuilding.socialStructure}`)
-    if (s.worldBuilding.specialRules) parts.push(`特殊规则：${s.worldBuilding.specialRules}`)
-  }
-
-  // 力量体系
-  if (s.powerSystem.systemName || s.powerSystem.levelHierarchy) {
-    parts.push(`\n【力量体系】`)
-    if (s.powerSystem.systemName) parts.push(`体系名称：${s.powerSystem.systemName}`)
-    if (s.powerSystem.levelHierarchy) parts.push(`等级划分：${s.powerSystem.levelHierarchy}`)
-  }
-
-  // 核心冲突
-  if (s.coreConflict.mainConflict || s.coreConflict.mainVillain) {
-    parts.push(`\n【核心冲突】`)
-    if (s.coreConflict.mainConflict) parts.push(`主线矛盾：${s.coreConflict.mainConflict}`)
-    if (s.coreConflict.mainVillain) parts.push(`主要反派：${s.coreConflict.mainVillain}`)
-    if (s.coreConflict.coreSuspense) parts.push(`核心悬念：${s.coreConflict.coreSuspense}`)
-  }
-
-  // 感情线
-  if (s.romance.romanceType) {
-    parts.push(`\n【感情线】`)
-    parts.push(`类型：${s.romance.romanceType}`)
-    if (s.romance.developmentPace) parts.push(`发展节奏：${s.romance.developmentPace}`)
-    if (s.romance.toneChanges) parts.push(`感情基调变化：${s.romance.toneChanges}`)
-  }
-
-  // 爽点
-  if (s.payoff.faceSlapFrequency || s.payoff.patterns.length > 0) {
-    parts.push(`\n【爽点设计】`)
-    if (s.payoff.faceSlapFrequency) parts.push(`打脸频率：${s.payoff.faceSlapFrequency}`)
-    if (s.payoff.levelUpPace) parts.push(`升级节奏：${s.payoff.levelUpPace}`)
-    if (s.payoff.patterns.length > 0) parts.push(`爽点模式：${s.payoff.patterns.join('、')}`)
-  }
-
-  // 其他
-  if (s.otherSettings) {
-    parts.push(`\n【其他设定】\n${s.otherSettings}`)
-  }
-
-  return parts.join('\n')
+  const sections: [string, [string, string | string[] | undefined][]][] = [
+    ['主角设定', [['姓名', s.protagonist.name], ['性别', s.protagonist.gender], ['年龄', s.protagonist.age], ['身份背景', s.protagonist.background],
+      ['性格特点', s.protagonist.personality], ['初始实力', s.protagonist.initialPower], ['金手指/外挂', s.protagonist.cheatDescription], ['感情倾向', s.protagonist.romanceTendency]]],
+    ['配角设定', (s.supportingCharacters ?? []).map(item => [item.name, [item.relationship, item.personality, item.role].filter(Boolean).join('；')])],
+    ['世界观设定', [['世界类型', s.worldBuilding.worldType], ['世界规模', s.worldBuilding.worldScale], ['社会结构', s.worldBuilding.socialStructure],
+      ['科技水平', s.worldBuilding.techLevel], ['特殊规则', s.worldBuilding.specialRules]]],
+    ['力量体系', [['体系名称', s.powerSystem.systemName], ['等级划分', s.powerSystem.levelHierarchy], ['战斗风格', s.powerSystem.combatStyleDesc], ['辅助体系', s.powerSystem.auxiliarySystems]]],
+    ['核心冲突', [['主线矛盾', s.coreConflict.mainConflict], ['主要反派', s.coreConflict.mainVillain], ['势力对立', s.coreConflict.factionConflicts], ['核心悬念', s.coreConflict.coreSuspense]]],
+    ['感情线', [['类型', s.romance.romanceType], ['发展节奏', s.romance.developmentPace], ['感情基调变化', s.romance.toneChanges], ['情感核心冲突', s.romance.emotionalConflict]]],
+    ['爽点设计', [['打脸频率', s.payoff.faceSlapFrequency], ['升级节奏', s.payoff.levelUpPace], ['爽点模式', s.payoff.patterns]]],
+    ['结构设计', [['伏笔密度', s.structure.foreshadowingDensity]]],
+  ]
+  const parts = sections.flatMap(([title, rows]) => {
+    const lines = rows.map(([label, value]) => [(label ?? '').trim(), (Array.isArray(value) ? value.join('、') : value ?? '').trim()])
+      .filter(([label, value]) => label && value).map(([label, value]) => `${label}：${value}`)
+    return lines.length ? [`【${title}】\n${lines.join('\n')}`] : []
+  })
+  if (s.otherSettings?.trim()) parts.push(`【其他设定】\n${s.otherSettings.trim()}`)
+  return parts.join('\n\n')
 }
 
 // 格式化写作风格
@@ -185,7 +144,18 @@ ${formatSettings(novel)}
 描述核心矛盾、高潮转折和爽点分布。
 
 ## 分卷建议
-建议分为几卷，每卷的主题、关键事件和大致章节数。每卷章节数必须符合上述单章篇幅设置的换算关系。
+建议分为几卷。每卷单独一个小标题，下面逐项写，不用表格：
+### 第X卷《卷名》
+- 主题：一句话
+- 目标：本卷主角要达成的具体目标
+- 冲突：阻碍目标的主要力量与代价
+- 关键转折点：本卷的一到三个关键事件或转折，用分号隔开
+- 收束：本卷结束时的结果及未决事项
+- 角色变化：主要人物到本卷结束时的变化
+- 本卷伏笔：本卷埋下并在本卷回收的线索（没有就省略这一行）
+- 跨卷铺垫：本卷埋下、留到后续卷回收的线索（没有就省略这一行）
+- 预估章节数：约XX章
+每卷章节数必须符合上述单章篇幅设置的换算关系。
 
 ## 预估总字数分配
 各卷预估字数须符合上述作者目标，并说明所用的单章篇幅设置；短篇可以单卷。

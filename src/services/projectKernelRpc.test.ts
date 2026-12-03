@@ -25,6 +25,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+const delta = { method: 'commitDelta', baseRevision: '0000000000000001-' + 'a'.repeat(64), exportedAt: '2026-06-01T00:00:00.000Z', projects: [], deletedProjectIds: [], revisionOrder: [] }
 describe('typed project IPC handler', () => {
   it('authorizes before touching project storage', async () => {
     expect(await handle({}, { method: 'read' })).toMatchObject({ ok: false, error: { code: 'PROJECT_FORBIDDEN' } })
@@ -33,10 +34,25 @@ describe('typed project IPC handler', () => {
   it.each([null, [], {}, { method: 'exec', sql: 'DELETE FROM novels' }, { method: 'constructor' },
     { method: 'read', path: '../secret' }, { method: 'commit', backup: {} }, { method: 'restore', baseRevision: null, revision: 5 },
     { method: 'location', projectId: '../x', path: 'x' }, { method: 'rebuildIndex', projectId: '' },
+    { ...delta, sync: {} }, { ...delta, baseRevision: null }, { ...delta, exportedAt: 1 },
+    { ...delta, projects: {} }, { ...delta, projects: [{ id: 1, novel: {}, workspace: {}, revisions: [] }] },
+    { ...delta, projects: [{ id: 'book', novel: {}, workspace: {}, revisions: [], path: 'ignored' }] },
+    { ...delta, deletedProjectIds: [1] }, { ...delta, revisionOrder: null }, { ...delta, knowledgeBases: {} }, { ...delta, inspirationSessions: null },
+    { method: 'maintainHistory' }, { method: 'maintainHistory', baseRevision: 1 },
+    { method: 'maintainHistory', baseRevision: null, policy: { keepLatest: 1, keepSince: null } },
   ])('rejects unsupported or malformed request %j without filesystem effects', async request => {
     expect(await handle(trusted, request)).toMatchObject({ ok: false, error: { code: 'PROJECT_INVALID' } })
     expect(await readdir(root)).toEqual([])
   })
+  it('commits a delta and returns only a revision receipt', async () => {
+    const backup = createTestProjectBackup([], [])
+    const committed = await handle(trusted, { method: 'commit', baseRevision: null, backup })
+    const result = await handle(trusted, { ...delta, baseRevision: committed.value.revision, knowledgeBases: [] })
+    expect(result).toEqual({ ok: true, value: { revision: expect.any(String) } })
+    expect(result.value.revision).not.toBe(committed.value.revision)
+    expect((await handle(trusted, { method: 'read' })).value.backup).toEqual({ ...backup, exportedAt: delta.exportedAt })
+  })
+
   it('uses the generated full V3 validator at the main-process boundary', () => {
     const backup = createTestProjectBackup([], [])
     expect(() => validateBackup(backup)).not.toThrow()
@@ -55,6 +71,9 @@ describe('typed project IPC handler', () => {
     expect(confirmed.ok).toBe(true)
     expect(confirmed.value.revision).not.toBe(committed.value.revision)
     expect((await handle(trusted, { method: 'historyRetention' })).value.policy.keepLatest).toBe(1)
+    expect(await handle(trusted, { method: 'maintainHistory', baseRevision: confirmed.value.revision })).toEqual({
+      ok: true, value: { revision: confirmed.value.revision, prunedRevisions: 0, removedFiles: 0, removedBytes: 0 },
+    })
   })
   it('round trips serializable responses and forwards history, CAS and restore', async () => {
     const read = await handle(trusted, { method: 'read' })

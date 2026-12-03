@@ -243,7 +243,7 @@ import { registerDraftSaver, type DraftFlushToken } from '@/services/appLifecycl
 import { skeletonCompletionIssues } from '@/services/creationDraft'
 import { resolveCreationSurface } from '@/services/planningRecovery'
 import type { CreationSurface } from '@/types/planningRecovery'
-import { buildOutlinePrompt } from '@/services/prompts'
+import { buildOutlinePrompt, formatSettings } from '@/services/prompts'
 import { splitOutlineTitleSection, suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions'
 import { renderMd } from '@/utils/markdown'
 import { buildConfirmedSkeletonConstraint, buildPlotSkeletonPrompt } from '@/services/reconstructionCreation'
@@ -816,7 +816,7 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     if (mode !== 'generate' && !parent) throw new Error('原请求不存在')
     const messages = applySkillInstructions([
       { role: 'system', content: '你是长篇小说结构编辑，只输出严格 JSON。所有结果都是待作者确认的候选。' },
-      { role: 'user', content: buildPlotSkeletonPrompt(creationDraft.value.contract) },
+      { role: 'user', content: buildPlotSkeletonPrompt(creationDraft.value.contract, formatSettings(novel.value!)) },
     ], configStore.getSkillPrompt('planning'))
     if (parent && mode === 'continue') messages.push({ role: 'user', content: '下面是上次保留的部分输出。请参考已有方向补齐，重新输出完整可解析的 skeletons JSON 对象（包含所有字段和关键节点）。原输出仅作参考，仍须遵守本次作品契约。\n' + parent.output })
     const now = new Date().toISOString()
@@ -848,12 +848,14 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
     let candidates: PlotSkeleton[]
     try { candidates = parsePlotSkeletonResponse(novel.value!, { ...response, content: attempt.output }, new Date().toISOString()) }
     catch (error) { attempt.error = safeAiErrorMessage(error); candidates = recoverPartialSkeletons(novel.value!, attempt.output, new Date().toISOString()) }
-    const complete = candidates.length > 0 && candidates.every(item => item.complete !== false) && (!response.finishReason || response.finishReason === 'stop')
+    const finished = !response.finishReason || response.finishReason === 'stop'
+    const complete = candidates.length > 0 && candidates.every(item => item.complete !== false) && finished
     attempt.status = complete ? 'completed' : 'partial'
     await persistAttempt()
     controller.signal.throwIfAborted()
+    // 逐个判断：某个候选缺字段时，其余完整的候选仍可直接确认，不必先保存作者版本。
     candidates = candidates.map((item, index) => ({ ...item, id: 'skeleton:' + attempt!.id + ':' + index,
-      beats: item.beats.map((beat, beatIndex) => ({ ...beat, id: 'beat:' + attempt!.id + ':' + index + ':' + beatIndex })), complete: complete && item.complete !== false }))
+      beats: item.beats.map((beat, beatIndex) => ({ ...beat, id: 'beat:' + attempt!.id + ':' + index + ':' + beatIndex })), complete: finished && item.complete !== false }))
     if (candidates.length) {
       try { await commitCreation({ action: 'skeleton-candidates', candidates, attemptId: attempt.id }, attempt.baseline); committed = true }
       catch (error) { attempt.status = 'conflict'; throw error }
@@ -1437,7 +1439,7 @@ onUnmounted(() => {
 @media (max-width: 900px) { .skeleton-start { justify-content: flex-start; } .skeleton-start-cards { grid-template-columns: minmax(0, 1fr); } }
 
 /* 大纲候选单独成页 */
-.outline-stage { flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
+.outline-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
 .dir-bar {
   display: flex;
   align-items: center;
@@ -1481,14 +1483,14 @@ onUnmounted(() => {
 .side-err { margin: 0; font-size: 12px; color: var(--zhu); }
 
 .ol-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 8px 12px 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.ol-footer-status { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
+.ol-footer-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
 .ol-footer-status .lamp { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-4); }
 .ol-footer-status .lamp.ok { background: var(--qing); }
 .ol-footer-status .lamp.warn { background: var(--jin); }
 .ol-checks { display: flex; gap: 4px; }
 .ol-checks span { width: 8px; height: 8px; border-radius: 2px; background: var(--line-2); }
 .ol-checks span.ok { background: var(--qing); }
-.ol-footer-acts { display: flex; gap: 8px; }
+.ol-footer-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* 右侧滑出抽屉 */
 .drawer-scrim { position: fixed; inset: 0; z-index: 600; background: var(--scrim); display: flex; justify-content: flex-end; }
@@ -1506,11 +1508,15 @@ onUnmounted(() => {
 :deep(.paper-panel) { border-color: var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); }
 
 @media (max-width: 960px) {
-  .ol-grid { grid-template-columns: minmax(0, 1fr); }
+  .ol-grid { grid-template-columns: minmax(0, 1fr) minmax(165px, 32%); }
   .ol-toc { display: none; }
 }
 @media (max-width: 760px) {
   .generate-page { overflow: visible; }
+  .ol-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(240px, auto) auto; }
+  .ol-doc { max-height: min(480px, 60vh); }
+  .ol-side { max-height: min(240px, 40vh); }
+  .ol-footer { flex-wrap: wrap; }
 }
 
 </style>

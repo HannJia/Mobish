@@ -1,5 +1,6 @@
 import { ref } from 'vue'
-import type { ProjectKernelRequest, ProjectKernelResponse, ProjectLibraryState, ProjectSnapshotEntry, ProjectIndexStatus } from '@/types/projectKernel'
+import type { ProjectDelta, ProjectHistoryMaintenanceResult, ProjectKernelRequest, ProjectKernelResponse, ProjectLibraryState, ProjectSnapshotEntry, ProjectIndexStatus } from '@/types/projectKernel'
+import type { Novel, ChapterRevision } from '@/types/novel'
 import { createProjectBackup, parseProjectBackup, type ProjectBackup, type ProjectWorkspaceSnapshot } from './projectBackup'
 import type { ProjectHistoryRunsPage, ProjectHistoryCapacity, ProjectHistoryCleanupResult, ProjectHistoryRetentionState, ProjectHistoryRetentionPreview, ProjectHistoryRetentionResult } from '@/types/projectHistory'
 
@@ -8,6 +9,8 @@ let initialized = false
 let hadSnapshotBeforeInit: boolean | null = null
 let initializing: Promise<void> | null = null
 let pending: Promise<unknown> = Promise.resolve()
+let commitsSinceMaintenance = 0
+let afterCommit: (() => void) | undefined
 export const projectIndexWarnings = ref<Array<{ projectId: string; message: string }>>([])
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 
@@ -33,8 +36,29 @@ function serialize<T>(operation: () => Promise<T>): Promise<T> {
   return task
 }
 
+export function onProjectKernelCommit(callback: () => void): void {
+  afterCommit = callback
+}
+
+export function takeMaintenanceDue(threshold: number): boolean {
+  if (commitsSinceMaintenance < threshold) return false
+  commitsSinceMaintenance = 0
+  return true
+}
+
+function recordProjectCommit(): void {
+  commitsSinceMaintenance++
+  afterCommit?.()
+}
+
 function assertReady(): void {
   if (!initialized || !library?.backup) throw new ProjectKernelError('PROJECT_UNAVAILABLE', '项目存储尚未加载完成。')
+}
+
+function recordIndexWarnings(warnings: ProjectLibraryState['indexWarnings']): void {
+  if (!warnings?.length) return
+  const warned = new Set(warnings.map(row => row.projectId))
+  projectIndexWarnings.value = [...projectIndexWarnings.value.filter(row => !warned.has(row.projectId)), ...warnings]
 }
 
 function checkedLibrary(value: ProjectLibraryState, allowEmpty = false): ProjectLibraryState {
@@ -46,10 +70,7 @@ function checkedLibrary(value: ProjectLibraryState, allowEmpty = false): Project
     throw new ProjectKernelError('PROJECT_CORRUPT', '项目存储返回的数据不完整，已停止应用。')
   }
   if (value.backup !== null) parseProjectBackup(JSON.stringify(value.backup))
-  if (value.indexWarnings) {
-    const warned = new Set(value.indexWarnings.map(row => row.projectId))
-    projectIndexWarnings.value = [...projectIndexWarnings.value.filter(row => !warned.has(row.projectId)), ...value.indexWarnings]
-  }
+  recordIndexWarnings(value.indexWarnings)
   // Cache diagnostics must not become part of the authoritative library state
   // or its next CAS draft. Keep a warning until an explicit inspection/repair.
   return clone({ revision: value.revision, backup: value.backup, sync: value.sync })
@@ -64,6 +85,7 @@ export async function initializeProjectKernel(): Promise<void> {
     if (!current.backup) {
       const backup = createProjectBackup({ novels: [], knowledgeBases: [], chapterRevisions: [], inspirationSessions: [], reconstructionWorkspaces: [] })
       current = await invoke<ProjectLibraryState>({ method: 'commit', baseRevision: current.revision, backup, sync: { state: null, conflicts: [] } })
+      recordProjectCommit()
     }
     library = checkedLibrary(current)
     initialized = true
@@ -86,16 +108,83 @@ export async function readKernelBackup(): Promise<ProjectBackup> {
   return (await readProjectLibrary()).backup!
 }
 
+const same = (before: unknown, after: unknown) => JSON.stringify(before) === JSON.stringify(after)
+type CommitReceipt = Pick<ProjectLibraryState, 'indexWarnings'> & { revision: string }
+
+function sameProjectOrder(before: ProjectBackup, after: ProjectBackup): boolean {
+  const ids = after.novels.map(novel => novel.id)
+  const nextIds = new Set(ids)
+  const previousIds = new Set(before.novels.map(novel => novel.id))
+  const added = ids.filter(id => !previousIds.has(id))
+  const mergedOrder = (previous: string[]) => [...previous.filter(id => nextIds.has(id)), ...added]
+  return same(mergedOrder(before.novels.map(novel => novel.id)), ids)
+    && same(mergedOrder(before.reconstructionWorkspaces.map(row => row.novelId)), after.reconstructionWorkspaces.map(row => row.novelId))
+}
+
+function groupRevisions(revisions: ChapterRevision[]): Map<string, ChapterRevision[]> {
+  const groups = new Map<string, ChapterRevision[]>()
+  for (const revision of revisions) {
+    const group = groups.get(revision.novelId)
+    if (group) group.push(revision)
+    else groups.set(revision.novelId, [revision])
+  }
+  return groups
+}
+
+function projectDelta(before: ProjectBackup, after: ProjectBackup): ProjectDelta | null {
+  const previousNovels = new Map(before.novels.map(novel => [novel.id, novel]))
+  const previousWorkspaces = new Map(before.reconstructionWorkspaces.map(row => [row.novelId, row]))
+  const workspaces = new Map(after.reconstructionWorkspaces.map(row => [row.novelId, row]))
+  const previousRevisions = groupRevisions(before.chapterRevisions)
+  const revisions = groupRevisions(after.chapterRevisions)
+  const projects: ProjectDelta['projects'] = []
+  for (const novel of after.novels) {
+    const workspace = workspaces.get(novel.id)!
+    const rows = revisions.get(novel.id) || []
+    if (!same(previousNovels.get(novel.id), novel) || !same(previousWorkspaces.get(novel.id), workspace)
+      || !same(previousRevisions.get(novel.id) || [], rows)) {
+      projects.push({ id: novel.id, novel, workspace, revisions: rows })
+    }
+  }
+  const nextIds = new Set(after.novels.map(novel => novel.id))
+  const deletedProjectIds = before.novels.filter(novel => !nextIds.has(novel.id)).map(novel => novel.id)
+  const knowledgeChanged = !same(before.knowledgeBases, after.knowledgeBases)
+  const inspirationChanged = !same(before.inspirationSessions, after.inspirationSessions)
+  const revisionOrder = after.chapterRevisions.map(row => row.id)
+  if (!projects.length && !deletedProjectIds.length && !knowledgeChanged && !inspirationChanged
+    && same(before.chapterRevisions.map(row => row.id), revisionOrder)) return null
+  return { projects, deletedProjectIds, revisionOrder,
+    ...(knowledgeChanged ? { knowledgeBases: after.knowledgeBases } : {}),
+    ...(inspirationChanged ? { inspirationSessions: after.inspirationSessions } : {}),
+  }
+}
+
+async function commitProjectDelta(current: ProjectLibraryState, backup: ProjectBackup, delta: ProjectDelta): Promise<void> {
+  const exportedAt = new Date().toISOString()
+  const receipt = await invoke<CommitReceipt>({ method: 'commitDelta', baseRevision: current.revision!, exportedAt, ...delta })
+  if (typeof receipt?.revision !== 'string' || !receipt.revision) throw new ProjectKernelError('PROJECT_CORRUPT', '项目保存回执无效。')
+  library = { revision: receipt.revision, backup: { ...backup, exportedAt }, sync: current.sync }
+  recordIndexWarnings(receipt.indexWarnings)
+  recordProjectCommit()
+}
+
 /** Serialized compare-and-swap; a rejected write never changes this cache. */
 export async function mutateProjectLibrary(change: (draft: ProjectLibraryState & { backup: ProjectBackup }) => void): Promise<void> {
   return serialize(async () => {
     assertReady()
-    const draft = clone(library!) as ProjectLibraryState & { backup: ProjectBackup }
+    const current = library!
+    const draft = clone(current) as ProjectLibraryState & { backup: ProjectBackup }
     change(draft)
-    draft.backup.exportedAt = new Date().toISOString()
-    parseProjectBackup(JSON.stringify(draft.backup))
-    const committed = await invoke<ProjectLibraryState>({ method: 'commit', baseRevision: library!.revision, backup: draft.backup, sync: draft.sync })
-    library = checkedLibrary(committed)
+    if (!same(draft.sync, current.sync) || !sameProjectOrder(current.backup!, draft.backup)) {
+      draft.backup.exportedAt = new Date().toISOString()
+      parseProjectBackup(JSON.stringify(draft.backup))
+      const committed = await invoke<ProjectLibraryState>({ method: 'commit', baseRevision: current.revision, backup: draft.backup, sync: draft.sync })
+      library = checkedLibrary(committed)
+      recordProjectCommit()
+      return
+    }
+    const delta = projectDelta(current.backup!, draft.backup)
+    if (delta) await commitProjectDelta(current, draft.backup, delta)
   })
 }
 
@@ -110,17 +199,73 @@ export async function mutateProjectWorkspace(novelId: string, change: (workspace
     change(draft)
     const workspace = clone(draft)
     const exportedAt = new Date().toISOString()
-    const receipt = await invoke<Pick<ProjectLibraryState, 'indexWarnings'> & { revision: string }>({
+    const receipt = await invoke<CommitReceipt>({
       method: 'commitWorkspace', baseRevision: current.revision!, workspace, exportedAt,
     })
     if (typeof receipt?.revision !== 'string' || !receipt.revision) throw new ProjectKernelError('PROJECT_CORRUPT', '草稿保存回执无效。')
     const workspaces = backup.reconstructionWorkspaces.slice()
     workspaces[index] = workspace
     library = { ...current, revision: receipt.revision, backup: { ...backup, exportedAt, reconstructionWorkspaces: workspaces } }
-    if (receipt.indexWarnings?.length) {
-      const warned = new Set(receipt.indexWarnings.map(row => row.projectId))
-      projectIndexWarnings.value = [...projectIndexWarnings.value.filter(row => !warned.has(row.projectId)), ...receipt.indexWarnings]
+    recordIndexWarnings(receipt.indexWarnings)
+    recordProjectCommit()
+  })
+}
+
+type ProjectNovelDraft = { novel: Novel | null; workspace: ProjectWorkspaceSnapshot | null; revisions: ChapterRevision[] }
+
+function projectNovel(backup: ProjectBackup, novelId: string): ProjectNovelDraft {
+  return {
+    novel: backup.novels.find(row => row.id === novelId) || null,
+    workspace: backup.reconstructionWorkspaces.find(row => row.novelId === novelId) || null,
+    revisions: backup.chapterRevisions.filter(row => row.novelId === novelId),
+  }
+}
+
+export async function readKernelSelection<T>(select: (backup: ProjectBackup) => T): Promise<T> {
+  return serialize(async () => {
+    assertReady()
+    return clone(select(library!.backup!))
+  })
+}
+
+export async function readKernelNovel(novelId: string): Promise<ProjectNovelDraft> {
+  return readKernelSelection(backup => projectNovel(backup, novelId))
+}
+
+function replaceProjectRow<T>(rows: T[], previous: T | null, next: T | null): T[] {
+  if (previous === null) return next === null ? rows : [...rows, next]
+  return rows.flatMap(row => row === previous ? (next === null ? [] : [next]) : [row])
+}
+
+export async function mutateProjectNovel(novelId: string, change: (draft: ProjectNovelDraft) => void): Promise<void> {
+  return serialize(async () => {
+    assertReady()
+    const current = library!
+    const backup = current.backup!
+    const previous = projectNovel(backup, novelId)
+    const draft = clone(previous)
+    change(draft)
+    if (same(previous, draft)) return
+
+    const revisions = draft.novel ? draft.revisions : []
+    const byId = new Map(revisions.map(row => [row.id, row]))
+    const previousIds = new Set(previous.revisions.map(row => row.id))
+    const chapterRevisions = backup.chapterRevisions.flatMap(row => {
+      if (row.novelId !== novelId) return [row]
+      const next = byId.get(row.id)
+      return next ? [next] : []
+    }).concat(revisions.filter(row => !previousIds.has(row.id)))
+    const workspace = draft.novel ? draft.workspace : null
+    const nextBackup = { ...backup,
+      novels: replaceProjectRow(backup.novels, previous.novel, draft.novel),
+      reconstructionWorkspaces: replaceProjectRow(backup.reconstructionWorkspaces, previous.workspace, workspace),
+      chapterRevisions,
     }
+    await commitProjectDelta(current, nextBackup, {
+      projects: draft.novel ? [{ id: novelId, novel: draft.novel, workspace: workspace!, revisions }] : [],
+      deletedProjectIds: draft.novel ? [] : [novelId],
+      revisionOrder: chapterRevisions.map(row => row.id),
+    })
   })
 }
 
@@ -138,6 +283,14 @@ export async function confirmKernelHistoryRetention(token: string, baseRevision:
     const result = await invoke<ProjectHistoryRetentionResult>({ method: 'confirmHistoryRetention', token, baseRevision })
     const current = checkedLibrary(await invoke<ProjectLibraryState>({ method: 'read' }))
     library = current
+    return result
+  })
+}
+export async function maintainKernelHistory(): Promise<ProjectHistoryMaintenanceResult> {
+  return serialize(async () => {
+    assertReady()
+    const result = await invoke<ProjectHistoryMaintenanceResult>({ method: 'maintainHistory', baseRevision: library!.revision })
+    library = { ...library!, revision: result.revision }
     return result
   })
 }

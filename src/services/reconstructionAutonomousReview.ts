@@ -101,6 +101,12 @@ export function buildAutonomousChapterReview(input: {
   }
 }
 
+/**
+ * 自动写作无人值守：请求不设总时长，模型连续这么久没有任何输出（含推理内容）才停止。
+ * 比拆书的 60 秒宽，因为部分中转站不转发推理过程，思考期间可能较久没有输出。
+ */
+export const AUTONOMOUS_IDLE_TIMEOUT_MS = 120_000
+
 export async function extractAutonomousChapterCandidates(input: {
   novel: Novel
   chapter: Chapter
@@ -124,6 +130,7 @@ export async function extractAutonomousChapterCandidates(input: {
     signal: input.signal,
     noAutomaticRetry: true,
     requestLifecycle: input.requestLifecycle,
+    stream: true, onChunk: () => {}, idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS,
   })
   const parsed = parseAiJsonObject<ChapterAnalysisCandidatePayload>(result.content)
   if ((result.finishReason && result.finishReason !== 'stop')

@@ -6,7 +6,7 @@ import { readAllKnowledgeRows } from './db/knowledge'
 import { readReconstructionWorkspaceRows, writeReconstructionWorkspaceRows } from './db/reconstruction'
 import { readProjectChapterRevisionRows, writeChapterRevisionRow } from './db/chapterRevisions'
 import { createProjectBackup, parseProjectBackup } from './projectBackup'
-import { usesProjectKernel, readKernelBackup, mutateProjectLibrary, ProjectKernelError } from './projectKernelClient'
+import { usesProjectKernel, readKernelNovel, mutateProjectNovel, ProjectKernelError } from './projectKernelClient'
 import { emptyKernelWorkspace } from './projectKernelRepository'
 
 export interface StoredStoryAggregate {
@@ -23,9 +23,8 @@ function withoutOwner(workspace: ReconstructionWorkspaceSnapshot & { novelId?: s
 
 export async function readStoryAggregate(novelId: string): Promise<StoredStoryAggregate> {
   if (usesProjectKernel()) {
-    const backup = await readKernelBackup()
-    return { novel: backup.novels.find(novel => novel.id === novelId) || null,
-      workspace: withoutOwner(backup.reconstructionWorkspaces.find(workspace => workspace.novelId === novelId) || emptyKernelWorkspace(novelId)) }
+    const { novel, workspace } = await readKernelNovel(novelId)
+    return { novel, workspace: withoutOwner(workspace || emptyKernelWorkspace(novelId)) }
   }
   await initDb()
   return { novel: readAllNovelRows().find(novel => novel.id === novelId) || null, workspace: readReconstructionWorkspaceRows(novelId) }
@@ -59,20 +58,14 @@ export async function saveStoryAggregate(aggregate: StoryAggregate, expected: St
   const acceptance = revisionAcceptance ? clone(revisionAcceptance) : undefined
   const novelId = captured.novel.id
   if (base.novel && base.novel.id !== novelId) throw new Error('作品事务的版本不属于当前作品。')
-  if (usesProjectKernel()) return mutateProjectLibrary(({ backup }) => {
+  if (usesProjectKernel()) return mutateProjectNovel(novelId, draft => {
     assertLive()
-    const novelIndex = backup.novels.findIndex(novel => novel.id === novelId)
-    const workspaceIndex = backup.reconstructionWorkspaces.findIndex(workspace => workspace.novelId === novelId)
-    assertUnchanged({ novel: backup.novels[novelIndex] || null,
-      workspace: withoutOwner(backup.reconstructionWorkspaces[workspaceIndex] || emptyKernelWorkspace(novelId)) }, base)
-    if (novelIndex < 0) backup.novels.push(captured.novel)
-    else backup.novels[novelIndex] = captured.novel
-    const workspace = { ...captured.workspace, novelId, chapterReviews: captured.workspace.chapterReviews || [], aiRuns: captured.workspace.aiRuns || [] }
-    if (workspaceIndex < 0) backup.reconstructionWorkspaces.push(workspace)
-    else backup.reconstructionWorkspaces[workspaceIndex] = workspace
+    assertUnchanged({ novel: draft.novel, workspace: withoutOwner(draft.workspace || emptyKernelWorkspace(novelId)) }, base)
+    draft.novel = captured.novel
+    draft.workspace = { ...captured.workspace, novelId, chapterReviews: captured.workspace.chapterReviews || [], aiRuns: captured.workspace.aiRuns || [] }
     const chapters = new Set([...captured.novel.chapters, ...(captured.novel.archivedChapters || [])].map(chapter => chapter.id))
-    backup.chapterRevisions = acceptRevision(backup.chapterRevisions, acceptance, captured.novel)
-      .filter(revision => revision.novelId !== novelId || chapters.has(revision.chapterId))
+    draft.revisions = acceptRevision(draft.revisions, acceptance, captured.novel)
+      .filter(revision => chapters.has(revision.chapterId))
   })
   await initDb()
   await runTransaction(() => {

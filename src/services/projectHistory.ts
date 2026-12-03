@@ -2,7 +2,7 @@ import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { assertProjectIdle, projectTransferBusy } from './projectTransfer'
 import { captureProjectSnapshot, flushProjectState } from './projectSnapshot'
-import { usesProjectKernel, readProjectLibrary, listProjectSnapshots, readHistoricalProject, createKernelHistoryPoint, restoreKernelNovel, rebuildProjectIndex, readKernelHistoryRuns, previewKernelHistoryCapacity, cleanupKernelHistory } from './projectKernelClient'
+import { usesProjectKernel, readProjectLibrary, listProjectSnapshots, readHistoricalProject, createKernelHistoryPoint, restoreKernelNovel, rebuildProjectIndex, readKernelHistoryRuns, previewKernelHistoryCapacity, cleanupKernelHistory, maintainKernelHistory, onProjectKernelCommit, takeMaintenanceDue } from './projectKernelClient'
 import { listSqlHistory, readSqlHistory, saveSqlHistory, restoreSqlHistory, readSqlHistoryRuns, sqlHistoryRunsBaseline, previewSqlHistoryCapacity } from './db/projectHistory'
 import { getRowCacheEpoch } from './database'
 import { historyClone, historyScope, mergeHistoryRuns, prepareHistoryRestore, replaceHistoryScope } from './projectHistoryMerge'
@@ -17,6 +17,26 @@ const previews = new Map<string, { novelId: string; revision: string; baseline: 
 async function exclusive<T>(work: () => Promise<T>): Promise<T> {
   assertProjectIdle(); projectTransferBusy.value = true
   try { await flushProjectState(); return await work() } finally { projectTransferBusy.value = false }
+}
+export const HISTORY_AUTO_CLEANUP_KEY = 'mojian-history-auto-cleanup'
+export function scheduleHistoryMaintenance(): void {
+  if (!usesProjectKernel()) return
+  let scheduled = true
+  const maintain = async () => {
+    scheduled = false
+    try {
+      if (localStorage.getItem(HISTORY_AUTO_CLEANUP_KEY) === 'off') return
+      const result = await maintainKernelHistory()
+      if (result.reclaimError) console.warn('历史清理失败', result.reclaimError)
+    } catch (error) { console.warn('历史清理失败', error) }
+  }
+  window.setTimeout(maintain, 60_000)
+  onProjectKernelCommit(() => {
+    if (!takeMaintenanceDue(100) || scheduled) return
+    scheduled = true
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(maintain)
+    else window.setTimeout(maintain, 0)
+  })
 }
 async function baseline(backup: ProjectBackup): Promise<string> {
   const bytes = new TextEncoder().encode(stableHistoryValue({ ...backup, exportedAt: undefined }))

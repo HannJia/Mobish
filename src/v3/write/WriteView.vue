@@ -102,9 +102,11 @@
           <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="toggleGroup(group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
           <template v-if="!closedGroups.has(group.key)">
             <template v-for="item in group.chapters" :key="item.id">
-              <button type="button" class="tree-item" :class="{ on: item.id === session.chapter.value.id }" :aria-current="item.id === chapterId ? 'page' : undefined" @click="openChapter(item.id)">
+              <button type="button" class="tree-item" :class="{ on: item.id === session.chapter.value.id, pending: item.id === pendingChapterId }" :aria-current="item.id === chapterId ? 'page' : undefined"
+                :aria-busy="item.id === pendingChapterId || undefined" @click="openChapter(item.id)">
                 <span class="tree-number">{{ item.chapterIndex + 1 }}</span><span class="tree-dot" :class="item.id === chapterId ? currentChapterDot : chapterDot(item)" />
-                <span class="tree-label">{{ chapterTitleForDisplay(item.id === chapterId ? session.title.value : item.title, item.chapterIndex, '未命名') }}</span><small class="m-num">{{ (item.id === chapterId ? wordCount : item.wordCount).toLocaleString() }}</small>
+                <span class="tree-label">{{ chapterTitleForDisplay(item.id === chapterId ? session.title.value : item.title, item.chapterIndex, '未命名') }}</span><small v-if="item.id === pendingChapterId" class="tree-pending" role="status">正在保存…</small>
+                <small v-else class="m-num">{{ (item.id === chapterId ? wordCount : item.wordCount).toLocaleString() }}</small>
               </button>
               <div v-if="item.id === chapterId && scenes.length" class="tree-scenes">
                 <button v-for="scene in scenes" :key="scene.id" type="button" :class="{ on: selectedSceneId === scene.id }" @click="openScene(scene.id)"><i class="m-dot outlined" />{{ scene.title }}</button>
@@ -708,7 +710,8 @@ const pendingCandidates = computed(() => session.candidates.value.filter(row => 
 // 定稿是当前版本的工作流状态，不是永久锁定。作者仍可打开定稿章节
 // 做修订；保存后由工作流重新要求审校并使旧记忆失效。只有明确锁定才禁用正文。
 const locked = computed(() => session.chapter.value?.status === 'locked')
-const busy = computed(() => ai.reviewBusy.value || ai.selectionBusy.value || ai.completeBusy.value || session.saving.value || decisionBusy.value || versionBusy.value)
+const busyExceptSave = computed(() => ai.reviewBusy.value || ai.selectionBusy.value || ai.completeBusy.value || decisionBusy.value || versionBusy.value)
+const busy = computed(() => busyExceptSave.value || session.saving.value)
 /**
  * 正文和标题只在会改写或离开当前正文的操作期间只读（完成本章、恢复版本或草稿、采纳修订、切章、定稿）。
  * 保存、选区 AI、全章审校期间照常可写：它们的结果按提交时的正文版本核对。
@@ -961,12 +964,18 @@ async function addChapter() {
     await router.push(`/write/${novelId.value}/${chapter.id}`)
   }, true)
 }
+/** 点了目录、正在等当前章保存完的那一章：目录里显示「正在保存…」，免得以为没点上。 */
+const pendingChapterId = ref('')
 async function openChapter(id: string) {
-  if (id === chapterId.value || busy.value) return
-  await runDecision(async () => {
-    if (!session.saved.value && !await session.saveNow()) return
-    await router.push(`/write/${novelId.value}/${id}`)
-  }, true)
+  // 在标题框里改完直接点目录：失焦先触发保存，紧接着的点击不能因「保存中」被丢掉；saveNow 会等这次保存落定再换章。
+  if (id === chapterId.value || busyExceptSave.value) return
+  pendingChapterId.value = id
+  try {
+    await runDecision(async () => {
+      if (!session.saved.value && !await session.saveNow()) return
+      await router.push(`/write/${novelId.value}/${id}`)
+    }, true)
+  } finally { if (pendingChapterId.value === id) pendingChapterId.value = '' }
 }
 function openVersionPanel() {
   selectedVersionId.value = versionOptions.value[0]?.id || ''
@@ -1402,6 +1411,7 @@ const previousPendingCanon = computed(() => {
 .tree-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--line-2); }.tree-dot.empty { background: transparent; border: 1px solid var(--ink-4); }
 .tree-dot.done { background: var(--qing); }.tree-dot.ok { background: var(--qing); box-shadow: inset 0 0 0 1px var(--paper); border: 1px solid var(--qing); }.tree-dot.work { background: var(--dai); }.tree-dot.lock { background: var(--ink-2); }.tree-dot.revision { background: var(--zhu-solid); }.tree-dot.stale { background: var(--zi); }
 .tree-number { width: 22px; flex: none; font: 11px var(--f-num); color: var(--ink-3); }.tree-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.tree-item small { color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.tree-item.pending .tree-label { color: var(--dai); }.tree-item small.tree-pending { color: var(--dai); white-space: nowrap; }
 .tree-scenes { margin: 2px 0 6px 38px; padding-left: 10px; border-left: 1px solid var(--line-2); }.tree-scenes button { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; color: var(--ink-3); text-align: left; }.tree-scenes button.on { color: var(--zhu); }.tree-empty { padding: 0 20px; color: var(--ink-4); font-size: 12px; }
 .tree-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 7px; color: var(--ink-3); font-size: 12px; }.tree-progress { display: flex; justify-content: space-between; gap: 8px; }.tree-progress .m-num { white-space: nowrap; }.tree-legend { display: flex; gap: 7px 10px; flex-wrap: wrap; font-size: 12px; }.tree-legend span { display: flex; align-items: center; gap: 5px; }.tree-foot a { display: flex; align-items: center; font-size: 12px; }
 .write-banner { max-width: 840px; margin: 0 auto 14px; display: flex; gap: 10px; align-items: flex-start; padding: 9px 14px; border-radius: 8px; background: var(--dai-soft); color: var(--dai); font-size: 12px; }.write-banner .icon { margin-top: 3px; }.finalized-banner { background: var(--qing-soft); color: var(--qing); }

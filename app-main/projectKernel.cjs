@@ -12,6 +12,9 @@ const HASH = /^[a-f0-9]{64}$/
 const REVISION = /^[0-9]{16}-[a-f0-9]{64}$/
 const BACKUP_KEYS = ['format', 'version', 'exportedAt', 'novels', 'knowledgeBases', 'chapterRevisions', 'inspirationSessions', 'reconstructionWorkspaces']
 const MAX_JSON_BYTES = 256 * 1024 * 1024
+const AUTO_RETENTION_KEEP_LATEST = 200
+const AUTO_RETENTION_KEEP_MS = 14 * 24 * 60 * 60 * 1000
+const AUTO_RETENTION_MIN_PRUNED = 20
 const queues = new Map()
 let sqlPromise
 const hash = data => createHash('sha256').update(data).digest('hex')
@@ -74,10 +77,18 @@ async function createProjectKernel(options) {
   }
   const base = path.resolve(root)
   const queueKey = process.platform === 'win32' ? base.toLowerCase() : base
+  const verifiedMarkers = new Map()
+  const trustedAncestors = new Set()
+  let verified = null
+  // Chapter sources are immutable. A new cleanup audit invalidates cached
+  // verification before this kernel can reuse sources in another write.
+  const verifiedSources = new Set()
+  let cleanupSeen = '0:'
 
   // Check ancestors too: junctions are symlinks according to Node's lstat. All
   // paths below are built from fixed names, internal hashes or safe revisions.
   async function directory(absolute, create = false) {
+    if (trustedAncestors.has(absolute)) return
     const parent = path.dirname(absolute)
     if (parent !== absolute) await directory(parent, create)
     let stat
@@ -87,6 +98,8 @@ async function createProjectKernel(options) {
       stat = await fsp.lstat(absolute)
     }
     check(!stat.isSymbolicLink() && stat.isDirectory(), 'Unsafe directory: ' + absolute)
+    // The app's own data root does not move while running; reopening rechecks its ancestors.
+    if (absolute !== base && base.startsWith(absolute.endsWith(path.sep) ? absolute : absolute + path.sep)) trustedAncestors.add(absolute)
   }
   function location(relative) {
     check(typeof relative === 'string' && relative.length && !relative.includes('\\') && !relative.includes(':') && relative.split('/').every(part => part && part !== '.' && part !== '..'), 'Unsafe relative path')
@@ -265,9 +278,16 @@ async function createProjectKernel(options) {
     }
     published.sort()
     const result = []
+    const latest = published.at(-1)
+    // Markers are content-hash named and immutable: older ones are verified once per
+    // kernel (every launch), the latest one on every scan.
     for (const name of published) {
-      const marker = await parsed('commits/' + name + '.json', name.slice(17))
-      markerShape(marker, name)
+      let marker = verifiedMarkers.get(name)
+      if (!marker || name === latest) {
+        marker = await parsed('commits/' + name + '.json', name.slice(17))
+        markerShape(marker, name)
+        verifiedMarkers.set(name, marker)
+      }
       check(marker.seq === result.length + 1 && marker.parentRevision === (result.at(-1)?.revision || null), 'Broken commit chain')
       result.push({ revision: name, marker })
     }
@@ -502,32 +522,41 @@ async function createProjectKernel(options) {
       const byRevision = new Map(entries.map(entry => [entry.revision, entry]))
       const plan = retentionPlan(entries, state, preview.policy, preview.pinnedRevisions, byRevision)
       if (JSON.stringify(plan.prunedRevisions) !== JSON.stringify(preview.prunedRevisions)) throw error('PROJECT_CONFLICT', '保留范围已变化，请重新预览。')
-      await directory(location('maintenance/history-retention'), true)
-      await directory(location('maintenance/history-ledger'), true)
-      const archives = []
-      for (const source of plan.archiveSources) {
-        if (state.archives.has(sourceKey(source.ref))) {
-          await readHistoryRunSource(source, state)
-          continue
-        }
-        const raw = await readWorkspaceRunSource(source), manifest = await projectManifest(source.ref)
-        const data = json(ledgerArchive(source, manifest, raw)), archiveHash = hash(data)
-        await immutableFile('maintenance/history-ledger/' + archiveHash + '.json', data)
-        archives.push({ projectId: source.ref.id, key: source.ref.key, snapshot: source.ref.snapshot,
-          workspaceHash: raw.workspaceHash, sourceRevision: source.revision, archiveHash })
-      }
-      const createdAt = new Date().toISOString()
-      const decision = { format: 'mojian-history-retention', version: 1, parent: state.head, baseRevision: latest,
-        createdAt, policy: preview.policy, pinnedRevisions: preview.pinnedRevisions,
-        prunedRevisions: plan.prunedRevisions, archives }
-      const decisionBytes = json(decision), pointer = hash(decisionBytes)
-      await immutableFile('maintenance/history-retention/' + pointer + '.json', decisionBytes)
-      if (fault) await fault('before-history-retention-publish')
-      const current = await load(entries.at(-1))
-      const result = await publish(latest, current.backup, current.sync, undefined, { decision: pointer, baseRevision: latest })
+      const revision = await publishRetention(entries, state, preview.policy, preview.pinnedRevisions, plan)
       retentionPreviews.delete(input.token)
-      return { revision: result.revision, policy: preview.policy, pinnedRevisions: preview.pinnedRevisions, prunedRevisions: plan.prunedRevisions }
+      return { revision, policy: preview.policy, pinnedRevisions: preview.pinnedRevisions, prunedRevisions: plan.prunedRevisions }
     })
+  }
+
+  // The caller holds writer() through archiving and publication.
+  async function publishRetention(entries, state, policy, pins, plan) {
+    const latest = entries.at(-1)
+    const baseRevision = latest?.revision || null
+    await directory(location('maintenance/history-retention'), true)
+    await directory(location('maintenance/history-ledger'), true)
+    const archives = []
+    for (const source of plan.archiveSources) {
+      if (state.archives.has(sourceKey(source.ref))) {
+        await readHistoryRunSource(source, state)
+        continue
+      }
+      const raw = await readWorkspaceRunSource(source), manifest = await projectManifest(source.ref)
+      const data = json(ledgerArchive(source, manifest, raw)), archiveHash = hash(data)
+      await immutableFile('maintenance/history-ledger/' + archiveHash + '.json', data)
+      archives.push({ projectId: source.ref.id, key: source.ref.key, snapshot: source.ref.snapshot,
+        workspaceHash: raw.workspaceHash, sourceRevision: source.revision, archiveHash })
+    }
+    const createdAt = new Date().toISOString()
+    const decision = { format: 'mojian-history-retention', version: 1, parent: state.head, baseRevision,
+      createdAt, policy, pinnedRevisions: pins,
+      prunedRevisions: plan.prunedRevisions, archives }
+    const decisionBytes = json(decision), pointer = hash(decisionBytes)
+    await immutableFile('maintenance/history-retention/' + pointer + '.json', decisionBytes)
+    if (fault) await fault('before-history-retention-publish')
+    const current = await currentForWrite(latest)
+    const result = await publish(baseRevision, current.backup, current.sync, undefined, { decision: pointer, baseRevision },
+      { entries, current, changedProjectIds: new Set() })
+    return result.revision
   }
 
   // A bounded cache of verified pointers, not receipts. Each page rechecks its
@@ -573,13 +602,52 @@ async function createProjectKernel(options) {
       const chapter = novel.chapters[i], entry = manifest.chapters[i]
       check(object(chapter) && chapter.id === entry.id && !Object.hasOwn(chapter, 'content'), 'Invalid chapter metadata')
       const contentHash = manifest.files[entry.filename]
-      chapter.content = (await bytes(chapterSource(ref.key, contentHash), contentHash)).toString('utf8')
+      const source = chapterSource(ref.key, contentHash)
+      chapter.content = (await bytes(source, contentHash)).toString('utf8')
+      verifiedSources.add(source)
     }
     const workspaces = await projectWorkspaces(ref, manifest)
     const revisions = await parsed(prefix + 'revisions.json', manifest.files['revisions.json'])
     check(Array.isArray(workspaces) && workspaces.every(row => object(row) && row.novelId === ref.id), 'Invalid workspace ownership')
     check(Array.isArray(revisions) && revisions.every(row => object(row) && row.novelId === ref.id), 'Invalid revision ownership')
     return { novel, workspaces, revisions, manifest }
+  }
+  // Delta commits re-check what was just written without re-reading already verified chapter sources.
+  async function verifyProjectSnapshot(ref) {
+    const prefix = 'projects/' + ref.key + '/snapshots/' + ref.snapshot + '/'
+    const manifest = await projectManifest(ref)
+    const novel = await parsed(prefix + 'project.json', manifest.files['project.json'])
+    check(object(novel) && novel.id === ref.id && Array.isArray(novel.chapters) && novel.chapters.length === manifest.chapters.length, 'Project metadata mismatch')
+    for (const entry of manifest.chapters) {
+      const contentHash = manifest.files[entry.filename], source = chapterSource(ref.key, contentHash)
+      if (verifiedSources.has(source)) continue
+      await bytes(source, contentHash)
+      verifiedSources.add(source)
+    }
+    await projectWorkspaces(ref, manifest)
+    const revisions = await parsed(prefix + 'revisions.json', manifest.files['revisions.json'])
+    check(Array.isArray(revisions) && revisions.every(row => object(row) && row.novelId === ref.id), 'Invalid revision ownership')
+  }
+  async function refreshVerifiedSources() {
+    const absolute = location('maintenance/history-cleanup')
+    let names
+    try {
+      await directory(absolute)
+      names = await fsp.readdir(absolute)
+    } catch (cause) {
+      if (cause.code !== 'ENOENT') throw cause
+      names = []
+    }
+    const fingerprint = names.length + ':' + (names.sort().at(-1) || '')
+    if (fingerprint !== cleanupSeen) {
+      verifiedSources.clear()
+      cleanupSeen = fingerprint
+    }
+  }
+  async function chapterFile(source, contents) {
+    if (verifiedSources.has(source)) return
+    await immutableFile(source, contents)
+    verifiedSources.add(source)
   }
   async function load(entry) {
     if (!entry) return { revision: null, backup: null, sync: { state: null, conflicts: [] } }
@@ -627,7 +695,10 @@ async function createProjectKernel(options) {
         // A hash-identical new commit can reuse a previously pruned directory.
         // Recreate missing immutable objects from this validated new submission;
         // conflicting existing bytes still fail instead of being overwritten.
-        for (const [file, contents] of files) await immutableFile(file.startsWith('chapters/') ? chapterSource(key, manifest.files[file]) : prefix + snapshot + '/' + file, contents)
+        for (const [file, contents] of files) {
+          if (file.startsWith('chapters/')) await chapterFile(chapterSource(key, manifest.files[file]), contents)
+          else await immutableFile(prefix + snapshot + '/' + file, contents)
+        }
         await immutableFile(prefix + snapshot + '/manifest.json', data)
         await loadProject({ id: novel.id, key, snapshot }); return
       }
@@ -637,7 +708,7 @@ async function createProjectKernel(options) {
       // shared by content hash across this book's snapshots. Editing metadata
       // or a single chapter must not copy a million-character manuscript.
       for (const [file, contents] of files) {
-        if (file.startsWith('chapters/')) await immutableFile(chapterSource(key, manifest.files[file]), contents)
+        if (file.startsWith('chapters/')) await chapterFile(chapterSource(key, manifest.files[file]), contents)
         else await writeNew(staging + '/' + file, contents)
       }
       await writeNew(staging + '/manifest.json', data)
@@ -646,35 +717,6 @@ async function createProjectKernel(options) {
       await syncDir(location(prefix.slice(0, -1)))
     })
     return { id: novel.id, key, snapshot }
-  }
-  async function writeProjectWorkspace(ref, workspace) {
-    const manifest = await projectManifest(ref)
-    const workspaceBytes = json([workspace])
-    const workspaceHash = hash(workspaceBytes)
-    if (workspaceHash === manifest.files['workspace.json']) return ref
-    const next = { ...manifest, files: { ...manifest.files, 'workspace.json': workspaceHash } }
-    const manifestBytes = json(next)
-    const snapshot = hash(manifestBytes)
-    const prefix = 'projects/' + ref.key + '/snapshots/'
-    const destination = prefix + snapshot
-    const exists = await directory(location(destination), false).then(
-      () => true, cause => { if (cause.code === 'ENOENT') return false; throw cause },
-    )
-    const target = exists ? destination : prefix + '.tmp-' + randomUUID()
-    const write = exists ? immutableFile : writeNew
-    for (const file of ['project.json', 'revisions.json']) {
-      const source = await bytes(prefix + ref.snapshot + '/' + file, manifest.files[file])
-      await write(target + '/' + file, source)
-    }
-    await write(target + '/workspace.json', workspaceBytes)
-    await write(target + '/manifest.json', manifestBytes)
-    if (!exists) {
-      await syncDir(location(target))
-      await fsp.rename(location(target), location(destination))
-      await syncDir(location(prefix.slice(0, -1)))
-    }
-    await projectWorkspaces({ ...ref, snapshot }, await projectManifest({ ...ref, snapshot }))
-    return { ...ref, snapshot }
   }
   function indexProjection(ref, backup) {
     const novel = backup.novels.find(row => row.id === ref.id)
@@ -712,22 +754,25 @@ async function createProjectKernel(options) {
       try { if (await regular(temp, true)) await fsp.unlink(location(temp)) } catch { /* Only our unique staging file; retry does not depend on cleanup. */ }
     }
   }
-  async function publish(baseRevision, backup, suppliedSync, historyAction, retention, workspaceCommit) {
-    const entries = workspaceCommit?.entries ?? await markers(), latest = entries.at(-1)
-    const current = workspaceCommit?.current ?? await load(latest)
+  async function currentForWrite(latest) {
+    if (latest && verified?.revision === latest.revision) {
+      return { revision: latest.revision, backup: verified.backup, sync: latest.marker.sync }
+    }
+    return load(latest)
+  }
+  async function publish(baseRevision, backup, suppliedSync, historyAction, retention, deltaCommit) {
+    const entries = deltaCommit?.entries ?? await markers(), latest = entries.at(-1)
+    const current = deltaCommit?.current ?? await load(latest)
     await retentionState(entries)
     if (baseRevision !== current.revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
+    if (!deltaCommit) await refreshVerifiedSources()
     const sync = suppliedSync === undefined ? current.sync : suppliedSync
     const refs = []
-    if (workspaceCommit) {
-      for (const ref of latest.marker.projects) {
-        refs.push(ref.id === workspaceCommit.workspace.novelId ? await writeProjectWorkspace(ref, workspaceCommit.workspace) : ref)
-      }
-      if (fault) await fault('after-project-write')
-    } else {
-      for (const novel of backup.novels) {
-        const ref = await writeProject(novel, backup)
-        refs.push(ref)
+    const previousRefs = new Map(latest?.marker.projects.map(ref => [ref.id, ref]))
+    for (const novel of backup.novels) {
+      if (deltaCommit && !deltaCommit.changedProjectIds.has(novel.id)) refs.push(previousRefs.get(novel.id))
+      else {
+        refs.push(await writeProject(novel, backup))
         if (fault) await fault('after-project-write')
       }
     }
@@ -745,8 +790,12 @@ async function createProjectKernel(options) {
     if (retention) await retentionState([...entries, { revision: name, marker }])
     const temp = 'commits/.tmp-' + randomUUID()
     await writeNew(temp, markerBytes)
-    // Verify the complete candidate through the disk reader before publication.
-    const result = workspaceCommit ? { revision: name, backup, sync } : await load({ revision: name, marker })
+    // Delta commits reuse the verified sources of unchanged projects.
+    let result
+    if (deltaCommit) {
+      for (const ref of refs) if (deltaCommit.changedProjectIds.has(ref.id)) await verifyProjectSnapshot(ref)
+      result = { revision: name, backup, sync }
+    } else result = await load({ revision: name, marker })
     if (fault) await fault('before-publish')
     check(!(await regular('commits/' + name + '.json', true)), 'Commit already exists')
     await fsp.rename(location(temp), location('commits/' + name + '.json'))
@@ -755,16 +804,25 @@ async function createProjectKernel(options) {
     // detectable missing/stale index, never an index advertising unpublished prose.
     const indexWarnings = []
     for (const ref of refs) {
-      const previousRef = latest?.marker.projects.find(row => row.id === ref.id)
+      const previousRef = previousRefs.get(ref.id)
       if (previousRef?.snapshot === ref.snapshot) continue
       try { await buildIndex(ref, result.backup, previousRef, current.backup) }
       catch (cause) { indexWarnings.push({ projectId: ref.id, message: cause instanceof Error ? cause.message : '索引更新失败，请从正式版本重建。' }) }
     }
     if (indexWarnings.length) result.indexWarnings = indexWarnings
+    verified = { revision: name, backup: deltaCommit ? backup : structuredClone(result.backup) }
     return result
   }
   function inputRevision(value) { try { revision(value, true) } catch (cause) { throw error('PROJECT_INVALID', cause.message, cause) } }
-  async function read() { return disk(async () => { const entries = await markers(); await retentionState(entries); return load(entries.at(-1)) }) }
+  async function read() {
+    return disk(async () => {
+      const entries = await markers()
+      await retentionState(entries)
+      const current = await load(entries.at(-1))
+      verified = { revision: current.revision, backup: structuredClone(current.backup) }
+      return current
+    })
+  }
   async function commit(input) {
     if (!object(input)) throw error('PROJECT_INVALID', 'Expected a commit request')
     inputRevision(input.baseRevision)
@@ -773,24 +831,63 @@ async function createProjectKernel(options) {
     try { if (input.sync !== undefined) sync = syncData(input.sync) } catch (cause) { throw error('PROJECT_INVALID', cause.message, cause) }
     return writer(() => publish(input.baseRevision, backup, sync))
   }
+  function writeDelta(baseRevision, change) {
+    return writer(async () => {
+      const entries = await markers(), latest = entries.at(-1)
+      if (baseRevision !== latest?.revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
+      const current = await currentForWrite(latest)
+      const input = change(current.backup)
+      const projects = new Map(input.projects.map(project => [project.id, project]))
+      const deleted = new Set(input.deletedProjectIds)
+      if (projects.size !== input.projects.length
+        || input.projects.some(project => deleted.has(project.id) || project.novel.id !== project.id
+          || project.workspace.novelId !== project.id || project.revisions.some(row => row.novelId !== project.id))) {
+        throw error('PROJECT_INVALID', 'Invalid project replacement')
+      }
+      const changedProjectIds = new Set(projects.keys())
+      function replace(rows, owner, field) {
+        const existing = new Set(rows.map(owner))
+        return rows.filter(row => !deleted.has(owner(row))).map(row => projects.get(owner(row))?.[field] ?? row)
+          .concat(input.projects.filter(project => !existing.has(project.id)).map(project => project[field]))
+      }
+      const revisions = current.backup.chapterRevisions.filter(row => !deleted.has(row.novelId) && !changedProjectIds.has(row.novelId))
+        .concat(input.projects.flatMap(project => project.revisions))
+      const byId = new Map(revisions.map(row => [row.id, row]))
+      const order = input.revisionOrder
+      if (order.length !== revisions.length || new Set(order).size !== order.length || order.some(id => !byId.has(id))) {
+        throw error('PROJECT_INVALID', 'Invalid chapter revision order')
+      }
+      const backup = validate({ ...current.backup, exportedAt: input.exportedAt,
+        novels: replace(current.backup.novels, row => row.id, 'novel'),
+        reconstructionWorkspaces: replace(current.backup.reconstructionWorkspaces, row => row.novelId, 'workspace'),
+        chapterRevisions: order.map(id => byId.get(id)),
+        knowledgeBases: input.knowledgeBases ?? current.backup.knowledgeBases,
+        inspirationSessions: input.inspirationSessions ?? current.backup.inspirationSessions,
+      }, 'PROJECT_INVALID')
+      await refreshVerifiedSources()
+      const result = await publish(baseRevision, backup, undefined, undefined, undefined, { entries, current, changedProjectIds })
+      return { revision: result.revision, ...(result.indexWarnings ? { indexWarnings: result.indexWarnings } : {}) }
+    })
+  }
+  function commitDelta(input) {
+    return writeDelta(input.baseRevision, () => input)
+  }
   async function commitWorkspace(input) {
     inputRevision(input.baseRevision)
     if (!input.baseRevision || !object(input.workspace) || typeof input.workspace.novelId !== 'string'
       || typeof input.exportedAt !== 'string' || !Number.isFinite(Date.parse(input.exportedAt))) {
       throw error('PROJECT_INVALID', 'Invalid workspace commit')
     }
-    return writer(async () => {
-      const entries = await markers(), latest = entries.at(-1)
-      if (input.baseRevision !== latest?.revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
-      const current = await load(latest)
-      const index = current.backup.reconstructionWorkspaces.findIndex(row => row.novelId === input.workspace.novelId)
-      if (index < 0) throw error('PROJECT_INVALID', 'Workspace no longer belongs to an existing project')
-      const workspaces = current.backup.reconstructionWorkspaces.slice()
-      workspaces[index] = input.workspace
-      const backup = validate({ ...current.backup, exportedAt: input.exportedAt, reconstructionWorkspaces: workspaces }, 'PROJECT_INVALID')
-      const result = await publish(input.baseRevision, backup, undefined, undefined, undefined,
-        { entries, current, workspace: backup.reconstructionWorkspaces[index] })
-      return { revision: result.revision, ...(result.indexWarnings ? { indexWarnings: result.indexWarnings } : {}) }
+    return writeDelta(input.baseRevision, backup => {
+      const { workspace, exportedAt } = input
+      const projectId = workspace.novelId
+      const novel = backup.novels.find(row => row.id === projectId)
+      if (!novel) throw error('PROJECT_INVALID', 'Workspace no longer belongs to an existing project')
+      return { exportedAt,
+        projects: [{ id: projectId, novel, workspace,
+          revisions: backup.chapterRevisions.filter(row => row.novelId === projectId) }],
+        deletedProjectIds: [], revisionOrder: backup.chapterRevisions.map(row => row.id),
+      }
     })
   }
   async function history() {
@@ -798,7 +895,7 @@ async function createProjectKernel(options) {
       const entries = await markers()
       const state = await retentionState(entries)
       await load(entries.at(-1))
-      return entries.reverse().map(({ revision, marker }) => ({ revision, parentRevision: marker.parentRevision, createdAt: marker.createdAt, projectCount: marker.projects.length, projectIds: marker.projects.map(row => row.id), prunedAt: state.pruned.get(revision) || null, pinned: state.pinnedRevisions.includes(revision), ...(marker.historyAction ? { label: marker.historyAction.label, action: marker.historyAction } : marker.retention ? { label: '历史保留设置确认' } : {}) }))
+      return entries.reverse().map(({ revision, marker }) => ({ revision, parentRevision: marker.parentRevision, createdAt: marker.createdAt, projectCount: marker.projects.length, projectIds: marker.projects.map(row => row.id), prunedAt: state.pruned.get(revision) || null, pinned: state.pinnedRevisions.includes(revision), ...(marker.historyAction ? { label: marker.historyAction.label, action: { ...marker.historyAction } } : marker.retention ? { label: '历史保留设置确认' } : {}) }))
     })
   }
   async function restore(input) {
@@ -947,12 +1044,14 @@ async function createProjectKernel(options) {
         dataVersion: INDEX_DATA_VERSION, state: inspected.state, reason: inspected.reason }
     })
   }
-  // Conservative retention: every published version remains restorable. The
-  // commit chain, complete unpublished snapshots, ledger evidence and unknown
-  // objects are protected. Only recognized unreferenced files are candidates.
+  // Keep restorable snapshots, the commit chain, ledger evidence and unknown
+  // objects. Only recognized unreferenced files are candidates.
   const capacityPreviews = new Map()
   async function capacityPlan() {
     const entries = await markers(), latest = entries.at(-1)
+    const state = await retentionState(entries)
+    const retained = entries.filter(entry => !state.pruned.has(entry.revision))
+    const prunedSnapshots = new Set()
     const protectedFiles = new Set(), seen = new Set(), uncertainProjects = new Set()
     const protectSnapshot = async ref => {
       const key = ref.key + '/' + ref.snapshot
@@ -965,9 +1064,15 @@ async function createProjectKernel(options) {
     }
     for (const entry of entries) {
       protectedFiles.add('commits/' + entry.revision + '.json')
+      if (state.pruned.has(entry.revision)) {
+        for (const ref of entry.marker.projects) prunedSnapshots.add(ref.key + '/' + ref.snapshot)
+      }
+    }
+    for (const entry of retained) {
       protectedFiles.add('library/' + entry.marker.library.hash + '.json')
       for (const ref of entry.marker.projects) await protectSnapshot(ref)
     }
+    for (const key of seen) prunedSnapshots.delete(key)
     const inventory = []
     async function scan(relative) {
       let stat
@@ -985,7 +1090,8 @@ async function createProjectKernel(options) {
       const parts = item.relative.split('/')
       if (parts[0] !== 'projects' || !HASH.test(parts[1]) || parts[2] !== 'snapshots') continue
       if (!HASH.test(parts[3])) { uncertainProjects.add(parts[1]); continue }
-      if (seen.has(parts[1] + '/' + parts[3])) continue
+      const key = parts[1] + '/' + parts[3]
+      if (seen.has(key) || prunedSnapshots.has(key)) continue
       try {
         const manifest = await parsed('projects/' + parts[1] + '/snapshots/' + parts[3] + '/manifest.json', parts[3])
         check(hash(manifest.id) === parts[1], 'Unpublished project identity mismatch')
@@ -994,7 +1100,7 @@ async function createProjectKernel(options) {
     }
     const present = new Set(inventory.map(row => row.relative))
     check([...protectedFiles].every(file => present.has(file)), 'Retained history has missing source files; cleanup stopped')
-    const uuid = '[a-f0-9-]{36}', candidates = []
+    const uuid = '[a-f0-9-]{36}', candidates = [], ledgerSources = []
     let totalBytes = 0
     for (const { relative, stat } of inventory) {
       totalBytes += stat.size
@@ -1007,23 +1113,33 @@ async function createProjectKernel(options) {
       const orphanLibrary = parts.length === 2 && parts[0] === 'library' && /^[a-f0-9]{64}[.]json$/.test(parts[1])
       const orphanBody = parts.length === 4 && parts[0] === 'projects' && HASH.test(parts[1]) && parts[2] === 'chapters'
         && /^[a-f0-9]{64}[.]md$/.test(parts[3]) && !uncertainProjects.has(parts[1])
-      if (temporary || orphanLibrary || orphanBody) candidates.push({ relative, size: stat.size, mtime: stat.mtimeMs, ino: String(stat.ino), dev: String(stat.dev), hash: hash(await bytes(relative)) })
+      const prunedFile = parts.length === 5 && parts[0] === 'projects' && parts[2] === 'snapshots'
+        && prunedSnapshots.has(parts[1] + '/' + parts[3])
+        && ['manifest.json', 'project.json', 'workspace.json', 'revisions.json'].includes(parts[4])
+      if (temporary || orphanLibrary || orphanBody || prunedFile) {
+        candidates.push({ relative, size: stat.size, mtime: stat.mtimeMs, ino: String(stat.ino), dev: String(stat.dev), hash: hash(await bytes(relative)) })
+        if (prunedFile && parts[4] === 'workspace.json') {
+          const archive = state.archives.get(parts[1] + ':' + parts[3])
+          ledgerSources.push({ revision: archive.sourceRevision, ref: { id: archive.projectId, key: archive.key, snapshot: archive.snapshot } })
+        }
+      }
     }
     const baseRevision = latest?.revision || null
     const inventoryVersion = inventory.map(({ relative, stat }) => [relative, stat.size, stat.mtimeMs, String(stat.ino), String(stat.dev), stat.nlink, stat.isSymbolicLink()])
-    return { candidates, fingerprint: hash(json({ baseRevision, inventoryVersion, candidates })), public: { baseRevision, totalFiles: inventory.length, totalBytes,
-      reclaimableFiles: candidates.length, reclaimableBytes: candidates.reduce((sum, row) => sum + row.size, 0), protectedVersions: entries.length,
-      protectedReasons: ['当前正式版本、全部已发布历史及其正文、Canon、请求账本来源均保留。',
-        '手动恢复点、命名版本、恢复前保护点和提交 seq/parent/hash 链均保留。',
+    return { candidates, ledgerSources, retention: state, fingerprint: hash(json({ baseRevision, inventoryVersion, candidates })), public: { baseRevision, totalFiles: inventory.length, totalBytes,
+      reclaimableFiles: candidates.length, reclaimableBytes: candidates.reduce((sum, row) => sum + row.size, 0), protectedVersions: retained.length,
+      protectedReasons: ['当前正式版本、未裁剪的历史版本及其正文保留。',
+        '已裁剪版本保留提交记录和付费请求记录。',
+        '手动恢复点、命名版本、固定版本和恢复前保护点保留。',
         '完整未发布快照、无法确认来源的对象、索引及维护审计保留。',
         ...(uncertainProjects.size ? ['有 ' + uncertainProjects.size + ' 部作品存在未完成或未知快照，其正文对象均审慎保留。'] : [])],
-      limitations: ['本批只清理可证明无引用的文件；不会裁剪任何已发布恢复点。', '不自动删除；清理不会返还模型预算。目录本身及外部备份不计入可回收字节。'] } }
+      limitations: ['只回收可证明无引用的文件，未裁剪的恢复点及其来源保留。', '清理不会返还模型预算。目录本身及外部备份不计入可回收字节。'] } }
   }
   async function historyCapacity() {
     return writer(async () => {
       const plan = await capacityPlan(), token = randomUUID(), now = Date.now()
       pruneSessions(capacityPreviews, RETENTION_PREVIEW_TTL, RETENTION_PREVIEW_LIMIT, now)
-      capacityPreviews.set(token, { ...plan, createdAt: now })
+      capacityPreviews.set(token, { baseRevision: plan.public.baseRevision, fingerprint: plan.fingerprint, createdAt: now })
       return { token, ...plan.public }
     })
   }
@@ -1035,37 +1151,64 @@ async function createProjectKernel(options) {
       pruneSessions(capacityPreviews, RETENTION_PREVIEW_TTL, RETENTION_PREVIEW_LIMIT + 1, now)
       if (!preview || now - preview.createdAt > RETENTION_PREVIEW_TTL) throw error('PROJECT_CONFLICT', '容量预览已过期，请重新预览。')
       const plan = await capacityPlan()
-      if (input.baseRevision !== preview.public.baseRevision || plan.public.baseRevision !== input.baseRevision || plan.fingerprint !== preview.fingerprint) {
+      if (input.baseRevision !== preview.baseRevision || plan.public.baseRevision !== input.baseRevision || plan.fingerprint !== preview.fingerprint) {
         throw error('PROJECT_CONFLICT', '项目或可回收对象已变化，请重新预览后确认。')
       }
-      // Durable intent precedes reclamation. No published object is deleted, so
-      // interruption can only leave garbage/a partial cleanup, never a lost version.
-      const audit = 'maintenance/history-cleanup/' + Date.now() + '-' + input.token + '.json'
-      await writeNew(audit, json({ format: 'mojian-history-cleanup', version: 1, baseRevision: input.baseRevision, createdAt: new Date().toISOString(), candidates: plan.candidates }))
+      const result = await reclaim(plan)
       capacityPreviews.delete(input.token)
-      if (fault) await fault('before-history-cleanup')
-      let removedFiles = 0, removedBytes = 0, skippedFiles = 0
-      for (const item of plan.candidates) {
-        try {
-          const absolute = await regular(item.relative, true)
-          if (!absolute || hash(await bytes(item.relative)) !== item.hash) { skippedFiles++; continue }
-          const stat = await fsp.lstat(absolute)
-          if (stat.size !== item.size || String(stat.ino) !== item.ino || String(stat.dev) !== item.dev || stat.mtimeMs !== item.mtime) { skippedFiles++; continue }
-          await fsp.unlink(absolute)
-          removedFiles++; removedBytes += item.size
-          try { await syncDir(path.dirname(absolute)) } catch { /* A crash can only leave this orphan to be reclaimed again. */ }
-        } catch { skippedFiles++ } // A retry needs a new preview; no broad recursive deletion.
+      return result
+    })
+  }
+  // Verify every workspace's archived ledger under writer() before any unlink.
+  async function reclaim(plan) {
+    for (const source of plan.ledgerSources) await readHistoryRunSource(source, plan.retention)
+    let removedFiles = 0, removedBytes = 0, skippedFiles = 0
+    if (!plan.candidates.length) return { removedFiles, removedBytes, skippedFiles }
+    const audit = 'maintenance/history-cleanup/' + Date.now() + '-' + randomUUID() + '.json'
+    await writeNew(audit, json({ format: 'mojian-history-cleanup', version: 1, baseRevision: plan.public.baseRevision, createdAt: new Date().toISOString(), candidates: plan.candidates }))
+    await refreshVerifiedSources()
+    if (fault) await fault('before-history-cleanup')
+    for (const item of plan.candidates) {
+      try {
+        const absolute = await regular(item.relative, true)
+        if (!absolute || hash(await bytes(item.relative)) !== item.hash) { skippedFiles++; continue }
+        const stat = await fsp.lstat(absolute)
+        if (stat.size !== item.size || String(stat.ino) !== item.ino || String(stat.dev) !== item.dev || stat.mtimeMs !== item.mtime) { skippedFiles++; continue }
+        await fsp.unlink(absolute)
+        removedFiles++; removedBytes += item.size
+        try { await syncDir(path.dirname(absolute)) } catch { /* A crash can only leave this orphan to be reclaimed again. */ }
+      } catch { skippedFiles++ } // A retry needs a new preview; no broad recursive deletion.
+    }
+    return { removedFiles, removedBytes, skippedFiles }
+  }
+  async function maintainHistory(input) {
+    inputRevision(input.baseRevision)
+    return writer(async () => {
+      const entries = await markers()
+      let revision = entries.at(-1)?.revision || null
+      if (input.baseRevision !== revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
+      const state = await retentionState(entries)
+      const policy = { keepLatest: AUTO_RETENTION_KEEP_LATEST, keepSince: new Date(Date.now() - AUTO_RETENTION_KEEP_MS).toISOString() }
+      const byRevision = new Map(entries.map(entry => [entry.revision, entry]))
+      const plan = retentionPlan(entries, state, policy, state.pinnedRevisions, byRevision)
+      const prunedRevisions = plan.prunedRevisions.length >= AUTO_RETENTION_MIN_PRUNED ? plan.prunedRevisions.length : 0
+      if (prunedRevisions) revision = await publishRetention(entries, state, policy, state.pinnedRevisions, plan)
+      try {
+        const { removedFiles, removedBytes } = await reclaim(await capacityPlan())
+        return { revision, prunedRevisions, removedFiles, removedBytes }
+      } catch (cause) {
+        return { revision, prunedRevisions, removedFiles: 0, removedBytes: 0, reclaimError: cause.message }
       }
-      return { removedFiles, removedBytes, skippedFiles }
     })
   }
   await disk(async () => {
     await directory(base, true)
     for (const dir of ['commits', 'projects', 'library']) await directory(location(dir), true)
     // Opening a damaged initialized library fails, just as a subsequent read.
-    await load((await markers()).at(-1))
+    const { revision, backup } = await load((await markers()).at(-1))
+    verified = { revision, backup }
   })
-  return { read, commit, commitWorkspace, history, historyRuns, historyRetention, previewHistoryRetention, confirmHistoryRetention, restore, readSnapshot, checkpoint, restoreNovel, getProjectLocation, rebuildIndex, indexStatus, historyCapacity, cleanupHistory }
+  return { read, commit, commitDelta, commitWorkspace, history, historyRuns, historyRetention, previewHistoryRetention, confirmHistoryRetention, restore, readSnapshot, checkpoint, restoreNovel, getProjectLocation, rebuildIndex, indexStatus, historyCapacity, cleanupHistory, maintainHistory }
 }
 
 module.exports = { createProjectKernel }

@@ -1,5 +1,6 @@
 const { validateProjectBackup } = require('./kernel-validation/projectBackupValidation.js')
 const { createProjectKernel } = require('./projectKernel.cjs')
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function validateBackup(value) {
   if (!value || value.format !== 'ai-novel-writer-backup' || value.version !== 3) throw new Error('只接受完整的 V3 项目数据。')
@@ -21,17 +22,30 @@ function createProjectKernelHandler({ root, authorize }) {
         readSnapshot: ['method', 'revision'], checkpoint: ['method', 'baseRevision', 'novelId'],
         restoreNovel: ['method', 'baseRevision', 'revision', 'novelId', 'scope'],
         read: ['method'], commit: ['method', 'baseRevision', 'backup', 'sync'], history: ['method'],
+        commitDelta: ['method', 'baseRevision', 'exportedAt', 'projects', 'deletedProjectIds', 'knowledgeBases', 'inspirationSessions', 'revisionOrder'],
         commitWorkspace: ['method', 'baseRevision', 'workspace', 'exportedAt'],
         historyRuns: ['method', 'projectId', 'baseRevision', 'cursor'],
         historyCapacity: ['method'], cleanupHistory: ['method', 'token', 'baseRevision'],
         historyRetention: ['method'], previewHistoryRetention: ['method', 'policy', 'pinnedRevisions'],
         confirmHistoryRetention: ['method', 'token', 'baseRevision'],
+        maintainHistory: ['method', 'baseRevision'],
         restore: ['method', 'baseRevision', 'revision'], location: ['method', 'projectId'], rebuildIndex: ['method', 'projectId'], indexStatus: ['method', 'projectId'],
       }
       if (!Object.prototype.hasOwnProperty.call(keys, request.method)
         || Object.keys(request).some(key => !keys[request.method].includes(key))) throw new Error('不支持的项目操作。')
-      if (['commit', 'commitWorkspace', 'restore', 'checkpoint', 'restoreNovel', 'historyRuns', 'cleanupHistory', 'confirmHistoryRetention'].includes(request.method)
+      if (['commit', 'commitDelta', 'commitWorkspace', 'restore', 'checkpoint', 'restoreNovel', 'historyRuns', 'cleanupHistory', 'confirmHistoryRetention', 'maintainHistory'].includes(request.method)
         && request.baseRevision !== null && (typeof request.baseRevision !== 'string' || request.baseRevision.length > 200)) throw new Error('项目版本无效。')
+      if (request.method === 'commitDelta' && (
+        typeof request.baseRevision !== 'string' || typeof request.exportedAt !== 'string'
+        || !Array.isArray(request.projects) || !request.projects.every(project => isObject(project)
+          && Object.keys(project).length === 4 && typeof project.id === 'string'
+          && isObject(project.novel) && isObject(project.workspace)
+          && Array.isArray(project.revisions) && project.revisions.every(row => isObject(row) && typeof row.id === 'string' && typeof row.novelId === 'string'))
+        || !Array.isArray(request.deletedProjectIds) || !request.deletedProjectIds.every(id => typeof id === 'string')
+        || !Array.isArray(request.revisionOrder) || !request.revisionOrder.every(id => typeof id === 'string')
+        || (Object.hasOwn(request, 'knowledgeBases') && !Array.isArray(request.knowledgeBases))
+        || (Object.hasOwn(request, 'inspirationSessions') && !Array.isArray(request.inspirationSessions))
+      )) throw new Error('增量项目请求格式无效。')
       if (['restore', 'restoreNovel', 'readSnapshot'].includes(request.method) && (typeof request.revision !== 'string' || request.revision.length > 200)) throw new Error('恢复版本无效。')
       if (['location', 'rebuildIndex', 'indexStatus', 'historyRuns'].includes(request.method)
         && (typeof request.projectId !== 'string' || !request.projectId || request.projectId.length > 200)) throw new Error('作品编号无效。')
@@ -48,6 +62,7 @@ function createProjectKernelHandler({ root, authorize }) {
         case 'restoreNovel': value = await service.restoreNovel(request); break
         case 'read': value = await service.read(); break
         case 'commit': value = await service.commit(request); break
+        case 'commitDelta': value = await service.commitDelta(request); break
         case 'commitWorkspace': value = await service.commitWorkspace(request); break
         case 'history': value = await service.history(); break
         case 'historyRuns': value = await service.historyRuns(request); break
@@ -56,6 +71,7 @@ function createProjectKernelHandler({ root, authorize }) {
         case 'confirmHistoryRetention': value = await service.confirmHistoryRetention(request); break
         case 'historyCapacity': value = await service.historyCapacity(); break
         case 'cleanupHistory': value = await service.cleanupHistory(request); break
+        case 'maintainHistory': value = await service.maintainHistory(request); break
         case 'restore': value = await service.restore(request); break
         case 'location': value = await service.getProjectLocation(request.projectId); break
         case 'rebuildIndex': value = await service.rebuildIndex(request.projectId); break

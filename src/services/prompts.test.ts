@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildChapterAnalysisPrompt, buildChapterEndingCheckPrompt, buildChapterEndingContinuationPrompt, buildChapterPrompt, buildOutlinePrompt, buildVolumePlanningPrompt, buildChapterWritingPlanPrompt, buildContentReviewPrompt } from './prompts'
+import { buildChapterAnalysisPrompt, buildChapterEndingCheckPrompt, buildChapterEndingContinuationPrompt, buildChapterPrompt, buildOutlinePrompt, buildVolumePlanningPrompt, buildChapterWritingPlanPrompt, buildContentReviewPrompt, formatSettings } from './prompts'
 import { buildReviewContext } from './context'
 import type { ChapterEndingCheck } from './chapterEnding'
 import { createPinia, setActivePinia } from 'pinia'
@@ -70,6 +70,26 @@ it('requests the explicit fields displayed on volume cards', () => {
     settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
   const prompt = buildVolumePlanningPrompt(book).map(message => message.content).join('\n')
   for (const label of ['目标：', '冲突：', '收束：']) expect(prompt).toContain(label)
+})
+
+it('lists every filled setting from the inspiration discussion, including supporting cast and power system', () => {
+  setActivePinia(createPinia())
+  const store = useNovelStore()
+  const settings = store.defaultSettings()
+  settings.protagonist.cheatDescription = '能看见他人寿命的眼睛'
+  settings.supportingCharacters = [{ name: '沈青', relationship: '师姐', personality: '嘴硬心软', role: '引路人' }, { name: '', relationship: '', personality: '', role: '' }]
+  settings.worldBuilding.techLevel = '蒸汽时代'
+  settings.powerSystem.combatStyleDesc = '以契约换取力量'
+  settings.coreConflict.factionConflicts = '教会与工会对立'
+  settings.romance.emotionalConflict = '身份不对等'
+  settings.structure.foreshadowingDensity = '高'
+  settings.otherSettings = '每卷结尾留一个悬念'
+  const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20, settings, writingStyle: store.defaultWritingStyle() })
+  const text = formatSettings(book)
+  for (const expected of ['金手指/外挂：能看见他人寿命的眼睛', '沈青：师姐；嘴硬心软；引路人', '科技水平：蒸汽时代', '战斗风格：以契约换取力量',
+    '势力对立：教会与工会对立', '情感核心冲突：身份不对等', '伏笔密度：高', '【其他设定】\n每卷结尾留一个悬念']) expect(text).toContain(expected)
+  expect(text).not.toContain('【感情线】\n类型')
+  expect(formatSettings(store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20, settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() }))).toBe('【结构设计】\n伏笔密度：中等')
 })
 
 describe('章节结构化分析 Prompt', () => {

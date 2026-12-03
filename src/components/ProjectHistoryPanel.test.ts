@@ -32,6 +32,7 @@ vi.mock('@/services/projectKernelClient', () => ({
   confirmKernelHistoryRetention: mocks.confirmRetention,
 }))
 vi.mock('@/services/projectHistory', () => ({
+  HISTORY_AUTO_CLEANUP_KEY: 'mojian-history-auto-cleanup',
   listProjectHistory: mocks.listHistory,
   readHistorySnapshot: mocks.readSnapshot,
   previewProjectHistory: mocks.previewHistory,
@@ -106,8 +107,11 @@ describe('ProjectHistoryPanel retention controls', () => {
   })
 
   it('previews revisions and ledger sources, then confirms and refreshes policy/history', async () => {
+    localStorage.removeItem('mojian-history-auto-cleanup')
     mountPanel()
     await flushPromises()
+    const auto = () => wrapper.findAll('input[type="checkbox"]').find(input => input.element.parentElement?.textContent?.includes('自动清理旧的自动保存版本'))!
+    expect((auto().element as HTMLInputElement).checked).toBe(true)
     expect(mocks.readRetention).toHaveBeenCalledTimes(1)
     await wrapper.get('input[type="number"]').setValue('1')
     await wrapper.get('button').trigger('click')
@@ -127,6 +131,9 @@ describe('ProjectHistoryPanel retention controls', () => {
     expect(mocks.readRetention).toHaveBeenCalledTimes(2)
     expect(mocks.listHistory).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('保留设置已保存')
+    expect(wrapper.text()).toContain('自动清理已关闭')
+    expect((auto().element as HTMLInputElement).checked).toBe(false)
+    expect(localStorage.getItem('mojian-history-auto-cleanup')).toBe('off')
   })
 
   it('invalidates the prior preview when any policy input changes', async () => {

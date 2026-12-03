@@ -9,6 +9,7 @@
       <div v-if="desktop" class="history-retention">
       <h3>自动版本保留</h3>
       <p>清理后，这些旧版本不能再恢复；正文和已确认的故事设定不受影响。</p>
+      <label class="retention-auto"><input v-model="autoCleanup" type="checkbox" :disabled="busy" @change="saveAutoCleanup" />自动清理旧的自动保存版本（保留最近 200 个和最近 14 天内的全部版本，手动恢复点和固定版本一直保留）</label>
       <p v-if="retentionError" role="alert">{{ retentionError }}</p><p v-if="retentionNotice" role="status">{{ retentionNotice }}</p>
       <template v-if="retention">
         <label>保留最近版本数（空白表示不按数量限制）<input v-model.number="retentionKeepLatest" type="number" min="1" max="1000000" :disabled="busy" @input="resetRetentionPreview" /></label>
@@ -59,7 +60,7 @@
     <div class="history-capacity">
       <h3>历史容量与保留</h3>
       <p>{{ desktop ? '统计当前设备全部作品的项目存储。' : '统计当前浏览器保存的恢复点记录。' }}</p>
-      <p>默认保留全部恢复点。先预览容量和保护范围，再确认清理孤立文件。</p>
+      <p>先预览容量和保护范围，再确认清理。只会删除没有版本再用到的文件，以及已清理版本独占的文件。</p>
       <button :disabled="busy" @click="inspectCapacity">预览历史容量与可回收文件</button>
       <div v-if="capacity">
         <p>{{ desktop ? '项目文件' : '恢复点记录' }}：{{ capacity.totalFiles }} 项，{{ formatBytes(capacity.totalBytes) }}；保护 {{ capacity.protectedVersions }} 个版本。</p>
@@ -110,7 +111,7 @@ import { errorText } from '@/services/userFacingError'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useNovelStore } from '@/stores/novel'
 import { usesProjectKernel, inspectProjectIndex, projectIndexWarnings, readKernelHistoryRetention, previewKernelHistoryRetention, confirmKernelHistoryRetention } from '@/services/projectKernelClient'
-import { listProjectHistory, readHistorySnapshot, previewProjectHistory, restoreProjectHistory, createProjectHistoryPoint, rebuildCurrentProjectIndex, previewProjectHistoryCapacity, cleanupProjectHistoryCapacity } from '@/services/projectHistory'
+import { listProjectHistory, readHistorySnapshot, previewProjectHistory, restoreProjectHistory, createProjectHistoryPoint, rebuildCurrentProjectIndex, previewProjectHistoryCapacity, cleanupProjectHistoryCapacity, HISTORY_AUTO_CLEANUP_KEY } from '@/services/projectHistory'
 import type { ProjectIndexStatus } from '@/types/projectKernel'
 import { historyTextDiff } from '@/services/projectHistoryDiff'
 import type { ProjectHistoryChange, ProjectHistoryEntry, ProjectHistoryPreview, ProjectHistoryCapacity, ProjectHistoryRetentionState, ProjectHistoryRetentionPreview } from '@/types/projectHistory'
@@ -127,6 +128,8 @@ const retentionPreview = shallowRef<ProjectHistoryRetentionPreview | null>(null)
 const retentionKeepLatest = ref<number | null>(null), retentionKeepSince = ref(''), retentionPins = ref<string[]>([])
 const retentionAcknowledged = ref(false), retentionError = ref(''), retentionNotice = ref('')
 const retentionPreviewStale = ref(false)
+const autoCleanup = ref(localStorage.getItem(HISTORY_AUTO_CLEANUP_KEY) !== 'off')
+function saveAutoCleanup() { localStorage.setItem(HISTORY_AUTO_CLEANUP_KEY, autoCleanup.value ? 'on' : 'off') }
 const acknowledged = ref(false), confirmationTitle = ref('')
 const kinds = { added: '新增', removed: '删除', changed: '修改' }
 const changeDetail = shallowRef<{ label: string; value: string } | null>(null)
@@ -213,7 +216,10 @@ async function confirmRetention() {
     retentionKeepSince.value = nextRetention.policy.keepSince ? new Date(nextRetention.policy.keepSince).toISOString().slice(0, 16) : ''
     retentionPins.value = [...nextRetention.pinnedRevisions]
     cancelRetentionPreview()
-    retentionNotice.value = '保留设置已保存，正文不受影响。'
+    const replacedAuto = autoCleanup.value
+    autoCleanup.value = false
+    saveAutoCleanup()
+    retentionNotice.value = replacedAuto ? '保留设置已保存，正文不受影响。已改用你的设置，自动清理已关闭。' : '保留设置已保存，正文不受影响。'
   })
 }
 function formatBytes(bytes: number) { return bytes < 1024 ? bytes + ' B' : bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / (1024 * 1024)).toFixed(1) + ' MB' }
@@ -224,7 +230,7 @@ async function cleanCapacity() {
   await work(async () => {
     capacity.value = null; cleanupAcknowledged.value = false
     const result = await cleanupProjectHistoryCapacity(preview)
-    notice.value = '已清理 ' + result.removedFiles + ' 个文件，' + formatBytes(result.removedBytes) + '；跳过 ' + result.skippedFiles + ' 个变化或暂时无法清理的文件。全部恢复点保留。'
+    notice.value = '已清理 ' + result.removedFiles + ' 个文件，' + formatBytes(result.removedBytes) + '；跳过 ' + result.skippedFiles + ' 个变化或暂时无法清理的文件。未清理的恢复点都保留。'
   })
 }
 async function selectVersion() { clearPreview(); historicalBooks.value = []; if (revision.value) await work(async () => {
@@ -259,7 +265,7 @@ onMounted(refresh)
 .history-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .history-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .history-retention { border-top: 1px solid var(--line-2); margin-top: 16px; padding-top: 12px; }
-.retention-pin { display: flex; align-items: center; gap: 8px; }
+.retention-pin, .retention-auto { display: flex; align-items: center; gap: 8px; }
 .retention-preview { border-left: 3px solid var(--line-2); padding-left: 12px; }
 label { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; font-size: 13px; color: var(--ink-2); }
 .history-actions label { flex: 1 1 200px; margin: 0; }

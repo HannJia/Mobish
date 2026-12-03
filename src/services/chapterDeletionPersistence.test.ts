@@ -26,7 +26,7 @@ describe.each(['sql', 'kernel'] as const)('chapter deletion persistence (%s)', b
   let writeCount: number
   let nextWrite: (() => Promise<void>) | undefined
   let releases: Array<() => void>
-  let kernel: { commit: (request: unknown) => Promise<unknown>; commitWorkspace: (request: unknown) => Promise<unknown>; read: () => Promise<{ backup: ProjectBackup; revision: string }> } | undefined
+  let kernel: { commit: (request: unknown) => Promise<unknown>; commitWorkspace: (request: unknown) => Promise<unknown>; commitDelta: (request: unknown) => Promise<unknown>; read: () => Promise<{ backup: ProjectBackup; revision: string }> } | undefined
   let novels: ReturnType<(typeof import('@/stores/novel'))['useNovelStore']>
   let workspace: ReturnType<(typeof import('@/stores/reconstructionWorkspace'))['useReconstructionWorkspaceStore']>
   let repository: typeof import('./storyAggregate')
@@ -109,6 +109,7 @@ describe.each(['sql', 'kernel'] as const)('chapter deletion persistence (%s)', b
       window.electronAPI!.projectRequest = async (request: ProjectKernelRequest) => {
         try {
           if (request.method === 'commitWorkspace') return { ok: true, value: copy(await kernel!.commitWorkspace(request)) }
+          if (request.method === 'commitDelta') return { ok: true, value: copy(await kernel!.commitDelta(request)) }
           if (request.method !== 'read' && request.method !== 'commit') throw new Error('Unexpected synthetic request')
           return { ok: true, value: copy(await (request.method === 'read' ? kernel!.read() : kernel!.commit(request))) }
         } catch (error) { return { ok: false, error: { code: 'PROJECT_INVALID', message: (error as Error).message } } }

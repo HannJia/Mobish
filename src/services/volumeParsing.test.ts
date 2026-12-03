@@ -17,6 +17,7 @@ describe('shared volume parsing', () => {
     expect(volumes).toHaveLength(2)
     expect(volumes[0]).toMatchObject({ estimatedChapters: 97, estimatedWordCount: 21.3, theme: '从零到一、原始积累与道德灰色' })
     expect(volumes[0].summary).not.toContain('预估章节数')
+    expect(volumes[0].keyTurningPoints).toBe('辞职风波，夫妻矛盾初现')
     expect(volumes[1]).toMatchObject({ estimatedChapters: 80, estimatedWordCount: 18 })
     expect(volumes[1].summary).not.toContain('全书共200')
   })
@@ -39,6 +40,36 @@ describe('shared volume parsing', () => {
     expect(volumes[1]).toMatchObject({ title: '禁令不算战术', estimatedChapters: 60 })
     expect(volumes[1].summary).toContain('后段让林昭承受代价')
     expect(volumes[1].summary).not.toContain('全书约')
+  })
+
+  it('reads goal, conflict, turning points and closure in the outline volume format', () => {
+    const volumes = parseVolumesFromText(`## 分卷建议
+建议分为两卷。
+### 第一卷《风起》
+- 主题：离开家乡
+- 目标：查清父亲失踪的原因
+- 冲突：镇上的人都在隐瞒
+- 关键转折点：渡口的信；师父出走
+- 收束：她决定独自上路
+- 角色变化：她从等消息的人变成主动去找的人
+- 本卷伏笔：渡口那封信的落款
+- 跨卷铺垫：师父留下的半张船票
+- 预估章节数：约10章
+### 第二卷《风停》
+- 主题：回到原点
+- 关键转折点：真相揭开
+- 预估章节数：约12章
+## 预估总字数分配
+全书约 5 万字。`)
+    expect(volumes).toHaveLength(2)
+    expect(volumes[0]).toMatchObject({ title: '风起', theme: '离开家乡', keyTurningPoints: '渡口的信；师父出走', estimatedChapters: 10 })
+    expect(volumes[0].summary).toContain('目标：查清父亲失踪的原因')
+    expect(volumes[0].summary).toContain('冲突：镇上的人都在隐瞒')
+    expect(volumes[0].summary).toContain('收束：她决定独自上路')
+    expect(volumes[0].characterChanges).toBe('她从等消息的人变成主动去找的人')
+    expect(volumes[0].summary).toContain('本卷伏笔：渡口那封信的落款')
+    expect(volumes[0].summary).toContain('跨卷铺垫：师父留下的半张船票')
+    expect(volumes[1]).toMatchObject({ title: '风停', keyTurningPoints: '真相揭开', estimatedChapters: 12 })
   })
 
   it('treats a chapter range as numbering, using its length only when no count is given', () => {

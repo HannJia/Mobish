@@ -81,6 +81,10 @@ describe('reconstruction creation protocol', () => {
     expect(confirmed.contract.forbiddenTopics).toEqual(['禁止复活'])
     expect(buildPlotSkeletonPrompt(confirmed.contract)).toContain('禁止复活')
     expect(buildPlotSkeletonPrompt(confirmed.contract)).toContain('主角离开城市')
+    expect(buildPlotSkeletonPrompt(confirmed.contract)).not.toContain('作者整理的作品设定')
+    const withSettings = buildPlotSkeletonPrompt(confirmed.contract, '【力量体系】\n体系名称：契约术')
+    expect(withSettings).toContain('体系名称：契约术')
+    expect(withSettings).toContain('与作品契约冲突时以契约为准')
   })
 
   it('retains planning but revokes approvals on contract edits; re-confirmation is idempotent', () => {

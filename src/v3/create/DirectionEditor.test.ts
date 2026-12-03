@@ -391,6 +391,41 @@ describe('editable generated outline', () => {
     expect(push).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+  it('lets a complete candidate be confirmed directly when another candidate in the same reply is incomplete', async () => {
+    const store = useNovelStore()
+    const novel = store.addNovel({ genre: 'urban', subGenre: 'business', tags: [], targetWordCountMin: 80, targetWordCountMax: 100,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    route.params.novelId = novel.id
+    const workspace = useReconstructionWorkspaceStore()
+    vi.spyOn(workspace, 'hydrateFromPersistence').mockResolvedValue({ candidates: [], reviewFindings: [], canonMutations: [] })
+    vi.spyOn(workspace, 'persistToDatabase').mockResolvedValue()
+    const config = useConfigStore()
+    config.isConfigured = true
+    vi.spyOn(config, 'getModelForTask').mockReturnValue(testModel as never)
+    vi.mocked(callAI).mockResolvedValueOnce({ content: JSON.stringify({ skeletons: [
+      { title: '创业路线', premise: '离职创业', logline: '经营工厂', promise: '实现自主创业', ending: '成为企业家', beats: [
+        { title: '离开原岗位', description: '主角辞职并准备创业。', kind: 'opening' }] },
+      { title: '调查路线', premise: '追查事故', logline: '揭开谜团', promise: '查明事故真相', ending: '揭露真相', beats: [
+        { title: '找到证人', description: '主角找到事故的第一位知情人。', kind: 'opening' }] },
+      { title: '缺结局的路线', premise: '回到故乡', beats: [] },
+    ] }), finishReason: 'stop' } as never)
+    const wrapper = shallowMount(GenerateOutline, { global: { renderStubDefaultSlot: true, stubs: {
+      StorySkeletonPicker: false, StoryContractEditor: false } } })
+    await flushPromises()
+    await confirmContract(wrapper, novel.id)
+    await waitForSkeletonPickerReady(wrapper)
+    await regenerateSkeleton(wrapper)
+    const skeletons = workspace.getCreationDraft(novel.id)!.skeletons
+    expect(skeletons.map(item => item.complete)).toEqual([true, true, false])
+    const picker = wrapper.getComponent(StorySkeletonPicker)
+    await picker.findAll('.cards .c-actions .m-btn.pri')[0].trigger('click')
+    await vi.waitFor(() => expect(picker.props('selectedId')).toBe(skeletons[0].id))
+    await waitForSkeletonPickerReady(wrapper)
+    picker.vm.$emit('confirm')
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)?.approval.skeleton).toBe('approved'))
+    expect(workspace.getCreationDraft(novel.id)!.selectedSkeletonId).toBe(skeletons[0].id)
+  })
+
   it('waits for the edited skeleton to be selected and confirmed before generating the outline', async () => {
     const store = useNovelStore()
     const novel = store.addNovel({ genre: 'urban', subGenre: 'business', tags: [], targetWordCountMin: 80, targetWordCountMax: 100,

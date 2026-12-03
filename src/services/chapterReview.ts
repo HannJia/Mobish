@@ -20,6 +20,8 @@ export async function requestCoveredContentReview(options: {
   onChunk?: (report: string) => void
   onRetry?: () => void
   requestLifecycle?: AiRequestLifecycle
+  /** 设置后改用输出空闲超时（无人值守的自动写作使用）。 */
+  idleTimeoutMs?: number
   checkpoint?: ReviewCheckpoint
   checkpointKey?: string
   onCheckpoint?: (coverage: ReviewCoverage) => Promise<void>
@@ -53,7 +55,7 @@ export async function requestCoveredContentReview(options: {
         model: options.model, skillTask: 'review', messages, stream: true,
         taskName: kind === 'global' ? '内容审查（全章关系复核）' : part.total > 1 ? `内容审查（分段 ${part.index + 1}/${part.total}）` : attempt ? '内容审查（重试）' : '内容审查',
         signal: options.signal, noAutomaticRetry: true, activityParentId: options.activityParentId,
-        requestLifecycle: options.requestLifecycle,
+        requestLifecycle: options.requestLifecycle, idleTimeoutMs: options.idleTimeoutMs,
         onChunk: chunk => {
           report += chunk
           if (part.total === 1) options.onChunk?.(report)

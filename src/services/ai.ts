@@ -224,6 +224,8 @@ async function readAiStream(
           throw new AiStreamError('模型返回了无效的流式数据，未将部分内容视为完整结果')
         }
         const parsed = decodeAiEvent(protocol, event.event, payload, usage)
+        // 推理文字也是模型在输出：思考较久的模型不会被空闲超时误停。空的保活事件不算。
+        if (parsed.thinking) resetIdle()
         if (parsed.failed) {
           const error = aiObject(aiObject(payload).error ?? aiObject(aiObject(payload).response).error)
           if (typeof error.message === 'string') throw new AiHttpError(400, `${String(error.code ?? error.type ?? '')} ${error.message}`)

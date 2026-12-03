@@ -33,8 +33,8 @@ beforeEach(async () => {
   const handler = createProjectKernelHandler({ root, authorize: () => {} })
   bridge = vi.fn(async (request: ProjectKernelRequest) => {
     requests.push(copy(request))
-    if (failure && (request.method === 'commit' || request.method === 'commitWorkspace')) return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
-    if (malformed && request.method === 'commit') return { ok: true, value: { revision: null, backup: null } }
+    if (failure && (request.method === 'commit' || request.method === 'commitWorkspace' || request.method === 'commitDelta')) return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
+    if (malformed && (request.method === 'commit' || request.method === 'commitDelta')) return { ok: true, value: { revision: null, backup: null } }
     return copy(await handler({}, copy(request)))
   })
   oldRead = vi.fn().mockResolvedValue(null)
@@ -259,7 +259,7 @@ describe('desktop project kernel integration', () => {
     workspace.creationDraft!.contract.title = '修改后的契约'
     requests.length = 0
     await Promise.all([saveNovelToDb(backup.novels[0]), saveReconstructionWorkspace(backup.novels[0].id, workspace)])
-    expect(requests.map(request => request.method)).toEqual(['commit', 'commitWorkspace'])
+    expect(requests.map(request => request.method)).toEqual(['commitDelta', 'commitWorkspace'])
     expect(requests[1]).toMatchObject({ method: 'commitWorkspace', workspace })
     const reopened = await createProjectKernel({ root, validateBackup })
     const saved = await reopened.read() as ProjectLibraryState
@@ -326,7 +326,7 @@ describe('desktop project kernel integration', () => {
     const { client } = await existing(await fixture())
     delete window.electronAPI!.projectRequest
     const { saveNovelToDb } = await import('./db/novels')
-    await expect(saveNovelToDb((await client.readKernelBackup()).novels[0])).rejects.toMatchObject({ code: 'PROJECT_UNAVAILABLE' })
+    await expect(saveNovelToDb({ ...(await client.readKernelBackup()).novels[0], title: '桥接消失后的修改' })).rejects.toMatchObject({ code: 'PROJECT_UNAVAILABLE' })
     expect(client.usesProjectKernel()).toBe(true)
     expect(oldWrite).not.toHaveBeenCalled()
   }, 20000)

@@ -53,6 +53,31 @@ describe('AI idle timeout', () => {
     await stopped
   })
 
+  it('keeps a reasoning model alive while it streams reasoning text before the reply', async () => {
+    vi.useFakeTimers()
+    const emit = mockStream()
+    const pending = callAI(options)
+    for (let index = 0; index < 4; index++) {
+      await vi.advanceTimersByTimeAsync(50_000)
+      emit('{"choices":[{"delta":{"reasoning_content":"想"}}]}')
+    }
+    await vi.advanceTimersByTimeAsync(50_000)
+    emit('{"choices":[{"delta":{"content":"正文"}}]}')
+    emit('{"choices":[{"delta":{},"finish_reason":"stop"}]}')
+    emit('[DONE]')
+    await expect(pending).resolves.toMatchObject({ content: '正文', finishReason: 'stop' })
+  })
+
+  it('still times out when reasoning events carry no text', async () => {
+    vi.useFakeTimers()
+    const emit = mockStream()
+    const stopped = expect(callAI(options)).rejects.toThrow('模型 60 秒没有新的输出，已停止本次请求')
+    await vi.advanceTimersByTimeAsync(59_000)
+    emit('{"choices":[{"delta":{"reasoning_content":""}}]}')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await stopped
+  })
+
   it('honors user cancellation without waiting for the idle deadline', async () => {
     vi.useFakeTimers()
     mockStream()

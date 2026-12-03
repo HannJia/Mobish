@@ -27,8 +27,8 @@ const ordinalDigits = '一二三四五六七八九十百千零〇两0-9'
 const ordinal = new RegExp(`^(?:第\\s*([${ordinalDigits}]+)\\s*卷|卷\\s*([${ordinalDigits}]+))(?=$|[\\s：:—–·、.《(（【\\[-])`)
 const wrappedHeading = /^【\s*(.*?)\s*】$/
 const volumeSection = /^分卷(?:大纲|规划|建议|设计)(?:[：:]\s*|$)/
-const volumeFieldHeading = /^(?:核心主题|本卷主题|主题|(?:主要)?剧情(?:概要|概述)?|关键转折点?|核心转折|重要转折|(?:本卷)?角色变化|(?:预估|预计)(?:章节数和字数|章节数|章数|字数))\s*(?:[：:]|$)/
-const turningPointLabels = '关键转折点?|核心转折|重要转折'
+const volumeFieldHeading = /^(?:核心主题|本卷主题|主题|(?:主要)?剧情(?:概要|概述)?|关键转折点?|核心转折|重要转折|关键事件|核心事件|主要事件|目标|冲突|收束|(?:本卷)?角色变化|(?:预估|预计)(?:章节数和字数|章节数|章数|字数))\s*(?:[：:]|$)/
+const turningPointLabels = '关键转折点?|核心转折|重要转折|关键事件|核心事件|主要事件'
 const characterChangeLabels = '本卷角色变化|角色变化|人物变化|角色发展'
 
 function readVolumeField(lines: readonly string[], labels: string, allowBlankLines = false): string {
@@ -107,7 +107,7 @@ const tableDivider = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/
 function tableFieldLabel(header: string): string {
   const name = plain(header)
   if (/主题/.test(name)) return '主题'
-  if (/转折/.test(name)) return '关键转折点'
+  if (/转折|事件/.test(name)) return '关键转折点'
   if (/角色|人物/.test(name)) return '本卷角色变化'
   if (/落点|收束|结尾|结局/.test(name)) return '收束'
   return name || '概要'

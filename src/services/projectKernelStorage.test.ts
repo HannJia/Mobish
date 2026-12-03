@@ -12,6 +12,7 @@ import { createTestProjectBackup, plannedProjectWorkspace } from '@/test/project
 import { acceptCandidateChange } from './reconstructionReview'
 import { applyCandidateChangeToCanon } from './reconstructionCanon'
 import type { ProjectBackup } from './projectBackup'
+import type { ProjectDelta, ProjectHistoryMaintenanceResult } from '@/types/projectKernel'
 
 // 这些用例做真实的磁盘写入（含 fsync）和子进程调用；单独运行最慢约 4 秒，
 // 全量测试并行时会超过默认 5 秒。放宽为 30 秒，只作卡死保护，不是性能指标。
@@ -22,10 +23,12 @@ type Snapshot = { revision: string | null; backup: ProjectBackup | null; sync: S
 interface Kernel {
   read(): Promise<Snapshot>
   commit(input: { baseRevision: string | null; backup: ProjectBackup; sync?: Sync }): Promise<Snapshot>
+  commitDelta(input: ProjectDelta & { baseRevision: string; exportedAt: string }): Promise<{ revision: string; indexWarnings?: unknown[] }>
   history(): Promise<import('@/types/projectHistory').ProjectHistoryEntry[]>
   historyRetention(): Promise<{ supported: boolean; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; fingerprint: string; limitations: string[] }>
   previewHistoryRetention(input: { policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[] }): Promise<{ token: string; baseRevision: string | null; fingerprint: string; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; prunedRevisions: string[]; archiveSources: unknown[] }>
   confirmHistoryRetention(input: { token: string; baseRevision: string | null }): Promise<{ revision: string | null; backup: ProjectBackup | null; sync: Sync; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; prunedRevisions: string[] }>
+  maintainHistory(input: { baseRevision: string | null }): Promise<ProjectHistoryMaintenanceResult>
   checkpoint(input: { baseRevision: string | null; novelId: string }): Promise<Snapshot>
   readSnapshot(input: { revision: string }): Promise<ProjectBackup>
   historyRuns(input: { projectId: string; baseRevision: string | null; cursor: number }): Promise<{ projectId: string; baseRevision: string | null; nextCursor: number | null; source: { runs: any[] } | null }>
@@ -72,6 +75,14 @@ function fixture() {
   [secondWorkspace, first])
   validateBackup(backup)
   return backup
+}
+function projectReplacement(backup: ProjectBackup, id: string): ProjectDelta['projects'][number] {
+  return {
+    id,
+    novel: backup.novels.find(row => row.id === id)!,
+    workspace: backup.reconstructionWorkspaces.find(row => row.novelId === id)!,
+    revisions: backup.chapterRevisions.filter(row => row.novelId === id),
+  }
 }
 async function latestMarker() {
   const names = (await readdir(path.join(root, 'commits'))).filter(name => name.endsWith('.json')).sort()
@@ -149,6 +160,93 @@ afterEach(async () => {
 })
 
 describe('main-process project kernel on real files', () => {
+  it('automatically prunes old saves, retains protected versions and reclaims only their exclusive files', async () => {
+    const backup = fixture(), kernel = await open()
+    const novel = backup.novels[0]
+    const workspace = backup.reconstructionWorkspaces.find(row => row.novelId === novel.id)!
+    workspace.aiRuns = [{ id: 'auto-retention-run', mode: 'autonomous', taskType: 'draft', targetId: novel.id,
+      chapterStart: 0, chapterEnd: 1, tokenBudget: 100, usedTokens: 20, requestLimit: 2, status: 'completed',
+      createdAt: stateTestTime, updatedAt: stateTestTime, requests: [{ id: 'auto-retention-request', chapterIndex: 0, phase: 'writing',
+        modelId: 'test', status: 'completed', reservedTokens: 20, inputTokens: 10, outputTokens: 10,
+        usageSource: 'reported', startedAt: stateTestTime, completedAt: stateTestTime }] }]
+    const oldContent = novel.chapters[0].content
+    const revisions: string[] = []
+    let revision: string | null = null
+    vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'))
+    try {
+      backup.exportedAt = '2026-06-01T00:00:00.000Z'
+      for (let index = 0; index < 260; index++) {
+        if (index === 0) revision = (await kernel.commit({ baseRevision: null, backup })).revision
+        else if (index === 9) revision = (await kernel.checkpoint({ baseRevision: revision, novelId: novel.id })).revision
+        else {
+          if (index === 1) {
+            novel.chapters[0].content += '当前正文'
+            workspace.aiRuns = []
+            backup.exportedAt = '2026-06-01T00:00:01.000Z'
+          }
+          revision = (await kernel.commitDelta({ baseRevision: revision!, exportedAt: backup.exportedAt,
+            projects: index === 1 ? [projectReplacement(backup, novel.id)] : [], deletedProjectIds: [],
+            revisionOrder: backup.chapterRevisions.map(row => row.id) })).revision
+        }
+        revisions.push(revision!)
+        if (index === 19) {
+          const preview = await kernel.previewHistoryRetention({ policy: { keepLatest: null, keepSince: null }, pinnedRevisions: [revision!] })
+          revision = (await kernel.confirmHistoryRetention(preview)).revision
+        }
+      }
+      vi.setSystemTime(new Date('2026-07-01T00:00:00.000Z'))
+      const result = await kernel.maintainHistory({ baseRevision: revision })
+      expect(result).toMatchObject({ revision: expect.any(String), prunedRevisions: 59 })
+      expect(result.removedFiles).toBeGreaterThan(0)
+      expect(result.removedBytes).toBeGreaterThan(0)
+      const history = await kernel.history()
+      expect(new Set(history.filter(row => !row.prunedAt).map(row => row.revision))).toEqual(
+        new Set([...revisions.slice(-200), revisions[9], revisions[19], result.revision]))
+      expect(history.filter(row => row.prunedAt)).toHaveLength(result.prunedRevisions)
+      await expect(kernel.restore({ baseRevision: result.revision, revision: revisions[0] })).rejects.toThrow('已由作者确认裁剪')
+      await expect(kernel.readSnapshot({ revision: revisions[0] })).rejects.toThrow('已由作者确认裁剪')
+
+      const firstMarker = JSON.parse(await readFile(path.join(root, 'commits', revisions[0] + '.json'), 'utf8'))
+      const [pruned, shared] = firstMarker.projects
+      const snapshot = path.join(root, 'projects', pruned.key, 'snapshots', pruned.snapshot)
+      for (const file of ['manifest.json', 'project.json', 'workspace.json', 'revisions.json']) {
+        await expect(readFile(path.join(snapshot, file))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      await expect(readFile(path.join(root, 'projects', pruned.key, 'chapters', sha(oldContent) + '.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(path.join(root, 'projects', shared.key, 'chapters', sha(backup.novels[1].chapters[0].content) + '.md'), 'utf8')).resolves.toBe(backup.novels[1].chapters[0].content)
+      await expect(readFile(path.join(root, 'library', firstMarker.library.hash + '.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+      const reopened = await open()
+      expect(await reopened.read()).toMatchObject({ revision: result.revision, backup })
+      const page = await reopened.historyRuns({ projectId: novel.id, baseRevision: result.revision, cursor: 0 })
+      expect(page.source?.runs[0].requests[0].id).toBe('auto-retention-request')
+      expect(await reopened.maintainHistory({ baseRevision: result.revision })).toEqual({
+        revision: result.revision, prunedRevisions: 0, removedFiles: 0, removedBytes: 0,
+      })
+      await expect(kernel.maintainHistory({ baseRevision: revision })).rejects.toMatchObject({ code: 'PROJECT_CONFLICT' })
+    } finally { vi.useRealTimers() }
+  }, 60_000)
+
+  it.each(['commit', 'commitDelta'])('recreates a chapter reclaimed by another instance on %s', async method => {
+    const backup = fixture(), a = await open()
+    const first = await a.commit({ baseRevision: null, backup })
+    const novel = backup.novels[0]
+    const original = path.join(root, 'projects', sha(novel.id), 'chapters', sha(novel.chapters[0].content) + '.md')
+    const b = await open(), changed = clone(backup)
+    changed.novels[0].chapters[0].content += '另一实例的新正文'
+    const second = await b.commit({ baseRevision: first.revision, backup: changed })
+    const preview = await b.previewHistoryRetention({ policy: { keepLatest: 1, keepSince: null }, pinnedRevisions: [] })
+    const decision = await b.confirmHistoryRetention({ token: preview.token, baseRevision: second.revision })
+    expect(await b.maintainHistory({ baseRevision: decision.revision })).toMatchObject({ revision: decision.revision, prunedRevisions: 0 })
+    await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    const restored = method === 'commit' ? await a.commit({ baseRevision: decision.revision, backup })
+      : await a.commitDelta({ baseRevision: decision.revision!, exportedAt: backup.exportedAt,
+        projects: [projectReplacement(backup, novel.id)], deletedProjectIds: [],
+        revisionOrder: backup.chapterRevisions.map(row => row.id) })
+    expect(await readFile(original, 'utf8')).toBe(novel.chapters[0].content)
+    expect(await (await open()).read()).toMatchObject({ revision: restored.revision, backup })
+  })
+
   it('previews and commits retention decisions with protected checkpoints and archived request ledgers', async () => {
     const backup = fixture(), kernel = await open()
     const first = await kernel.commit({ baseRevision: null, backup })
@@ -244,6 +342,103 @@ describe('main-process project kernel on real files', () => {
     const committed = await kernel.commit({ baseRevision: null, backup })
     expect(committed.backup).toEqual(backup)
     expect((await (await open()).read()).revision).toBe(committed.revision)
+  })
+
+  it('commits one changed project without opening files belonging to the other project', async () => {
+    const kernel = await open(), backup = fixture()
+    const first = await kernel.commit({ baseRevision: null, backup, sync: { state: { cursor: 'first' }, conflicts: [] } })
+    const unchangedRoot = path.join(root, 'projects', sha(backup.novels[1].id))
+    const previousRefs = (await latestMarker()).marker.projects
+    backup.novels[0].chapters[0].content += '增量正文'
+    backup.chapterRevisions.reverse()
+    const openSpy = vi.spyOn(require('node:fs').promises, 'open')
+    let revision: string
+    try {
+      const receipt = await kernel.commitDelta({ baseRevision: first.revision!, exportedAt: backup.exportedAt,
+        projects: [projectReplacement(backup, backup.novels[0].id)], deletedProjectIds: [],
+        revisionOrder: backup.chapterRevisions.map(row => row.id) })
+      expect(receipt).toEqual({ revision: expect.any(String) })
+      revision = receipt.revision
+      expect(openSpy.mock.calls.some(([file]) => String(file).startsWith(unchangedRoot + path.sep))).toBe(false)
+    } finally { openSpy.mockRestore() }
+    const refs = (await latestMarker()).marker.projects
+    expect(refs[0].snapshot).not.toBe(previousRefs[0].snapshot)
+    expect(refs[1]).toEqual(previousRefs[1])
+    const reopened = await (await open()).read()
+    expect(reopened.revision).toBe(revision)
+    expect(reopened.sync).toEqual(first.sync)
+    const full = await kernel.commit({ baseRevision: revision, backup })
+    expect(reopened.backup).toEqual(full.backup)
+  })
+
+  it('adds and deletes projects, updates library-only data and rejects an invalid revision order', async () => {
+    const kernel = await open(), backup = fixture()
+    const first = await kernel.commit({ baseRevision: null, backup })
+    const [removed, kept] = backup.novels
+    const added = fixture().novels[1]
+    const revisions = backup.chapterRevisions.filter(row => row.novelId === kept.id)
+    const delta = { baseRevision: first.revision!, exportedAt: backup.exportedAt,
+      projects: [{ id: added.id, novel: added, workspace: plannedProjectWorkspace(added), revisions: [] }],
+      deletedProjectIds: [removed.id], revisionOrder: revisions.map(row => row.id) }
+    await expect(kernel.commitDelta({ ...delta, revisionOrder: [] })).rejects.toMatchObject({ code: 'PROJECT_INVALID' })
+    await expect(kernel.commitDelta({ ...delta, revisionOrder: ['unknown'] })).rejects.toMatchObject({ code: 'PROJECT_INVALID' })
+    const second = await kernel.commitDelta(delta)
+    const merged = await kernel.read()
+    expect(merged.backup?.novels.map(row => row.id)).toEqual([kept.id, added.id])
+    expect(merged.backup?.reconstructionWorkspaces.map(row => row.novelId)).toEqual([kept.id, added.id])
+    expect(merged.backup?.chapterRevisions).toEqual(revisions)
+    const refs = (await latestMarker()).marker.projects
+    const knowledgeBases = backup.knowledgeBases.map(row => ({ ...row, name: '新的设定' }))
+    const third = await kernel.commitDelta({ baseRevision: second.revision, exportedAt: backup.exportedAt,
+      projects: [], deletedProjectIds: [], revisionOrder: delta.revisionOrder, knowledgeBases })
+    expect((await latestMarker()).marker.projects).toEqual(refs)
+    expect(await (await open()).read()).toEqual({
+      ...merged, revision: third.revision, backup: { ...merged.backup, knowledgeBases },
+    })
+  })
+
+  it('merges against another kernel’s newer commit when the caller supplies the latest revision', async () => {
+    const kernel = await open(), backup = fixture()
+    const first = await kernel.commit({ baseRevision: null, backup })
+    const other = await open()
+    backup.novels[1].title = '另一实例保存的标题'
+    const second = await other.commit({ baseRevision: first.revision, backup, sync: { state: { cursor: 'other' }, conflicts: [] } })
+    backup.novels[0].title = '增量保存的标题'
+    const receipt = await kernel.commitDelta({ baseRevision: second.revision!, exportedAt: backup.exportedAt,
+      projects: [projectReplacement(backup, backup.novels[0].id)], deletedProjectIds: [],
+      revisionOrder: backup.chapterRevisions.map(row => row.id) })
+    expect(await (await open()).read()).toEqual({ revision: receipt.revision, backup, sync: second.sync })
+  })
+
+  it('rejects a stale delta base before loading the newer project files', async () => {
+    const kernel = await open(), backup = fixture()
+    const first = await kernel.commit({ baseRevision: null, backup })
+    const other = await open()
+    await other.commit({ baseRevision: first.revision, backup })
+    const openSpy = vi.spyOn(require('node:fs').promises, 'open')
+    try {
+      await expect(kernel.commitDelta({ baseRevision: first.revision!, exportedAt: backup.exportedAt,
+        projects: [], deletedProjectIds: [], revisionOrder: backup.chapterRevisions.map(row => row.id) }))
+        .rejects.toMatchObject({ code: 'PROJECT_CONFLICT' })
+      expect(openSpy.mock.calls.some(([file]) => String(file).startsWith(path.join(root, 'projects') + path.sep))).toBe(false)
+    } finally { openSpy.mockRestore() }
+  })
+
+  it('opens the same number of files per read as the commit history grows', async () => {
+    const kernel = await open(), backup = createTestProjectBackup([], [])
+    let baseRevision: string | null = null
+    for (let i = 0; i < 30; i++) baseRevision = (await kernel.commit({ baseRevision, backup })).revision
+    await kernel.read()
+    const openSpy = vi.spyOn(require('node:fs').promises, 'open')
+    try {
+      await kernel.read()
+      const firstCount = openSpy.mock.calls.length
+      expect(firstCount).toBeGreaterThan(0)
+      for (let i = 0; i < 30; i++) baseRevision = (await kernel.commit({ baseRevision, backup })).revision
+      openSpy.mockClear()
+      await kernel.read()
+      expect(openSpy).toHaveBeenCalledTimes(firstCount)
+    } finally { openSpy.mockRestore() }
   })
 
   it('round trips the entire bookshelf, ordering, planning, reviews, Canon and exact chapter whitespace', async () => {

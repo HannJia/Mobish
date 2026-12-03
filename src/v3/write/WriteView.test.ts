@@ -327,6 +327,28 @@ describe('V3 写作台原型交互', () => {
     expect(state.session.saveNow).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.params.chapterId).toBe(second.id)
   })
+  it('标题失焦触发的保存进行中点目录，等保存完成后照常换到所点的章节', async () => {
+    const novels = useNovelStore()
+    const second = novels.addChapter(novels.novels[0].id, { title: '旧河', content: '第二章正文。' })!
+    state.session.content.value += '刚写的一句。'
+    const router = await mountDesk()
+    let finish!: (value: boolean) => void
+    state.session.saving.value = true
+    vi.mocked(state.session.saveNow).mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+    await wrapper.findAll('.tree-item')[1].trigger('click')
+    await flushPromises()
+    expect(state.session.saveNow).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.params.chapterId).toBe(currentChapter.id)
+    const pending = wrapper.findAll('.tree-item')[1]
+    expect(pending.attributes('aria-busy')).toBe('true')
+    expect(pending.get('.tree-pending').text()).toBe('正在保存…')
+    state.session.saving.value = false
+    finish(true)
+    await flushPromises()
+    expect(router.currentRoute.value.params.chapterId).toBe(second.id)
+    expect(wrapper.find('.tree-pending').exists()).toBe(false)
+    expect(wrapper.findAll('.tree-item')[1].attributes('aria-busy')).toBeUndefined()
+  })
   it('页边批注不随案头标签消失；正文改动后旧批注按引文淡色保留、只能重审后标记', async () => {
     const finding: ReviewFinding = { id: 'f1', chapterId: currentChapter.id, type: 'knowledge', severity: 'blocker', title: '核对知情', explanation: '尚未拆信。',
       quotedText: '灯还亮着。', startOffset: 1, endOffset: 7, evidence: [], status: 'open', blocksFinalization: true, sourceVersionId: state.session.contentVersion.value }

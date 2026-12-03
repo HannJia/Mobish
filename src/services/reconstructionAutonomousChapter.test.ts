@@ -112,7 +112,7 @@ describe('isolated autonomous chapter drafts', () => {
     runtime.writingModel = { ...model, maxTokens: 16384 }
     mocks.callAI.mockResolvedValueOnce({ content: '', finishReason: 'length', usage: { completion_tokens: 16384, completion_tokens_details: { reasoning_tokens: 16384 } } })
     const result = await execute(novel, runtime)
-    expect(mocks.callAI).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 16384 }))
+    expect(mocks.callAI).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 16384, idleTimeoutMs: 120_000, disableThinking: true }))
     expect(result.status).toBe('needs_author')
     expect(result.error).toContain('结束原因：length')
     expect(result.error).toContain('正文长度：0')
@@ -121,6 +121,25 @@ describe('isolated autonomous chapter drafts', () => {
     expect(result.chapterDrafts || []).toEqual([])
     expect(mocks.requestCoveredContentReview).not.toHaveBeenCalled()
     expect(novel.chapters[0].content).toBe('')
+    expect(mocks.callAI).toHaveBeenCalledOnce()
+  })
+  it('retries once when the model stops normally with only a few reasoning tokens and no prose', async () => {
+    const novel = makeNovel(), runtime = makeRuntime(novel).runtime
+    const empty = { content: '', finishReason: 'stop', usage: { completion_tokens: 39, completion_tokens_details: { reasoning_tokens: 39 } } }
+    mocks.callAI.mockResolvedValueOnce(empty).mockResolvedValueOnce({ content: '渡口的风很大。', finishReason: 'stop' })
+    const result = await execute(novel, runtime)
+    expect(mocks.callAI).toHaveBeenCalledTimes(2)
+    expect(result.status).toBe('completed')
+    expect(result.chapterDrafts?.[0]?.content).toBe('渡口的风很大。')
+    expect(mocks.requestCoveredContentReview).toHaveBeenCalledWith(expect.objectContaining({ idleTimeoutMs: 120_000 }))
+
+    mocks.callAI.mockClear()
+    const again = makeNovel()
+    mocks.callAI.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty)
+    const stopped = await execute(again, makeRuntime(again).runtime)
+    expect(mocks.callAI).toHaveBeenCalledTimes(2)
+    expect(stopped.status).toBe('needs_author')
+    expect(stopped.error).toContain('正文长度：0')
   })
   it('persists a failed middle review segment and resumes without regenerating prose or rechecking the first segment', async () => {
     const { requestChapterReviewWithCoverage } = await import('./chapterReviewCoverage')

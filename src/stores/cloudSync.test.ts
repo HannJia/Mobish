@@ -457,7 +457,7 @@ describe('云同步状态机', () => {
     expect(sync.session).toBeNull()
     expect(memory.requests.map(item => item.path)).toEqual(['auth/logout'])
   })
-  it('keeps the 12-second abort for an outgoing close sync and leaves the local edit available', async () => {
+  it('allows close after aborting a slow outgoing sync and leaves the local edit available', async () => {
     const novel = addBook()
     await loginAndEnable()
     useNovelStore().getNovel(novel.id)!.title = '网络超时后保留'
@@ -466,13 +466,55 @@ describe('云同步状态机', () => {
       signal = requestSignal
       signal.addEventListener('abort', () => reject(new Error('请求超时')), { once: true })
     })
-    const closing = expect(sync.flushBeforeClose()).rejects.toThrow('本地已保存，但云同步未完成')
+    const closing = sync.flushBeforeClose()
     await vi.waitFor(() => expect(signal).toBeDefined())
     expect(signal?.aborted).toBe(false)
-    await vi.advanceTimersByTimeAsync(12000)
+    await vi.advanceTimersByTimeAsync(1500)
     await closing
     expect(signal?.aborted).toBe(true)
     expect(useNovelStore().getNovel(novel.id)?.title).toBe('网络超时后保留')
+  })
+  it('cancels a sync already waiting on the network and runs the final local save', async () => {
+    const novel = addBook()
+    await loginAndEnable()
+    let signal: AbortSignal | undefined
+    let finish!: () => void
+    memory.onManifest = requestSignal => new Promise(resolve => {
+      signal = requestSignal
+      finish = resolve
+    })
+    const syncing = sync.syncNow()
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    window.location.hash = `/write/${novel.id}`
+    memory.requests = []
+    const save = vi.fn(async () => { expect(signal?.aborted).toBe(true) })
+    await sync.flushBeforeClose(save)
+    expect(save).toHaveBeenCalledOnce()
+    expect(memory.requests).toEqual([])
+    finish()
+    await syncing
+    expect(memory.requests).toEqual([])
+  })
+  it('reports a genuine final save failure and allows sync again after close is cancelled', async () => {
+    await loginAndEnable()
+    memory.requests = []
+    await expect(sync.flushBeforeClose(async () => { throw new Error('磁盘写入失败') })).rejects.toThrow('磁盘写入失败')
+    await sync.syncNow()
+    expect(memory.requests.map(item => item.path)).toEqual(['sync/manifest?include=inspiration'])
+  })
+  it('does not start a scheduled full-library sync after the author enters the editor', async () => {
+    const novel = addBook()
+    await loginAndEnable()
+    memory.requests = []
+    vi.setSystemTime(Date.now() + AUTO_SYNC_MIN_GAP_MS)
+    sync.schedule()
+    window.location.hash = `/write/${novel.id}`
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(memory.requests).toEqual([])
+    window.location.hash = '#/'
+    sync.schedule()
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.waitFor(() => expect(memory.requests.map(item => item.path)).toEqual(['sync/manifest?include=inspiration']))
   })
   it('pulls an updated book on the shelf', async () => {
     const novel = addBook()
