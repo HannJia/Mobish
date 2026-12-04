@@ -82,16 +82,17 @@ node scripts/audit-release.cjs
 | `mobish-1.1.0.exe.blockmap` | 构建产生的分块信息，当前版本使用完整下载 |
 | `mobish-1.1.0.exe.sha256` | 供用户手动核对的 SHA-256 文件 |
 
-   **macOS 安装包。** 在私有仓库 Actions 手动运行「Build macOS Test Package」（`.github/workflows/build-macos.yml`），分支选与公开提交内容一致的私有提交。两个架构都通过（含打包版启动冒烟）后下载产物，和 Windows 文件一起上传到同一个 Release 草稿：
+   **macOS 安装包。** 先在公开仓库创建 Release 草稿，再在同一仓库的 Actions 手动运行「Build macOS Test Package」（`.github/workflows/build-macos.yml`）。选择对应版本标签并勾选「从版本标签构建并上传到对应的 Release 草稿」。两个架构分别通过签名和启动检查后会直接上传到草稿：
 
 | 文件 | 用途 |
 | --- | --- |
 | `mobish-1.2.0-mac-apple-silicon.dmg` | Apple 芯片（M 系列）Mac |
 | `mobish-1.2.0-mac-intel.dmg` | Intel Mac |
-| `mobish-1.2.0-mac-*.zip` | 同一构建的 zip 包，供以后接入 Mac 自动更新，当前可不上传 |
 | `mobish-1.2.0-mac-*.dmg.sha256` | 供用户手动核对的 SHA-256 文件 |
 
    CI 构建时用 `-c.productName=墨笔生花`，Mac 上应用叫 `墨笔生花.app`。Windows 仍为 `mobish`。官网镜像同时上传两个 dmg 和校验文件，下载页为每个架构提供「GitHub 下载（推荐）」和「国内备用下载」。部署后从两个渠道检查 DMG 是否可下载，并与 CI 产物核对 SHA-256。Mac 包不写进 Windows 的 `latest.yml`。
+
+   手动执行测试构建时，Windows 和 macOS 的 Actions 产物保留 1 天，确认测试结束后可提前删除。正式标签触发的 Windows CI 会构建并审计，正式安装包按上述流程上传到 Release。
 
 5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
 6. 填写更新说明，确认全部附件上传完成后再公开 Release，并设为 Latest。不要勾选预发布。
