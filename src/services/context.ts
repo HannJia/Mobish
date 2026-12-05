@@ -23,8 +23,6 @@ import type { CanonMutationRecord, ContextPack, CreationDraft } from '@/types/re
 import { formatApprovedPlanning, getApprovedPlanning } from './reconstructionPlanning'
 import { formatCharacterStateContext } from './reconstructionCharacterState'
 import { getRelationshipProjection } from './relationshipProjection'
-import { resolveChapterLengthPolicy, type ChapterLengthPolicy } from './chapterLength'
-import { countNovelWords } from '@/utils/format'
 
 
 export interface WritingContext {
@@ -37,8 +35,6 @@ export interface WritingContext {
 }
 
 export interface ReviewContext {
-  lengthPolicy?: ChapterLengthPolicy
-  chapterWordCount?: number
   settings: string
   style: string
   characters: string
@@ -549,8 +545,6 @@ export function buildReviewContext(
 
   return {
     settings: limitText(JSON.stringify(novel.settings), 1200),
-    lengthPolicy: resolveChapterLengthPolicy(novel.chapterLengthPolicy),
-    chapterWordCount: countNovelWords(chapterContent),
     style: limitText(JSON.stringify(novel.writingStyle), 500),
     characters: limitText(characters, budget.characters),
     outline: limitText(writingContext.outlineContext, budget.outline + budget.volume),

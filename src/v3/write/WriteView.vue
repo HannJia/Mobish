@@ -50,7 +50,7 @@
   <Teleport defer to="#v3-status">
     <router-link v-if="foreshadowAlerts.length && session.novel.value" class="status-it foreshadow-chip" :to="`/plan/${session.novel.value.id}`"
       :title="foreshadowAlerts.map(alert => `${alert.title}：${alert.text}`).join('；')">伏笔提醒 {{ foreshadowAlerts.length }}</router-link>
-    <span class="status-it"><V3Icon name="type" size="s" />本章 <b class="m-num">{{ wordCount.toLocaleString() }}</b> 字 · 目标 {{ lengthPolicy.minWords }}–{{ lengthPolicy.maxWords }}</span>
+    <span class="status-it"><V3Icon name="type" size="s" />本章 <b class="m-num">{{ wordCount.toLocaleString() }}</b> 字</span>
     <div ref="typographyControl" class="write-type-control" @click.stop @keydown.esc.stop.prevent="typographyOpen = false">
       <button type="button" class="status-it write-type-trigger" data-guide="write.type" aria-label="正文排版" title="正文排版"
         :aria-expanded="typographyOpen" @click="toggleTypography"><V3Icon name="type" size="s" />正文排版</button>
@@ -143,7 +143,7 @@
           <div class="paper-kicker" :aria-label="'第' + (session.chapter.value.chapterIndex + 1) + '章'">{{ chapterHeading(session.chapter.value.chapterIndex) }}</div>
           <input v-model="session.title.value" class="chapter-title" :readonly="editorReadonly" aria-label="章节标题" placeholder="章节标题" @blur="saveTitle">
           <div class="paper-meta">
-            <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} / {{ lengthPolicy.minWords }}–{{ lengthPolicy.maxWords }} 字</span>
+            <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} 字</span>
             <span v-if="scenes.length"><V3Icon name="layers" size="s" />{{ scenes.length }} 个计划场景</span>
             <span v-if="viewpointLabel"><V3Icon name="user" size="s" />{{ viewpointLabel }}</span>
             <span><V3Icon name="clock" size="s" />{{ storyTimeLabel }}</span>
@@ -377,7 +377,7 @@
         <p v-if="session.workflow.value?.primary === 'complete'" class="completion-note">“完成本章”会生成总结、检查结尾、审校并提取故事变化；没有待处理的候选时会直接定稿，否则会停下来让你核对。</p>
         <p v-if="confirmationVersion !== session.reviewSourceVersion.value" class="revision-stale" role="alert">正文或审校依据已变化，请关闭后重新核对。</p>
       </div>
-      <footer class="m-modal-f"><span class="l">{{ session.workflow.value?.primary === 'finalize' ? '全部门槛通过后才可定稿' : '先满足篇幅、时间与正文修订检查' }}</span><button type="button" class="m-btn" :disabled="busy" @click="closeCompletion">返回写作</button><button type="button" class="m-btn zhu" :disabled="busy || !canSubmitCompletion || confirmationVersion !== session.reviewSourceVersion.value" @click="primaryAction">{{ busy ? '处理中…' : '确认' + primaryLabel }}</button></footer>
+      <footer class="m-modal-f"><span class="l">{{ session.workflow.value?.primary === 'finalize' ? '全部门槛通过后才可定稿' : '先确认故事时间并处理正文修订' }}</span><button type="button" class="m-btn" :disabled="busy" @click="closeCompletion">返回写作</button><button type="button" class="m-btn zhu" :disabled="busy || !canSubmitCompletion || confirmationVersion !== session.reviewSourceVersion.value" @click="primaryAction">{{ busy ? '处理中…' : '确认' + primaryLabel }}</button></footer>
     </section>
   </div>
   <div v-if="sealVisible" class="seal-overlay" role="status" aria-live="polite"><div class="chapter-seal">定稿</div><span>本章已通过定稿检查</span></div>
@@ -417,7 +417,7 @@ import { useNovelStore } from '@/stores/novel'
 import { WORKFLOW_STEPS, chapterDot, deriveChapterPendingCanon, derivePreviousChapterPendingCanon } from '../selectors/chapterWorkflow'
 import { anchorFindings, candidateAnchor, locateQuote, relocateFindings, revisionPreview, type Anchor } from './marks'
 import { getApprovedPlanning } from '@/services/reconstructionPlanning'
-import { resolveChapterLengthPolicy } from '@/services/chapterLength'
+import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { withCurrentStoryEntities } from '@/services/effectiveStory'
 import type { EditorDraft } from '@/types/editorRecovery'
 import type { ReviewFinding, CandidateChange } from '@/types/reconstruction'
@@ -669,7 +669,6 @@ const currentChapterDot = computed(() => displayStatus.value === 'needs_revision
   : locked.value ? 'lock' : !session.saved.value ? 'work' : displayStatus.value === 'finalized' ? 'done'
     : session.latestReview.value && !session.workflow.value?.reviewCurrent ? 'stale' : session.chapter.value ? chapterDot(session.chapter.value) : 'empty')
 const wordCount = computed(() => session.content.value.replace(/\s/g, '').length)
-const lengthPolicy = computed(() => resolveChapterLengthPolicy(session.novel.value?.chapterLengthPolicy))
 const storyTimeLabel = computed(() => {
   const time = session.storyTime.value
   return time?.known ? `故事日 ${time.startDay}–${time.endDay}${time.label ? ' · ' + time.label : ''}` : '故事时间待确认'
@@ -817,7 +816,7 @@ function onEditorHostScroll() {
 }
 const gateReady = computed(() => session.saved.value && session.workflow.value?.gate.every(gate => gate.state === 'ok') === true)
 const canSubmitCompletion = computed(() => !!session.workflow.value?.primary && !locked.value && (session.workflow.value.primary === 'finalize' ? gateReady.value
-  : session.workflow.value.length.status === 'within' && session.storyTime.value?.known === true && !revisionViews.value.length))
+  : session.storyTime.value?.known === true && !revisionViews.value.length))
 const visibleFindings = computed(() => session.findings.value.filter(finding => {
   if (reviewFilter.value === 'all') return true
   if (reviewFilter.value === 'open') return isOpenFinding(finding)
@@ -958,7 +957,9 @@ function openAuto() { void router.push(`/auto/${novelId.value}`) }
 async function addChapter() {
   await runDecision(async () => {
     if (!session.saved.value && !await session.saveNow()) return
-    const chapter = novels.addChapter(novelId.value, { volumeIndex: session.chapter.value?.volumeIndex ?? -1 })
+    const novel = session.novel.value!
+    const chapter = novels.addChapter(novelId.value, { volumeIndex: session.chapter.value?.volumeIndex ?? -1,
+      ...newChapterDefaults(novel, workspace.getCreationDraft(novel.id)) })
     if (!chapter) throw new Error('章节创建失败。')
     await novels.saveNovelNow(novelId.value)
     await router.push(`/write/${novelId.value}/${chapter.id}`)

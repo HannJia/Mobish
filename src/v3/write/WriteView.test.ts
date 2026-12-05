@@ -86,7 +86,7 @@ beforeEach(() => {
   currentChapter.status = 'completed'
   const content = ref(currentChapter.content)
   const workflow = ref<ChapterWorkflow>({ status: 'ready_to_finalize', locked: false, saved: true,
-    length: { words: currentChapter.wordCount, status: 'within', deficit: 0, excess: 0 }, reviewCurrent: true,
+    reviewCurrent: true,
     coverage: { completed: 2, total: 2, covered: content.value.length, chars: content.value.length }, blockers: [], openFindings: [], pendingCandidates: [],
     gate: [{ key: 'review', label: '全章审校', state: 'ok', detail: '当前正文已审校通过' }], primary: 'finalize' })
   state.session = { novel: ref(novel), chapter: ref(currentChapter), title: ref(currentChapter.title), content,

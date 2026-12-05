@@ -7,7 +7,6 @@ import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidate
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { isReviewCoverageComplete, normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
 import { isFindingBlocking } from '@/services/reconstructionReview'
-import { inspectChapterLength, type ChapterLengthInspection, type ChapterLengthPolicy } from '@/services/chapterLength'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { isCurrentPendingCandidate, summarizePendingCanon } from './candidatePreview'
 import { isOpenReviewFinding } from '@/services/reviewFindingCarry'
@@ -17,7 +16,6 @@ export interface ChapterWorkflowInput {
   /** 编辑器中的正文，可能尚未保存 */
   content: string
   contextVersion: string
-  lengthPolicy: ChapterLengthPolicy
   /** 本章是否有章纲（StructuredChapterPlan 或旧章节计划） */
   hasPlan: boolean
   storyTimeKnown: boolean
@@ -35,7 +33,6 @@ export interface ChapterWorkflow {
   status: ChapterWorkflowStatus
   locked: boolean
   saved: boolean
-  length: ChapterLengthInspection
   reviewCurrent: boolean
   coverage: { completed: number; total: number; covered: number; chars: number } | null
   blockers: ReviewFinding[]
@@ -59,7 +56,6 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   const version = buildAnalysisSourceVersionId(content)
   const signature = buildChapterReviewSignature(content, input.contextVersion)
   const reviewVersion = buildChapterReviewSourceVersion(content, input.contextVersion)
-  const length = inspectChapterLength(content, input.lengthPolicy)
 
   const current = input.findings.filter(f => f.sourceVersionId === version && f.status !== 'stale')
   const blockers = current.filter(isFindingBlocking)
@@ -88,8 +84,6 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   const summary = saved ? getChapterSummaryStatus(chapter) : 'stale'
   const gate: GateItem[] = [
     { key: 'saved', label: '正文已保存', state: saved ? 'ok' : 'todo', detail: saved ? '已保存' : '有未保存的修改' },
-    { key: 'length', label: '篇幅', state: length.status === 'within' ? 'ok' : 'block',
-      detail: length.status === 'within' ? `${length.words} 字，在范围内` : length.status === 'short' ? `还差 ${length.deficit} 字` : `超出 ${length.excess} 字` },
     { key: 'time', label: '故事时间', state: input.storyTimeKnown ? 'ok' : 'todo', detail: input.storyTimeKnown ? '已确认' : '完成前需确认本章经过的天数' },
     { key: 'review', label: '全章审校', state: reviewPassed ? 'ok' : reviewCurrent ? 'block' : 'todo',
       detail: reviewPassed ? '当前正文已审校通过' : reviewCurrent ? '审校未通过' : coverage ? `已覆盖 ${coverage.completed}/${coverage.total} 段` : '当前正文尚未审校' },
@@ -103,7 +97,7 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   let primary: ChapterWorkflow['primary'] = null
   if (status !== 'finalized' && !locked) primary = chapter.status === 'completed' && saved ? 'finalize' : 'complete'
 
-  return { status, locked, saved, length, reviewCurrent, coverage, blockers, openFindings, pendingCandidates, gate, primary }
+  return { status, locked, saved, reviewCurrent, coverage, blockers, openFindings, pendingCandidates, gate, primary }
 }
 
 export function selectChapterPendingCanon(novelId: string, chapterId: string, content: string, candidates: readonly CandidateChange[]) {

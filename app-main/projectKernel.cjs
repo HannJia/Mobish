@@ -10,8 +10,10 @@ const { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, openPro
 
 const HASH = /^[a-f0-9]{64}$/
 const REVISION = /^[0-9]{16}-[a-f0-9]{64}$/
+const COMMIT_PACK = /^pack-([0-9]{16})-([0-9]{16})-([a-f0-9]{64})\.json$/
 const BACKUP_KEYS = ['format', 'version', 'exportedAt', 'novels', 'knowledgeBases', 'chapterRevisions', 'inspirationSessions', 'reconstructionWorkspaces']
 const MAX_JSON_BYTES = 256 * 1024 * 1024
+const COMMIT_PACK_THRESHOLD = 128
 const AUTO_RETENTION_KEEP_LATEST = 200
 const AUTO_RETENTION_KEEP_MS = 14 * 24 * 60 * 60 * 1000
 const AUTO_RETENTION_MIN_PRUNED = 20
@@ -78,6 +80,7 @@ async function createProjectKernel(options) {
   const base = path.resolve(root)
   const queueKey = process.platform === 'win32' ? base.toLowerCase() : base
   const verifiedMarkers = new Map()
+  const verifiedPacks = new Map()
   const trustedAncestors = new Set()
   let verified = null
   // Chapter sources are immutable. A new cleanup audit invalidates cached
@@ -267,29 +270,67 @@ async function createProjectKernel(options) {
     exact(marker.library, ['hash']); digest(marker.library.hash)
     syncData(marker.sync)
   }
-  async function markers() {
+  async function readCommitPack(file) {
+    const [, first, last, expected] = COMMIT_PACK.exec(path.basename(file))
+    const pack = await parsed(file, expected)
+    exact(pack, ['format', 'version', 'markers'])
+    check(pack.format === 'mojian-commit-pack' && pack.version === 1, 'Invalid commit pack format')
+    check(Array.isArray(pack.markers) && pack.markers.length > 0, 'Invalid packed markers')
+    const members = pack.markers.map((entry, index) => {
+      exact(entry, ['name', 'data'])
+      check(typeof entry.name === 'string' && REVISION.test(entry.name) && typeof entry.data === 'string', 'Invalid packed marker')
+      const raw = Buffer.from(entry.data, 'base64')
+      check(hash(raw) === entry.name.slice(17), 'Source checksum mismatch: commits/' + entry.name + '.json')
+      const marker = JSON.parse(raw.toString('utf8'))
+      markerShape(marker, entry.name)
+      check(marker.seq === Number(first) + index, 'Broken commit chain')
+      return { revision: entry.name, marker }
+    })
+    check(members.at(-1).revision.slice(0, 16) === last, 'Broken commit chain')
+    for (const { revision, marker } of members) verifiedMarkers.set(revision, { marker, file })
+    return members.map(entry => entry.revision)
+  }
+  async function markers(rescan = true) {
     await directory(location('commits'))
     const names = await fsp.readdir(location('commits'))
-    const published = []
+    const loose = new Set(), packed = new Map()
     for (const name of names) {
       if (name.startsWith('.tmp-')) continue
-      check(name.endsWith('.json') && REVISION.test(name.slice(0, -5)), 'Invalid published commit name')
-      published.push(name.slice(0, -5))
+      if (COMMIT_PACK.test(name)) {
+        const file = 'commits/' + name
+        let members = verifiedPacks.get(file)
+        if (!members) {
+          members = await readCommitPack(file)
+          verifiedPacks.set(file, members)
+        }
+        for (const revision of members) packed.set(revision, file)
+      } else {
+        check(name.endsWith('.json') && REVISION.test(name.slice(0, -5)), 'Invalid published commit name')
+        loose.add(name.slice(0, -5))
+      }
     }
-    published.sort()
+    const published = [...new Set([...loose, ...packed.keys()])].sort()
     const result = []
     const latest = published.at(-1)
-    // Markers are content-hash named and immutable: older ones are verified once per
-    // kernel (every launch), the latest one on every scan.
+    // Older loose markers and packs are cached. Recheck the latest loose
+    // marker on each scan.
     for (const name of published) {
-      let marker = verifiedMarkers.get(name)
-      if (!marker || name === latest) {
-        marker = await parsed('commits/' + name + '.json', name.slice(17))
+      const pack = packed.get(name)
+      const file = pack ?? 'commits/' + name + '.json'
+      let cached = verifiedMarkers.get(name)
+      if (!pack && (cached?.file !== file || name === latest)) {
+        let marker
+        try { marker = await parsed(file, name.slice(17)) } catch (cause) {
+          if (rescan && cause.code === 'ENOENT') return markers(false)
+          throw cause
+        }
         markerShape(marker, name)
-        verifiedMarkers.set(name, marker)
+        cached = { marker, file }
+        verifiedMarkers.set(name, cached)
       }
+      const { marker } = cached
       check(marker.seq === result.length + 1 && marker.parentRevision === (result.at(-1)?.revision || null), 'Broken commit chain')
-      result.push({ revision: name, marker })
+      result.push({ revision: name, marker, file, loose: loose.has(name) })
     }
     return result
   }
@@ -328,9 +369,8 @@ async function createProjectKernel(options) {
     return [...unique.values()]
   }
   async function readWorkspaceRunSource(source) {
-    const marker = await parsed('commits/' + source.revision + '.json', source.revision.slice(17))
-    markerShape(marker, source.revision)
-    check(marker.projects.some(row => row.id === source.ref.id && row.key === source.ref.key && row.snapshot === source.ref.snapshot), 'Ledger source marker changed')
+    const marker = (await markers()).find(entry => entry.revision === source.revision)?.marker
+    check(marker?.projects.some(row => row.id === source.ref.id && row.key === source.ref.key && row.snapshot === source.ref.snapshot), 'Ledger source marker changed')
     const manifest = await projectManifest(source.ref)
     const workspace = (await projectWorkspaces(source.ref, manifest))[0]
     const runs = workspace?.aiRuns || []
@@ -431,9 +471,8 @@ async function createProjectKernel(options) {
       && archive.key === source.ref.key && archive.snapshot === source.ref.snapshot && archive.sourceRevision === descriptor.sourceRevision
       && archive.workspaceHash === descriptor.workspaceHash && hash(json(archive.manifest)) === descriptor.snapshot
       && archive.manifest.id === source.ref.id && archive.manifest.files['workspace.json'] === descriptor.workspaceHash, '付费记录归档身份或来源校验失败。')
-    const marker = await parsed('commits/' + source.revision + '.json', source.revision.slice(17))
-    markerShape(marker, source.revision)
-    check(marker.projects.some(ref => ref.id === archive.projectId && ref.key === archive.key && ref.snapshot === archive.snapshot), 'Archive marker mismatch')
+    const marker = (await markers()).find(entry => entry.revision === source.revision)?.marker
+    check(marker?.projects.some(ref => ref.id === archive.projectId && ref.key === archive.key && ref.snapshot === archive.snapshot), 'Archive marker mismatch')
     const { validateReconstructionAiRun } = require('./kernel-validation/reconstructionBackupValidation.js')
     check(Array.isArray(archive.runs) && new Set(archive.runs.map(run => run.id)).size === archive.runs.length, 'Invalid archived runs')
     for (const run of archive.runs) validateReconstructionAiRun(run)
@@ -559,9 +598,8 @@ async function createProjectKernel(options) {
     return result.revision
   }
 
-  // A bounded cache of verified pointers, not receipts. Each page rechecks its
-  // own marker, manifest and workspace; commit-chain validation happens once per
-  // read sequence and again under restore's write lock, rather than N times.
+  // Cache source pointers for pagination. Each page checks the logical commit
+  // chain and verifies the workspace or archive it reads.
   const ledgerReadSessions = new Map()
   async function historyRuns(input) {
     try { id(input.projectId); revision(input.baseRevision, true); check(Number.isSafeInteger(input.cursor) && input.cursor >= 0, 'Invalid ledger cursor') }
@@ -572,17 +610,13 @@ async function createProjectKernel(options) {
       pruneSessions(ledgerReadSessions, LEDGER_SESSION_TTL, LEDGER_SESSION_LIMIT, now)
       let session = input.cursor > 0 ? ledgerReadSessions.get(key) : null
       if (input.cursor > 0 && !session) throw error('PROJECT_CONFLICT', '账本分页会话已过期，请从第一页重新读取。')
-      let baseRevision
+      const entries = await markers()
+      const baseRevision = entries.at(-1)?.revision || null
       if (!session) {
-        const entries = await markers()
-        baseRevision = entries.at(-1)?.revision || null
         session = { sources: historyRunSources(entries, input.projectId), count: entries.length, retention: await retentionState(entries), createdAt: now }
         ledgerReadSessions.set(key, session)
-      } else {
-        const names = (await fsp.readdir(location('commits'))).filter(name => !name.startsWith('.tmp-')).sort()
-        check(names.every(name => name.endsWith('.json') && REVISION.test(name.slice(0, -5))), 'Invalid commit filenames')
-        baseRevision = names.at(-1)?.slice(0, -5) || null
-        if (names.length !== session.count) throw error('PROJECT_CONFLICT', '历史版本已变化，请重新预览。')
+      } else if (entries.length !== session.count) {
+        throw error('PROJECT_CONFLICT', '历史版本已变化，请重新预览。')
       }
       if (baseRevision !== input.baseRevision) throw error('PROJECT_CONFLICT', '读取账本期间项目已更新，请重新预览。')
       const sources = session.sources
@@ -1063,7 +1097,8 @@ async function createProjectKernel(options) {
       for (const chapter of manifest.chapters) protectedFiles.add(chapterSource(ref.key, manifest.files[chapter.filename]))
     }
     for (const entry of entries) {
-      protectedFiles.add('commits/' + entry.revision + '.json')
+      protectedFiles.add(entry.file)
+      if (entry.loose) protectedFiles.add('commits/' + entry.revision + '.json')
       if (state.pruned.has(entry.revision)) {
         for (const ref of entry.marker.projects) prunedSnapshots.add(ref.key + '/' + ref.snapshot)
       }
@@ -1181,18 +1216,50 @@ async function createProjectKernel(options) {
     }
     return { removedFiles, removedBytes, skippedFiles }
   }
+  async function packCommits(entries) {
+    const duplicates = entries.filter(entry => entry.loose && entry.file.startsWith('commits/pack-'))
+    if (duplicates.length) {
+      // Recheck the packs visible at the start of this pass before removing their duplicates.
+      for (const file of new Set(duplicates.map(entry => entry.file))) await readCommitPack(file)
+      for (const entry of duplicates) await fsp.unlink(await regular('commits/' + entry.revision + '.json'))
+      await syncDir(location('commits'))
+    }
+    const unpacked = entries.filter(entry => !entry.file.startsWith('commits/pack-'))
+    if (unpacked.length < COMMIT_PACK_THRESHOLD) return
+    check(unpacked[0] === entries[entries.length - unpacked.length], 'Broken commit chain')
+    const members = []
+    for (const { revision: name, file } of unpacked.slice(0, -1)) {
+      members.push({ name, data: (await bytes(file, name.slice(17))).toString('base64') })
+    }
+    const data = json({ format: 'mojian-commit-pack', version: 1, markers: members })
+    const first = members[0].name.slice(0, 16), last = members.at(-1).name.slice(0, 16)
+    const file = 'commits/pack-' + first + '-' + last + '-' + hash(data) + '.json'
+    const temp = 'commits/.tmp-' + randomUUID()
+    await writeNew(temp, data)
+    await fsp.rename(location(temp), location(file))
+    await syncDir(location('commits'))
+    verifiedPacks.set(file, await readCommitPack(file))
+  }
   async function maintainHistory(input) {
     inputRevision(input.baseRevision)
     return writer(async () => {
-      const entries = await markers()
+      let entries = await markers()
       let revision = entries.at(-1)?.revision || null
       if (input.baseRevision !== revision) throw error('PROJECT_CONFLICT', 'The library has changed since baseRevision')
       const state = await retentionState(entries)
-      const policy = { keepLatest: AUTO_RETENTION_KEEP_LATEST, keepSince: new Date(Date.now() - AUTO_RETENTION_KEEP_MS).toISOString() }
-      const byRevision = new Map(entries.map(entry => [entry.revision, entry]))
-      const plan = retentionPlan(entries, state, policy, state.pinnedRevisions, byRevision)
-      const prunedRevisions = plan.prunedRevisions.length >= AUTO_RETENTION_MIN_PRUNED ? plan.prunedRevisions.length : 0
-      if (prunedRevisions) revision = await publishRetention(entries, state, policy, state.pinnedRevisions, plan)
+      let prunedRevisions = 0
+      if (input.prune) {
+        const policy = { keepLatest: AUTO_RETENTION_KEEP_LATEST, keepSince: new Date(Date.now() - AUTO_RETENTION_KEEP_MS).toISOString() }
+        const byRevision = new Map(entries.map(entry => [entry.revision, entry]))
+        const plan = retentionPlan(entries, state, policy, state.pinnedRevisions, byRevision)
+        if (plan.prunedRevisions.length >= AUTO_RETENTION_MIN_PRUNED) {
+          revision = await publishRetention(entries, state, policy, state.pinnedRevisions, plan)
+          prunedRevisions = plan.prunedRevisions.length
+          entries = await markers()
+        }
+      }
+      await packCommits(entries)
+      if (!input.prune) return { revision, prunedRevisions, removedFiles: 0, removedBytes: 0 }
       try {
         const { removedFiles, removedBytes } = await reclaim(await capacityPlan())
         return { revision, prunedRevisions, removedFiles, removedBytes }

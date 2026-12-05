@@ -1713,10 +1713,9 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     await expect(workspace.finalizeChapter(novel.id, chapter.id, version, now)).rejects.toThrow('已经变化')
   })
 
-  it.each(['deferred', 'missing-canon', 'semantic', 'blocking', 'stale-review', 'stale-request', 'length'] as const)(
+  it.each(['deferred', 'missing-canon', 'semantic', 'blocking', 'stale-review', 'stale-request'] as const)(
     'refuses finalization for %s without changing durable or live state', async reason => {
       const { finalizeStoryChapter } = await import('./storyDecisions')
-      const { buildChapterReviewSourceVersion, buildReviewContextVersion } = await import('./reconstructionReviewVersion')
       const aggregate = copy(await stored()) as import('./storyAggregate').StoryAggregate
       aggregate.workspace.candidates[0].status = 'rejected'
       const chapter = aggregate.novel.chapters[0], review = aggregate.workspace.chapterReviews![0]
@@ -1725,10 +1724,6 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
       if (reason === 'semantic') review.semanticChecksPassed = false
       if (reason === 'blocking') review.findings = [{ id: 'blocker', type: 'timeline', severity: 'blocker', title: '时间矛盾',
         explanation: '本章日期错误', chapterId: chapter.id, evidence: [], blocksFinalization: true, status: 'open' }]
-      if (reason === 'length') {
-        chapter.content = '短文。'
-        review.sourceVersionId = buildChapterReviewSourceVersion(chapter.content, buildReviewContextVersion(aggregate.novel, chapter, [], aggregate.workspace.creationDraft))
-      }
       const expected = reason === 'stale-request' ? 'outdated' : review.sourceVersionId
       if (reason === 'stale-review') review.sourceVersionId = 'outdated'
       const before = copy(aggregate)

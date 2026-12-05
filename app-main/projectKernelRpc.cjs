@@ -28,7 +28,7 @@ function createProjectKernelHandler({ root, authorize }) {
         historyCapacity: ['method'], cleanupHistory: ['method', 'token', 'baseRevision'],
         historyRetention: ['method'], previewHistoryRetention: ['method', 'policy', 'pinnedRevisions'],
         confirmHistoryRetention: ['method', 'token', 'baseRevision'],
-        maintainHistory: ['method', 'baseRevision'],
+        maintainHistory: ['method', 'baseRevision', 'prune'],
         restore: ['method', 'baseRevision', 'revision'], location: ['method', 'projectId'], rebuildIndex: ['method', 'projectId'], indexStatus: ['method', 'projectId'],
       }
       if (!Object.prototype.hasOwnProperty.call(keys, request.method)
@@ -53,6 +53,7 @@ function createProjectKernelHandler({ root, authorize }) {
       if (request.method === 'cleanupHistory' && (typeof request.token !== 'string' || !/^[a-f0-9-]{36}$/.test(request.token))) throw new Error('请重新预览容量。')
       if (request.method === 'confirmHistoryRetention' && (typeof request.token !== 'string' || !/^[a-f0-9-]{36}$/.test(request.token))) throw new Error('请重新预览历史保留策略。')
       if (request.method === 'previewHistoryRetention' && (!request.policy || typeof request.policy !== 'object' || Array.isArray(request.policy) || !Array.isArray(request.pinnedRevisions))) throw new Error('历史保留策略格式无效。')
+      if (request.method === 'maintainHistory' && typeof request.prune !== 'boolean') throw new Error('历史维护请求格式无效。')
       if (request.method === 'commit') validateBackup(request.backup)
       const service = await getKernel()
       let value

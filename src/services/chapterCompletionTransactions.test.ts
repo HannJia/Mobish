@@ -137,8 +137,9 @@ describe.each(['sql', 'kernel'] as const)('chapter completion transactions (%s)'
   })
 
 
-  async function prepare() {
+  async function prepare(chapterLengthPolicy = novel.chapterLengthPolicy) {
     await workspace.transactStory(novel.id, aggregate => {
+      aggregate.novel.chapterLengthPolicy = chapterLengthPolicy
       const chapter = aggregate.novel.chapters[0]
       chapter.status = 'writing'
       chapter.summary = '合成章节总结：林澈得到钥匙，离开城门寻找下一条线索。'
@@ -188,6 +189,15 @@ describe.each(['sql', 'kernel'] as const)('chapter completion transactions (%s)'
     expect(context()).toEqual(beforeContext)
     await workspace.completeChapter(novel.id, input)
     expect(writeCount).toBe(writes)
+    expect((await stored()).novel!.chapters[0].status).toBe('finalized')
+  })
+
+  it.each([
+    ['below the minimum', { minWords: 3000, targetWords: 3500, maxWords: 4000 }],
+    ['above the maximum', { minWords: 100, targetWords: 500, maxWords: 1000 }],
+  ] as const)('finalizes when the chapter length is %s', async (_, chapterLengthPolicy) => {
+    const input = await prepare(chapterLengthPolicy)
+    await workspace.completeChapter(novel.id, input)
     expect((await stored()).novel!.chapters[0].status).toBe('finalized')
   })
 

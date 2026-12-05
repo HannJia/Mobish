@@ -28,11 +28,11 @@ it('captures the adapted Canon state with current time, summary, review, accepte
     const contextVersion = buildReviewContextVersion(novel, chapter, [], workspace.getCreationDraft(novel.id),
       workspace.getCanonMutations(novel.id), workspace.getStoryMemories(novel.id))
     const workflow = deriveChapterWorkflow({ chapter, content: chapter.content, contextVersion,
-      lengthPolicy: novel.chapterLengthPolicy, storyTimeKnown: storyTime.known, hasPlan: false,
+      storyTimeKnown: storyTime.known, hasPlan: false,
       latestReview: workspace.getLatestChapterReview(novel.id, chapter.id), findings: [],
       candidates: workspace.getCandidates(novel.id), hasPendingRevision: false })
     expect(workflow.primary).toBe('finalize')
-    for (const key of ['time', 'summary', 'review', 'length', 'saved']) {
+    for (const key of ['time', 'summary', 'review', 'saved']) {
       expect(workflow.gate.find(item => item.key === key)?.state, key).toBe('ok')
     }
     expect(workflow.pendingCandidates).toHaveLength(1)

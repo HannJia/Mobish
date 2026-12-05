@@ -2,7 +2,6 @@ import type { Chapter, Novel } from '@/types/novel'
 import type { CandidateChange, ChapterReview, ReviewFinding } from '@/types/reconstruction'
 import type { StoryImpactReport } from '@/types/storyImpact'
 import { deriveChapterWorkflow, type ChapterWorkflow } from './chapterWorkflow'
-import { resolveChapterLengthPolicy } from '@/services/chapterLength'
 import { projectStoryTime } from '@/services/storyTime'
 import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
@@ -108,7 +107,6 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
       chapter,
       content: chapter.content,
       contextVersion,
-      lengthPolicy: resolveChapterLengthPolicy(input.novel.chapterLengthPolicy),
       hasPlan: hasPlan(input.novel, chapter),
       storyTimeKnown: projectStoryTime(input.novel, chapter).known,
       latestReview: latest,

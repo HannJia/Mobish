@@ -38,8 +38,9 @@ describe('typed project IPC handler', () => {
     { ...delta, projects: {} }, { ...delta, projects: [{ id: 1, novel: {}, workspace: {}, revisions: [] }] },
     { ...delta, projects: [{ id: 'book', novel: {}, workspace: {}, revisions: [], path: 'ignored' }] },
     { ...delta, deletedProjectIds: [1] }, { ...delta, revisionOrder: null }, { ...delta, knowledgeBases: {} }, { ...delta, inspirationSessions: null },
-    { method: 'maintainHistory' }, { method: 'maintainHistory', baseRevision: 1 },
-    { method: 'maintainHistory', baseRevision: null, policy: { keepLatest: 1, keepSince: null } },
+    { method: 'maintainHistory' }, { method: 'maintainHistory', baseRevision: 1, prune: true }, { method: 'maintainHistory', baseRevision: null },
+    { method: 'maintainHistory', baseRevision: null, prune: 'yes' },
+    { method: 'maintainHistory', baseRevision: null, prune: true, policy: { keepLatest: 1, keepSince: null } },
   ])('rejects unsupported or malformed request %j without filesystem effects', async request => {
     expect(await handle(trusted, request)).toMatchObject({ ok: false, error: { code: 'PROJECT_INVALID' } })
     expect(await readdir(root)).toEqual([])
@@ -71,7 +72,7 @@ describe('typed project IPC handler', () => {
     expect(confirmed.ok).toBe(true)
     expect(confirmed.value.revision).not.toBe(committed.value.revision)
     expect((await handle(trusted, { method: 'historyRetention' })).value.policy.keepLatest).toBe(1)
-    expect(await handle(trusted, { method: 'maintainHistory', baseRevision: confirmed.value.revision })).toEqual({
+    expect(await handle(trusted, { method: 'maintainHistory', baseRevision: confirmed.value.revision, prune: true })).toEqual({
       ok: true, value: { revision: confirmed.value.revision, prunedRevisions: 0, removedFiles: 0, removedBytes: 0 },
     })
   })

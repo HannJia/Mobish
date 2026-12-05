@@ -9,7 +9,7 @@ const content = '雨下了一夜。'
 const chapter = (over: Partial<Chapter> = {}): Chapter => ({ id: 'c1', volumeIndex: -1, chapterIndex: 0, title: '一', content, summary: '', wordCount: 6,
   status: 'writing', createdAt: '', updatedAt: '', ...over })
 const input = (over: Partial<ChapterWorkflowInput> = {}): ChapterWorkflowInput => ({
-  chapter: chapter(), content, contextVersion: 'ctx', lengthPolicy: { minWords: 1, targetWords: 5, maxWords: 100 },
+  chapter: chapter(), content, contextVersion: 'ctx',
   hasPlan: true, storyTimeKnown: true, findings: [], candidates: [], hasPendingRevision: false, ...over })
 const review = (over: Partial<ChapterReview> = {}) => ({ id: 'r', chapterId: 'c1', sourceVersionId: buildChapterReviewSourceVersion(content, 'ctx'),
   startedAt: '', deterministicChecksPassed: true, semanticChecksPassed: true, findings: [], candidateChanges: [], status: 'ready_to_finalize', ...over }) as ChapterReview

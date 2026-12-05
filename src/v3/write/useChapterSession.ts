@@ -10,7 +10,6 @@ import { registerDraftSaver, type DraftFlushToken } from '@/services/appLifecycl
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/reconstructionReviewVersion'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { projectStoryTime } from '@/services/storyTime'
-import { resolveChapterLengthPolicy } from '@/services/chapterLength'
 import { deriveChapterWorkflow, type ChapterWorkflow } from '../selectors/chapterWorkflow'
 import type { Chapter, ChapterRevision, Novel } from '@/types/novel'
 import type { EditorDraft } from '@/types/editorRecovery'
@@ -93,7 +92,6 @@ export function useChapterSession(options: ChapterSessionOptions) {
       chapter: c,
       content: stable.value.content,
       contextVersion: contextVersion.value,
-      lengthPolicy: resolveChapterLengthPolicy(novel.value.chapterLengthPolicy),
       hasPlan: hasPlan.value,
       storyTimeKnown: storyTime.value?.known === true,
       latestReview: latestReview.value,

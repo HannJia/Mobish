@@ -92,7 +92,7 @@ beforeEach(() => {
   vi.mocked(saveNovelToDb).mockResolvedValue()
   vi.mocked(saveStoryAggregate).mockResolvedValue()
   const config = useConfigStore()
-  vi.spyOn(config, 'getModelForTask').mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 8000 } as ModelConfig)
+  vi.spyOn(config, 'getModelForTask').mockReturnValue({ id: 'test', modelName: 'test', baseUrl: 'https://relay.example/v1', maxTokens: 8000 } as ModelConfig)
   if (typeof Element.prototype.scrollIntoView === 'undefined') {
     Element.prototype.scrollIntoView = vi.fn()
   }

@@ -111,6 +111,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       if (result.finishReason && result.finishReason !== 'stop') return { status: 'needs_author', message: '生成输出未正常完成（' + result.finishReason + '），已保存候选稿，请先检查后重试。' }
     }
     if (draft!.stage === 'generated') {
+      signal?.throwIfAborted()
       const novel = ensureCurrent(), target = novel.chapters.find(row => row.id === chapter.id)!
       const input = buildChapterReviewInput(novel, target, { knowledge: runtime.getKnowledgeRevisions?.(),
         creationDraft: runtime.getCreationDraft?.(), canonMutations: runtime.getCanonMutations?.(), storyMemories: runtime.getStoryMemories?.() })

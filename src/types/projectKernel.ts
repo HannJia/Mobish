@@ -80,7 +80,7 @@ export type ProjectKernelRequest =
   | { method: 'confirmHistoryRetention'; token: string; baseRevision: string | null }
   | { method: 'historyCapacity' }
   | { method: 'cleanupHistory'; token: string; baseRevision: string | null }
-  | { method: 'maintainHistory'; baseRevision: string | null }
+  | { method: 'maintainHistory'; baseRevision: string | null; prune: boolean }
   | { method: 'restore'; baseRevision: string | null; revision: string }
   | { method: 'location'; projectId: string }
   | { method: 'rebuildIndex'; projectId: string }

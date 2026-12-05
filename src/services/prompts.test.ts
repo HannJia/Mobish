@@ -33,7 +33,12 @@ it('uses the same custom length policy in outline, volume, writing and beat plan
   const store = useNovelStore()
   const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20, settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
   book.chapterLengthPolicy = { minWords: 3000, targetWords: 3500, maxWords: 4000 }
-  for (const prompt of [buildOutlinePrompt(book), buildVolumePlanningPrompt(book), buildChapterPrompt(book, '', '', '', ''), buildChapterWritingPlanPrompt(book, '', '')]) {
+  // 自动写作的篇幅合同：建议写到 max(下限, 0.85×目标)～目标，上限只作参考并在超出时精简一次。
+  const writing = buildChapterPrompt(book, '', '', '', '').map(message => message.content).join('\n')
+  expect(writing).toContain('建议写到 3000～3500 字')
+  expect(writing).toContain('4000 字是参考上限')
+  expect(writing).toContain('先确定章末状态')
+  for (const prompt of [buildOutlinePrompt(book), buildVolumePlanningPrompt(book), buildChapterWritingPlanPrompt(book, '', '')]) {
     const text = prompt.map(message => message.content).join('\n')
     expect(text).toContain('3500')
     expect(text).toContain('3000~4000')
@@ -42,21 +47,20 @@ it('uses the same custom length policy in outline, volume, writing and beat plan
   }
 })
 
-it('reviews with the effective short-chapter policy and deterministic count', () => {
+it('reviews narrative closure without judging the chapter word count', () => {
   setActivePinia(createPinia())
   const store = useNovelStore()
   const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 1, targetWordCountMax: 1, settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
   book.chapterLengthPolicy = { minWords: 100, targetWords: 500, maxWords: 1000 }
   const chapter = { id: 'test-chapter', chapterIndex: 0, volumeIndex: 0, title: '验收', content: '雨。\n'.repeat(243), summary: '', wordCount: 486, status: 'draft' as const, createdAt: '', updatedAt: '' }
   const context = buildReviewContext(book, chapter, chapter.content)
-  expect(context.lengthPolicy).toEqual(book.chapterLengthPolicy)
-  expect(context.chapterWordCount).toBe(486)
+  expect(context).not.toHaveProperty('lengthPolicy')
+  expect(context).not.toHaveProperty('chapterWordCount')
   const prompt = buildContentReviewPrompt(context, 0)[1].content
-  expect(prompt).toContain('目标长度：500 字')
-  expect(prompt).toContain('100~1000 字')
-  expect(prompt).toContain('确定性统计：486 字')
-  expect(prompt).toContain('不得用总字数除以章节数')
-  expect(prompt).toContain('接受范围内不得仅因低于目标而要求扩写')
+  expect(prompt).toContain('篇幅由作者决定。不评价字数')
+  expect(prompt).toContain('结尾是否收束按剧情判断')
+  expect(prompt).not.toContain('篇幅政策')
+  expect(prompt).not.toContain('确定性统计')
   expect(prompt).toContain('整份报告尽量控制在 1600 个中文字符以内')
   expect(prompt).toContain('不要输出思考过程、推理草稿、分析草稿')
   expect(prompt).toContain('正文却出现相反的持有/位置状态')
@@ -122,7 +126,7 @@ describe('章节结尾 Prompt', () => {
     }
     const content = buildChapterEndingContinuationPrompt('他抬起手。', check)[1].content
     expect(content).toContain('导航尚未启动')
-    expect(content).toContain('约 150~400 字')
-    expect(content).toContain('不开启新场景')
+    expect(content).toContain('只补完当前未完成的动作、对话或决定，并自然收束本章；不开启新场景或新冲突')
+    expect(content).not.toContain('150~400 字')
   })
 })

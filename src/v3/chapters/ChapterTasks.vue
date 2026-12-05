@@ -226,6 +226,7 @@ import { useNovelStore } from '@/stores/novel'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { useConfigStore } from '@/stores/config'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import AutonomousDraftPanel from '@/components/AutonomousDraftPanel.vue'
 import { requestCoveredContentReview } from '@/services/chapterReview'
@@ -685,8 +686,10 @@ async function saveSummary(chapterId: string) {
   finally { summarySaving.value = false }
 }
 
-function addNewChapter() {
-  const chapter = novelStore.addChapter(novelId.value, {})
+async function addNewChapter() {
+  const id = novelId.value
+  try { await ensureWorkspace(id) } catch (error) { message.error('故事工作区读取失败：' + String(error)); return }
+  const chapter = novelStore.addChapter(id, newChapterDefaults(novelStore.getNovel(id)!, reconstructionStore.getCreationDraft(id)))
   if (chapter) {
     message.success('章节已创建')
     router.push(`/write/${novelId.value}/${chapter.id}`)

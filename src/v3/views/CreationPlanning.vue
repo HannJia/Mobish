@@ -148,6 +148,7 @@ import { applyOpeningCanonSeed, buildOpeningCanonSeedPreview } from '@/services/
 import VolumeOutline, { type VolumePlannerSummaryState } from '@/v3/planning/VolumePlanner.vue'
 import V3Icon from '../components/V3Icon.vue'
 import type { Chapter } from '@/types/novel'
+import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
 const novel = computed(() => novels.getNovel(String(route.params.novelId)))
@@ -264,11 +265,8 @@ async function startWriting() {
   try {
     let first: Chapter | undefined = [...n.chapters].sort((a, b) => a.chapterIndex - b.chapterIndex)[0]
     if (!first) {
-      const plan = plans.value.find(row => row.targetChapterStart === 0)
-      const approvedPlan = draft.chapterPlans.find(row => row.id === 'chapter-plan:' + plan?.id)
-      const volume = n.volumes.find(row => 'volume:' + row.id === approvedPlan?.volumeId)
-        || [...n.volumes].sort((a, b) => a.volumeIndex - b.volumeIndex)[0]
-      first = novels.addChapter(n.id, { title: plan?.title || '第一章', volumeIndex: volume?.volumeIndex ?? 0 }) || undefined
+      const firstVolume = [...n.volumes].sort((a, b) => a.volumeIndex - b.volumeIndex)[0]
+      first = novels.addChapter(n.id, { title: '第一章', volumeIndex: firstVolume?.volumeIndex ?? 0, ...newChapterDefaults(n, draft) }) || undefined
     }
     if (!first) throw new Error('章节未能创建，请重试。')
     await novels.saveNovelNow(n.id)

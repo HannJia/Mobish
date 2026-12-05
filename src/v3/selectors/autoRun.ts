@@ -89,14 +89,16 @@ export function derivePipeline(novel: Novel, run: AiRun | undefined, limit = 8):
     }
     if (draft) {
       const words = draft.content.replace(/\s+/g, '').length
+      const excess = words - resolveChapterLengthPolicy(novel.chapterLengthPolicy).maxWords
+      const lengthNote = excess > 0 ? `超出字数上限 ${excess.toLocaleString()} 字` : ''
       const findings = draft.review?.findings.length ?? null
       if (draft.status === 'accepted') return { ...blank, stage: 'accepted', stageLabel: '已写入正文', steps: ['done', 'done', 'done', 'done', 'done'], draftWords: words, findingCount: findings, note: '' }
       if (draft.status === 'rejected') return { ...blank, stage: 'rejected', stageLabel: '已拒绝', steps: ['done', 'done', 'done', 'done', ''], draftWords: words, findingCount: findings, note: '候选稿已被拒绝' }
-      if (draft.stage === 'generated') return { ...blank, stage: 'reviewing', stageLabel: '待审校', steps: ['done', 'done', 'current', '', ''], draftWords: words, findingCount: null, note: '' }
+      if (draft.stage === 'generated') return { ...blank, stage: 'reviewing', stageLabel: '待审校', steps: ['done', 'done', 'current', '', ''], draftWords: words, findingCount: null, note: lengthNote }
       const blocked = point?.chapterIndex === chapter.chapterIndex && point.phase === 'review-needs-author'
       // 未被阻塞时不再加阶段标签：“候选稿 · N 字”和“等你确认”已经说明了状态。
       return { ...blank, stage: 'waiting_author', stageLabel: blocked ? '审校待处理' : '', steps: ['done', 'done', 'done', 'done', 'waiting'], draftWords: words, findingCount: findings,
-        note: draft.analysisError ? '故事变化提取未完成' : '' }
+        note: draft.analysisError ? '故事变化提取未完成' : lengthNote }
     }
     if (chapter.content.trim()) return { ...blank, stage: 'existing', stageLabel: '已有正文', steps: [outline, '', '', '', ''], note: '自动任务不会覆盖已有正文' }
     const active = run.status === 'running' && point?.chapterIndex === chapter.chapterIndex && point.phase === 'started'

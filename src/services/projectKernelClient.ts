@@ -286,10 +286,11 @@ export async function confirmKernelHistoryRetention(token: string, baseRevision:
     return result
   })
 }
-export async function maintainKernelHistory(): Promise<ProjectHistoryMaintenanceResult> {
+/** prune=false 时只把旧的提交标记打包（不删任何版本），作者关闭自动清理时也照常执行。 */
+export async function maintainKernelHistory(prune: boolean): Promise<ProjectHistoryMaintenanceResult> {
   return serialize(async () => {
     assertReady()
-    const result = await invoke<ProjectHistoryMaintenanceResult>({ method: 'maintainHistory', baseRevision: library!.revision })
+    const result = await invoke<ProjectHistoryMaintenanceResult>({ method: 'maintainHistory', baseRevision: library!.revision, prune })
     library = { ...library!, revision: result.revision }
     return result
   })

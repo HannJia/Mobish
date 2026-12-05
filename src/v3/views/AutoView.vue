@@ -39,7 +39,7 @@
                     :value="lengthInputs.maxWords" @input="updateLengthInput('maxWords', $event)" />
                 </label>
               </div>
-              <p class="length-help">目标用于生成指引，范围用于定稿检查；正文不会按字数硬截断。</p>
+              <p class="length-help">只用于自动写作：按目标安排篇幅，保证结尾完整，不会截断正文；超出上限的章节会在运行中心标出。写作台自己写的章节不受字数限制。</p>
               <p v-if="lengthPolicyIssue" class="length-issue" role="status">{{ lengthPolicyIssue }}</p>
               <div class="length-actions">
                 <button class="m-btn" type="submit" :disabled="!canSaveLengthPolicy || lengthSaving">{{ lengthSaving ? '保存中…' : '保存篇幅' }}</button>

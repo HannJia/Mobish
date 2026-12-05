@@ -15,7 +15,6 @@ import { requestCoveredContentReview } from '@/services/chapterReview'
 import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import { requestChapterMetadata } from '@/services/chapterMetadata'
 import { captureChapterAnalysisBaseline } from '@/services/chapterAnalysisTransactions'
-import { inspectChapterLength, resolveChapterLengthPolicy } from '@/services/chapterLength'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { projectStoryTime } from '@/services/storyTime'
 import { syncSemanticIndexForNovel } from '@/services/semanticIndex'
@@ -224,9 +223,6 @@ export function useChapterAi(options: ChapterAiOptions) {
     completeBusy.value = true; error.value = ''; statusText.value = '正在完成本章…'
     try {
       await session.saveNow()
-      const policy = resolveChapterLengthPolicy(novel.chapterLengthPolicy)
-      const length = inspectChapterLength(session.content.value, policy)
-      if (length.status !== 'within') throw new Error(length.status === 'short' ? `正文还差 ${length.deficit} 字。` : `正文超出篇幅上限 ${length.excess} 字。`)
       const time = projectStoryTime(novel, { ...chapter, content: session.content.value })
       if (!time.known) throw new Error('请先确认本章经过的故事天数。')
       const latestNovel = session.novel.value, latestChapter = session.chapter.value

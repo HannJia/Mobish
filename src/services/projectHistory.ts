@@ -25,8 +25,7 @@ export function scheduleHistoryMaintenance(): void {
   const maintain = async () => {
     scheduled = false
     try {
-      if (localStorage.getItem(HISTORY_AUTO_CLEANUP_KEY) === 'off') return
-      const result = await maintainKernelHistory()
+      const result = await maintainKernelHistory(localStorage.getItem(HISTORY_AUTO_CLEANUP_KEY) !== 'off')
       if (result.reclaimError) console.warn('历史清理失败', result.reclaimError)
     } catch (error) { console.warn('历史清理失败', error) }
   }

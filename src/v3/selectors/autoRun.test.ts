@@ -32,6 +32,12 @@ describe('derivePipeline', () => {
     expect(rows[2].stageLabel).toBe('需先确认章纲')
   })
 
+  it('marks a candidate that exceeds the length ceiling without blocking it', () => {
+    const rows = derivePipeline(book, run({ chapterDrafts: [draft(0, { content: '字'.repeat(6600) }), draft(1, { stage: 'generated', content: '字'.repeat(6500) })] }))
+    expect(rows[0]).toMatchObject({ stage: 'waiting_author', note: '超出字数上限 100 字' })
+    expect(rows[1]).toMatchObject({ stage: 'reviewing', note: '' })
+  })
+
   it('shows generation only for the chapter the run is actually processing', () => {
     const rows = derivePipeline(book, run({ checkpoint: 'chapter-1:started' }))
     expect(rows[1]).toMatchObject({ stage: 'writing', stageLabel: '生成中' })

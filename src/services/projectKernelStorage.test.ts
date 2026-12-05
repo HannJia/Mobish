@@ -28,7 +28,8 @@ interface Kernel {
   historyRetention(): Promise<{ supported: boolean; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; fingerprint: string; limitations: string[] }>
   previewHistoryRetention(input: { policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[] }): Promise<{ token: string; baseRevision: string | null; fingerprint: string; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; prunedRevisions: string[]; archiveSources: unknown[] }>
   confirmHistoryRetention(input: { token: string; baseRevision: string | null }): Promise<{ revision: string | null; backup: ProjectBackup | null; sync: Sync; policy: { keepLatest: number | null; keepSince: string | null }; pinnedRevisions: string[]; prunedRevisions: string[] }>
-  maintainHistory(input: { baseRevision: string | null }): Promise<ProjectHistoryMaintenanceResult>
+  maintainHistory(input: { baseRevision: string | null; prune: boolean }): Promise<ProjectHistoryMaintenanceResult>
+  historyCapacity(): Promise<{ reclaimableFiles: number; reclaimableBytes: number }>
   checkpoint(input: { baseRevision: string | null; novelId: string }): Promise<Snapshot>
   readSnapshot(input: { revision: string }): Promise<ProjectBackup>
   historyRuns(input: { projectId: string; baseRevision: string | null; cursor: number }): Promise<{ projectId: string; baseRevision: string | null; nextCursor: number | null; source: { runs: any[] } | null }>
@@ -89,6 +90,13 @@ async function latestMarker() {
   const name = names[names.length - 1]
   const filename = path.join(root, 'commits', name)
   return { filename, marker: JSON.parse(await readFile(filename, 'utf8')) }
+}
+async function readCommitPack() {
+  const commits = path.join(root, 'commits')
+  const name = (await readdir(commits)).find(name => name.startsWith('pack-'))!
+  const filename = path.join(commits, name)
+  const data = await readFile(filename, 'utf8')
+  return { filename, data, pack: JSON.parse(data) as { markers: Array<{ name: string; data: string }> } }
 }
 async function replaceMarker(filename: string, marker: unknown) {
   const data = JSON.stringify(marker)
@@ -160,6 +168,89 @@ afterEach(async () => {
 })
 
 describe('main-process project kernel on real files', () => {
+  it('packs older markers without pruning and removes duplicates on the next pass', async () => {
+    const backup = fixture(), kernel = await open()
+    const commits = path.join(root, 'commits'), novel = backup.novels[0]
+    const delta = { exportedAt: backup.exportedAt, projects: [], deletedProjectIds: [],
+      revisionOrder: backup.chapterRevisions.map(row => row.id) }
+    vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'))
+    try {
+      const first = await kernel.commit({ baseRevision: null, backup })
+      const firstRevision = first.revision!
+      const duplicate = path.join(commits, firstRevision + '.json')
+      const raw = await readFile(duplicate)
+      novel.chapters[0].content += '当前正文'
+      let { revision } = await kernel.commitDelta({ ...delta, baseRevision: firstRevision, projects: [projectReplacement(backup, novel.id)] })
+      for (let index = 2; index < 300; index++) {
+        ({ revision } = await kernel.commitDelta({ ...delta, baseRevision: revision }))
+      }
+
+      vi.setSystemTime(new Date('2026-07-01T00:00:00.000Z'))
+      const before = await kernel.read()
+      const history = await kernel.history()
+      expect(history).toHaveLength(300)
+      const request = { baseRevision: revision, prune: false }
+      const result = { revision, prunedRevisions: 0, removedFiles: 0, removedBytes: 0 }
+      await expect(kernel.maintainHistory(request)).resolves.toEqual(result)
+      const files = await readdir(commits)
+      const packs = files.filter(name => name.startsWith('pack-'))
+      expect(packs).toHaveLength(1)
+      expect(files).toHaveLength(301)
+
+      const reopened = await open()
+      await expect(reopened.historyCapacity()).resolves.toMatchObject({ reclaimableFiles: 0, reclaimableBytes: 0 })
+      const ledger = { projectId: novel.id, baseRevision: revision }
+      await expect(reopened.historyRuns({ ...ledger, cursor: 0 })).resolves.toMatchObject({ source: { revision: firstRevision }, nextCursor: 1 })
+      await expect(reopened.maintainHistory(request)).resolves.toEqual(result)
+      expect((await readdir(commits)).sort()).toEqual([revision + '.json', packs[0]].sort())
+      await expect(reopened.historyRuns({ ...ledger, cursor: 1 })).resolves.toMatchObject({ source: { revision }, nextCursor: null })
+
+      const cold = await open()
+      await expect(cold.read()).resolves.toEqual(before)
+      await expect(cold.history()).resolves.toEqual(history)
+      const historical = await cold.readSnapshot({ revision: firstRevision })
+      expect(historical).toEqual(first.backup)
+      await writeFile(duplicate, raw)
+      await expect(cold.read()).resolves.toEqual(before)
+      await expect(cold.historyCapacity()).resolves.toMatchObject({ reclaimableFiles: 0, reclaimableBytes: 0 })
+      await expect(cold.maintainHistory(request)).resolves.toEqual(result)
+      await expect(readFile(duplicate)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      const next = await cold.commitDelta({ ...delta, baseRevision: revision })
+      expect(next.revision.slice(0, 16)).toBe('0000000000000301')
+    } finally { vi.useRealTimers() }
+  }, 60_000)
+
+  it('rejects a damaged or missing commit pack and checks the pack before deleting duplicates', async () => {
+    const backup = fixture(), kernel = await open()
+    const first = await kernel.commit({ baseRevision: null, backup })
+    let revision = first.revision!
+    const delta = { exportedAt: backup.exportedAt, projects: [], deletedProjectIds: [],
+      revisionOrder: backup.chapterRevisions.map(row => row.id) }
+    for (let index = 1; index < 128; index++) {
+      ({ revision } = await kernel.commitDelta({ ...delta, baseRevision: revision }))
+    }
+    const request = { baseRevision: revision, prune: false }
+    await kernel.maintainHistory(request)
+    const { filename, data, pack } = await readCommitPack()
+    await writeFile(filename, data + ' ')
+    await expect(open()).rejects.toThrow('Source checksum mismatch: commits/pack-')
+    await expect(kernel.maintainHistory(request)).rejects.toThrow('Source checksum mismatch: commits/pack-')
+    await expect(readFile(path.join(path.dirname(filename), first.revision + '.json'))).resolves.toBeInstanceOf(Buffer)
+    await writeFile(filename, data)
+    await kernel.maintainHistory(request)
+
+    const member = pack.markers[0]
+    member.data = Buffer.concat([Buffer.from(member.data, 'base64'), Buffer.from(' ')]).toString('base64')
+    const changed = JSON.stringify(pack)
+    const changedFilename = filename.slice(0, -69) + sha(changed) + '.json'
+    await rename(filename, changedFilename)
+    await writeFile(changedFilename, changed)
+    await expect(open()).rejects.toThrow('Source checksum mismatch: commits/' + first.revision + '.json')
+    await unlink(changedFilename)
+    await expect(open()).rejects.toThrow('Broken commit chain')
+  }, 60_000)
+
   it('automatically prunes old saves, retains protected versions and reclaims only their exclusive files', async () => {
     const backup = fixture(), kernel = await open()
     const novel = backup.novels[0]
@@ -195,7 +286,7 @@ describe('main-process project kernel on real files', () => {
         }
       }
       vi.setSystemTime(new Date('2026-07-01T00:00:00.000Z'))
-      const result = await kernel.maintainHistory({ baseRevision: revision })
+      const result = await kernel.maintainHistory({ baseRevision: revision, prune: true })
       expect(result).toMatchObject({ revision: expect.any(String), prunedRevisions: 59 })
       expect(result.removedFiles).toBeGreaterThan(0)
       expect(result.removedBytes).toBeGreaterThan(0)
@@ -206,7 +297,9 @@ describe('main-process project kernel on real files', () => {
       await expect(kernel.restore({ baseRevision: result.revision, revision: revisions[0] })).rejects.toThrow('已由作者确认裁剪')
       await expect(kernel.readSnapshot({ revision: revisions[0] })).rejects.toThrow('已由作者确认裁剪')
 
-      const firstMarker = JSON.parse(await readFile(path.join(root, 'commits', revisions[0] + '.json'), 'utf8'))
+      const { pack } = await readCommitPack()
+      const member = pack.markers.find(row => row.name === revisions[0])!
+      const firstMarker = JSON.parse(Buffer.from(member.data, 'base64').toString('utf8'))
       const [pruned, shared] = firstMarker.projects
       const snapshot = path.join(root, 'projects', pruned.key, 'snapshots', pruned.snapshot)
       for (const file of ['manifest.json', 'project.json', 'workspace.json', 'revisions.json']) {
@@ -220,10 +313,10 @@ describe('main-process project kernel on real files', () => {
       expect(await reopened.read()).toMatchObject({ revision: result.revision, backup })
       const page = await reopened.historyRuns({ projectId: novel.id, baseRevision: result.revision, cursor: 0 })
       expect(page.source?.runs[0].requests[0].id).toBe('auto-retention-request')
-      expect(await reopened.maintainHistory({ baseRevision: result.revision })).toEqual({
+      expect(await reopened.maintainHistory({ baseRevision: result.revision, prune: true })).toEqual({
         revision: result.revision, prunedRevisions: 0, removedFiles: 0, removedBytes: 0,
       })
-      await expect(kernel.maintainHistory({ baseRevision: revision })).rejects.toMatchObject({ code: 'PROJECT_CONFLICT' })
+      await expect(kernel.maintainHistory({ baseRevision: revision, prune: true })).rejects.toMatchObject({ code: 'PROJECT_CONFLICT' })
     } finally { vi.useRealTimers() }
   }, 60_000)
 
@@ -237,7 +330,7 @@ describe('main-process project kernel on real files', () => {
     const second = await b.commit({ baseRevision: first.revision, backup: changed })
     const preview = await b.previewHistoryRetention({ policy: { keepLatest: 1, keepSince: null }, pinnedRevisions: [] })
     const decision = await b.confirmHistoryRetention({ token: preview.token, baseRevision: second.revision })
-    expect(await b.maintainHistory({ baseRevision: decision.revision })).toMatchObject({ revision: decision.revision, prunedRevisions: 0 })
+    expect(await b.maintainHistory({ baseRevision: decision.revision, prune: true })).toMatchObject({ revision: decision.revision, prunedRevisions: 0 })
     await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
     const restored = method === 'commit' ? await a.commit({ baseRevision: decision.revision, backup })
       : await a.commitDelta({ baseRevision: decision.revision!, exportedAt: backup.exportedAt,

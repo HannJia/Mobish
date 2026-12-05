@@ -86,7 +86,7 @@ export const GUIDE_SCENES: Record<GuideSceneId, GuideStepDef[]> = {
     { id: 'write.review', title: '发起全章审校', body: '写完一段或整章后点「全章审校」，检查设定、时间线与人物认知是否一致。' },
     { id: 'write.margin', fallbackAnchor: 'write.margin.desk', title: '查看页边朱批', body: '点页边朱批核对原句与修改建议，也可以在案头「审校」逐条处理。' },
     { id: 'write.candidate', fallbackAnchor: 'write.candidate.desk', title: '处理修订候选', body: 'AI 生成的改写先放在候选里，可对比后选择采纳、换一版或暂存。' },
-    { id: 'write.finalize', title: '定稿核对与入典', body: '点「核对」先检查篇幅、审校和待确认变化；「采纳入正文」改稿，「采纳入典」确认故事事实。' },
+    { id: 'write.finalize', title: '定稿核对与入典', body: '点「核对」先检查审校和待确认变化；「采纳入正文」改稿，「采纳入典」确认故事事实。' },
   ]),
   plan: guideSteps('plan', '/plan/', [
     { id: 'plan.chapters', title: '编辑分卷与章纲', body: '从「规划工作台」进入，可以调整章纲、目标与故事推进节奏。' },

@@ -198,10 +198,19 @@ export function buildChapterPrompt(
   const existingWordCount = countNovelWords(existingContent || '')
   const remainingWords = Math.max(0, lengthPolicy.targetWords - existingWordCount)
   const isContinuation = existingWordCount > 50
+  const suggestedMinWords = Math.max(lengthPolicy.minWords, Math.ceil(0.85 * lengthPolicy.targetWords))
 
   const system = `你是一位网文写手，正在创作长篇小说《${novel.title}》。
 
-${chapterLengthPrompt(lengthPolicy)}
+${isContinuation ? chapterLengthPrompt(lengthPolicy) : `【自动写作篇幅合同】
+- 目标 ${lengthPolicy.targetWords} 字，建议写到 ${suggestedMinWords}～${lengthPolicy.targetWords} 字。
+- ${lengthPolicy.maxWords} 字是参考上限，为完成当前情节可以略超，但不要明显超出。
+- 不得为凑字数增加无关内容。字数按去掉空白后的 UTF-16 单位统计，含标点。
+
+【本章节拍规划】
+- 先在心里规划，只输出正文。区分前文已完成的事和本章必须发生的事件，以【本章章节计划】中的 requiredEvents、目标和结束状态为准。章纲较薄时依据卷规划和事实卡。
+- 为每个必做事件安排行动和结果。先确定章末状态，再按目标字数分配篇幅，给结尾留出余量。
+- 篇幅紧张时减少场景切换，压缩过渡、描写和重复反应，保留所有必做事件。接近目标时推进到既定结尾。`}
 【章节收束原则】接近目标 ${lengthPolicy.targetWords} 字时主动收束当前场景，不得为了凑字开启新场景或新冲突。不得在动作、对话、决定或场景目标尚未产生结果时停笔；先完成当前剧情节拍，再结束本章。${isContinuation ? `当前本章已写 ${existingWordCount} 字，请只续写完成本章节拍所需的内容。` : ''}
 
 【写作风格要求】
@@ -215,7 +224,7 @@ ${formatStyle(novel)}`
       wordRequirement = `1. 本章已有 ${existingWordCount} 字，建议再写约 **${remainingWords} 字**并自然收束。请根据当前剧情节拍决定准确停点，不得因达到字数而强行截断`
     }
   } else {
-    wordRequirement = `1. 目标长度为 **${lengthPolicy.targetWords} 字**，允许 ${lengthPolicy.minWords}~${lengthPolicy.maxWords} 字；接近目标起主动收束当前场景，不要开启新场景或新冲突`
+    wordRequirement = `1. 目标 **${lengthPolicy.targetWords} 字**，建议写到 ${suggestedMinWords}～${lengthPolicy.targetWords} 字。${lengthPolicy.maxWords} 字是参考上限，为完成当前情节可以略超，但不要明显超出。不得为凑字数增加无关内容，接近目标时推进到既定结尾`
   }
 
   const continuationContext = isContinuation
@@ -330,10 +339,10 @@ ${factCard ? `【本章事实卡】\n${factCard}\n` : ''}
 ${chapterContent.slice(-1800)}
 
 【续写要求】
-1. 只输出需要追加在原文后的正文，约 150~400 字，不得重复原文。
-2. 完成上述未完成事项，让当前动作、对话、决定或场景目标产生明确结果。
-3. 可以在结果之上留下新悬念，但不能再停在“正要做、尚未答、即将开始”的位置。
-4. 不开启新场景，不引入重大新人物、能力、道具或世界规则。
+1. 只输出需要追加在原文后的正文，不得重复原文。
+2. 只补完当前未完成的动作、对话或决定，并自然收束本章；不开启新场景或新冲突。
+3. 当前动作、对话、决定或场景目标须产生明确结果。可以在结果之上留下新悬念，但不能再停在“正要做、尚未答、即将开始”的位置。
+4. 不引入重大新人物、能力、道具或世界规则。
 5. 最后一句必须完整自然，不输出章节标题、分析、说明或 Markdown。`,
     },
   ]
@@ -612,10 +621,8 @@ ${reviewContext.outline}
 ======== 本章章节计划 ========
 ${reviewContext.chapterGuidance}
 
-======== 当前生效的单章篇幅政策 ========
-${reviewContext.lengthPolicy ? chapterLengthPrompt(reviewContext.lengthPolicy) : '未提供单章篇幅政策，不得自行推导字数门槛。'}
-${reviewContext.chapterWordCount !== undefined ? `完整正文的确定性统计：${reviewContext.chapterWordCount} 字；分段审核时该数字仍指整章，不是当前片段。` : ''}
-上述单章政策优先于全书总字数、预计章节数和大纲中的篇幅估算。不得用总字数除以章节数另设门槛，也不得自行估算正文长度推翻确定性统计。目标是参考值，接受范围内不得仅因低于目标而要求扩写；叙事节奏问题必须另给正文证据。
+======== 篇幅 ========
+篇幅由作者决定。不评价字数，不因字数多少提出问题或修改建议；大纲、契约中的字数估算也不作为审校依据。结尾是否收束按剧情判断：动作、对话、决定或场景目标没有结果、关键事件漏写或被强行中断时，必须引用正文证据。
 
 ======== 近期事件记录 ========
 ${reviewContext.recentEvents}

@@ -8,6 +8,14 @@ import type { ReviewContext } from './context'
 import { useConfigStore, type ModelConfig } from '@/stores/config'
 import { materializeReviewContexts } from './reviewContextPlan'
 
+/**
+ * DeepSeek 官方接口审校时默认先思考：实测一段 3,200 字的审校推理用掉 4,000–7,000 Token，
+ * 报告本身约 1,000 Token，4096 的上限会把报告截断。审校保留思考，只给这类请求留足额度（实测接受 32768）。
+ */
+export function reviewOutputTokens(model: Pick<ModelConfig, 'baseUrl' | 'maxTokens'>): number {
+  return new URL(model.baseUrl).hostname.toLowerCase() === 'api.deepseek.com' ? Math.max(model.maxTokens, 32768) : model.maxTokens
+}
+
 export async function requestCoveredContentReview(options: {
   source: string
   chapterIndex: number
@@ -39,6 +47,7 @@ export async function requestCoveredContentReview(options: {
     options.ensureCurrent()
     if (getBinding() !== binding) throw new Error('审校设定、模型或规则已变化，未采用旧版本的分段审校')
   }
+  const effectiveMaxTokens = reviewOutputTokens(options.model)
   const result = await requestChapterReviewWithCoverage(options.source, async (part, kind, facts) => {
     options.signal?.throwIfAborted()
     ensureCurrent()
@@ -52,7 +61,7 @@ export async function requestCoveredContentReview(options: {
     for (let attempt = 0; attempt < 2; attempt++) {
       let report = ''
       const result = await callAI({
-        model: options.model, skillTask: 'review', messages, stream: true,
+        model: options.model, skillTask: 'review', messages, stream: true, maxTokens: effectiveMaxTokens,
         taskName: kind === 'global' ? '内容审查（全章关系复核）' : part.total > 1 ? `内容审查（分段 ${part.index + 1}/${part.total}）` : attempt ? '内容审查（重试）' : '内容审查',
         signal: options.signal, noAutomaticRetry: true, activityParentId: options.activityParentId,
         requestLifecycle: options.requestLifecycle, idleTimeoutMs: options.idleTimeoutMs,
@@ -63,9 +72,15 @@ export async function requestCoveredContentReview(options: {
       })
       options.signal?.throwIfAborted()
       ensureCurrent()
+      if (result.finishReason === 'length') {
+        const scope = kind === 'global' ? '全章关系复核' : part.total > 1 ? `第 ${part.index + 1} 段` : '本章'
+        const guidance = Number.isFinite(effectiveMaxTokens) && effectiveMaxTokens >= 16384
+          ? `本次审校输出上限已为 ${effectiveMaxTokens} Token，请在模型设置中把审校模型的「最大输出 Token 数」调到高于 ${effectiveMaxTokens}`
+          : '请在模型设置中把审校模型的「最大输出 Token 数」调到 16384 以上'
+        throw new Error(`${scope}的审校报告没有写完，本章审校尚未完成，正文已保留。${guidance}，或更换审校模型，然后重新审校。`)
+      }
       if (result.finishReason && result.finishReason !== 'stop') {
-        const reason = result.finishReason === 'length' ? '达到输出上限（length）'
-          : result.finishReason === 'content_filter' ? '供应商内容过滤（content_filter）'
+        const reason = result.finishReason === 'content_filter' ? '供应商内容过滤（content_filter）'
             : result.finishReason === 'client_stop' ? '本次请求被停止（client_stop）'
               : '供应商返回了非正常结束标记'
         const output = result.usage?.completion_tokens

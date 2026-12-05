@@ -6,7 +6,6 @@ import { storyDecisionSourceVersion, finalizeStoryChapter } from './storyDecisio
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { canFinalizeChapter } from './reconstructionReview'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
-import { inspectChapterLength, resolveChapterLengthPolicy } from './chapterLength'
 import { getChapterSummaryStatus } from './derivedSources'
 import { captureChapterAnalysisBaseline } from './chapterAnalysisTransactions'
 import { captureDataClockBaseline, confirmStoryTimeRelative, queueDataPanelAutomation } from './dataPanelTransactions'
@@ -62,7 +61,6 @@ export function commitChapterCompletion(aggregate: StoryAggregate, input: Chapte
     || chapter.contentReviewSignature !== signature || !isReviewCoverageComplete(chapter.contentReviewCoverage, signature, chapter.content)) {
     throw new Error('章节审校未通过或已过期，请重新审校。')
   }
-  if (inspectChapterLength(chapter.content, resolveChapterLengthPolicy(novel.chapterLengthPolicy)).status !== 'within') throw new Error('章节篇幅尚未达标。')
   const contentVersion = buildAnalysisSourceVersionId(chapter.content)
   const pending = workspace.candidates.filter(row => row.chapterId === chapter.id
     && (!row.sourceVersionId || row.sourceVersionId === contentVersion) && ['proposed', 'deferred'].includes(row.status)).length

@@ -6,7 +6,6 @@ import type { CharacterMemoryAuthorDecision } from '@/types/characterMemory'
 import { assertRepeatedCharacterMemoryDecision } from './characterMemoryIdentity'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { buildReviewContextVersion, buildChapterReviewSourceVersion, type ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
-import { inspectChapterLength, resolveChapterLengthPolicy } from './chapterLength'
 import { getApprovedPlanning } from './reconstructionPlanning'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './storyImpactTransactions'
@@ -180,7 +179,6 @@ export function finalizeStoryChapter(aggregate: StoryAggregate, chapterId: strin
   const findings = new Map<string, ReviewFinding>(review.findings.map(finding => [finding.id, finding]))
   for (const finding of workspace.reviewFindings.filter(finding => finding.chapterId === chapterId)) findings.set(finding.id, finding)
   if (!canFinalizeChapter({ ...review, findings: [...findings.values()] }, currentVersion)) throw new Error('章节审校尚未通过，或仍有阻塞问题未处理。')
-  if (inspectChapterLength(chapter.content, resolveChapterLengthPolicy(novel.chapterLengthPolicy)).status !== 'within') throw new Error('章节篇幅尚未达标，不能定稿。')
   const contentVersion = buildAnalysisSourceVersionId(chapter.content)
   const candidates = workspace.candidates.filter(candidate => candidate.chapterId === chapterId
     && (!candidate.sourceVersionId || candidate.sourceVersionId === contentVersion))

@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { requestCoveredContentReview } from './chapterReview'
+import { requestCoveredContentReview, reviewOutputTokens } from './chapterReview'
 import type { AiRequestLifecycle } from './ai'
 import type { ModelConfig } from '@/stores/config'
 import type { ReviewContext } from './context'
 import type { ReviewCoverage } from './chapterReviewCoverage'
 
 const pass = '## 审核结论\n总体判断：可通过\n必改数量：0\n## 必改问题\n无'
-const model = { id: 'review', modelName: 'review' } as ModelConfig
+const model = { id: 'review', modelName: 'review', baseUrl: 'https://relay.example/v1' } as ModelConfig
 const lifecycle: AiRequestLifecycle = { beforeRequest: vi.fn(async () => undefined), afterRequest: vi.fn(async () => undefined) }
 
 vi.mock('./ai', () => ({
@@ -37,6 +37,17 @@ beforeEach(() => {
 })
 
 describe('covered content review request lifecycle forwarding', () => {
+  it('leaves room for DeepSeek official reasoning and keeps other models at their configured limit', () => {
+    expect(reviewOutputTokens({ baseUrl: 'https://api.deepseek.com', maxTokens: 4096 })).toBe(32768)
+    expect(reviewOutputTokens({ baseUrl: 'https://api.deepseek.com/v1', maxTokens: 65536 })).toBe(65536)
+    expect(reviewOutputTokens({ baseUrl: 'https://relay.example/v1', maxTokens: 4096 })).toBe(4096)
+  })
+
+  it('names the truncated segment in a multi-part review', async () => {
+    vi.mocked(callAI).mockImplementationOnce(async () => ({ content: pass, finishReason: 'length' }))
+    await expect(requestCoveredContentReview(reviewOptions('甲'.repeat(6500)))).rejects.toThrow('第 1 段的审校报告没有写完')
+  })
+
   it('explains a truncated response and retains partial text without retrying or checkpointing it', async () => {
     vi.mocked(callAI).mockImplementationOnce(async request => {
       request.onChunk?.(pass)
@@ -45,10 +56,25 @@ describe('covered content review request lifecycle forwarding', () => {
     const partial = vi.fn(), save = vi.fn()
     await expect(requestCoveredContentReview({ ...reviewOptions('正文'), model: { ...model, maxTokens: 1024 },
       onChunk: partial, onCheckpoint: save,
-    })).rejects.toThrow('达到输出上限（length）；已输出 1024 Token；设置上限 1024 Token')
+    })).rejects.toThrow('本章的审校报告没有写完，本章审校尚未完成，正文已保留。请在模型设置中把审校模型的「最大输出 Token 数」调到 16384 以上')
     expect(partial).toHaveBeenCalledWith(pass)
     expect(save).not.toHaveBeenCalled()
     expect(callAI).toHaveBeenCalledOnce()
+  })
+
+  it('reports the effective DeepSeek output limit when the review is truncated', async () => {
+    vi.mocked(callAI).mockImplementationOnce(async () => ({ content: pass, finishReason: 'length' }))
+    await expect(requestCoveredContentReview({ ...reviewOptions('正文'),
+      model: { ...model, baseUrl: 'https://api.deepseek.com', maxTokens: 4096 },
+    })).rejects.toThrow('本次审校输出上限已为 32768 Token，请在模型设置中把审校模型的「最大输出 Token 数」调到高于 32768')
+    expect(vi.mocked(callAI).mock.calls[0][0].maxTokens).toBe(32768)
+  })
+
+  it('reports when the configured output limit is already 16384', async () => {
+    vi.mocked(callAI).mockImplementationOnce(async () => ({ content: pass, finishReason: 'length' }))
+    await expect(requestCoveredContentReview({ ...reviewOptions('正文'), model: { ...model, maxTokens: 16384 } }))
+      .rejects.toThrow('本次审校输出上限已为 16384 Token，请在模型设置中把审校模型的「最大输出 Token 数」调到高于 16384')
+    expect(vi.mocked(callAI).mock.calls[0][0].maxTokens).toBe(16384)
   })
 
   it('resumes saved segments through the real coverage pipeline and forwards the budget hook only to new requests', async () => {
@@ -151,7 +177,8 @@ describe('covered content review request lifecycle forwarding', () => {
     expect(callAI).toHaveBeenCalledTimes(4)
     expect(vi.mocked(callAI).mock.calls.every(([request]) => request.requestLifecycle === lifecycle)).toBe(true)
     for (const [request] of vi.mocked(callAI).mock.calls) {
-      expect(request.messages[1].content).toContain('完整正文的确定性统计：6500 字')
+      expect(request.messages[1].content).toContain('篇幅由作者决定')
+      expect(request.messages[1].content).not.toContain('确定性统计')
     }
   })
 })

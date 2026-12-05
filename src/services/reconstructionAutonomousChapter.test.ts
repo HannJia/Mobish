@@ -107,6 +107,9 @@ beforeEach(async () => {
 })
 
 describe('isolated autonomous chapter drafts', () => {
+  const finalParagraph = '渡口的灯亮了。'
+  const overlongContent = `${'甲'.repeat(2500)}\n\n${finalParagraph}\n`
+
   it('reports empty charged output with safe diagnostics and stops before review', async () => {
     const novel = makeNovel(), runtime = makeRuntime(novel).runtime
     runtime.writingModel = { ...model, maxTokens: 16384 }
@@ -164,13 +167,21 @@ describe('isolated autonomous chapter drafts', () => {
     taskType: 'draft', targetId: novel.id, chapterStart: 0, chapterEnd: novel.chapters.length - 1, tokenBudget: 100000, now: novel.createdAt })) {
     return executeAutonomousRun({ run, persist: async () => undefined, processChapter: createAutonomousEmptyChapterProcessor(runtime) })
   }
+  it('reviews an overlong candidate as written without an extra writing request', async () => {
+    const novel = makeNovel(), runtime = makeRuntime(novel).runtime
+    mocks.callAI.mockResolvedValueOnce({ content: overlongContent, finishReason: 'stop' })
+    const result = await execute(novel, runtime)
+    expect(mocks.callAI).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ status: 'completed', chapterDrafts: [{ content: overlongContent, stage: 'analyzed', history: [] }] })
+    expect(mocks.requestCoveredContentReview).toHaveBeenCalledWith(expect.objectContaining({ source: overlongContent }))
+  })
   it('keeps a candidate for every non-stop writing finish reason without reviewing it', async () => {
     for (const finishReason of ['length', 'content_filter', 'tool_error', 'unknown']) {
       const novel = makeNovel(), runtime = makeRuntime(novel).runtime
-      mocks.callAI.mockResolvedValueOnce({ content: '未完成候选', finishReason })
+      mocks.callAI.mockResolvedValueOnce({ content: overlongContent, finishReason })
       const result = await execute(novel, runtime)
       expect(result.status).toBe('needs_author')
-      expect(result.chapterDrafts?.[0]).toMatchObject({ stage: 'generated', content: '未完成候选', status: 'pending', generationFinishReason: finishReason })
+      expect(result.chapterDrafts?.[0]).toMatchObject({ stage: 'generated', content: overlongContent, status: 'pending', generationFinishReason: finishReason })
       expect(mocks.requestCoveredContentReview).not.toHaveBeenCalled()
       const resumed = await execute(novel, runtime, result)
       expect(resumed.status).toBe('needs_author')
@@ -193,6 +204,7 @@ describe('isolated autonomous chapter drafts', () => {
     })
     const result = await execute(novel, runtime)
     expect(result.status).toBe('completed')
+    expect(mocks.callAI).toHaveBeenCalledOnce()
     expect(result.chapterDrafts?.[0]).toMatchObject({ content, status: 'pending', stage: 'analyzed', report: '审核通过', review: { status: 'ready_to_finalize' } })
     expect(JSON.stringify(novel)).toBe(before)
     expect(saved).toEqual([]); expect(structuredReviews).toEqual([])

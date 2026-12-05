@@ -245,7 +245,11 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  process.stderr.write(`${error.stack || error}\n`)
-  process.exitCode = 1
-})
+// 被其他实测脚本 require 时只导出构造函数，不跑基准（scripts/live/length-review/*.cjs）。
+if (require.main === module) {
+  main().catch(error => {
+    process.stderr.write(`${error.stack || error}\n`)
+    process.exitCode = 1
+  })
+}
+module.exports = { makeBackup, createProjectKernel, validateBackup }
