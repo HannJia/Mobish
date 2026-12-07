@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch, type Ref } from 'vue'
 import { useNovelStore } from '@/stores/novel'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -17,6 +17,13 @@ import type { EditorDraft } from '@/types/editorRecovery'
 export interface ChapterSessionOptions {
   novelId: Ref<string>
   chapterId: Ref<string>
+}
+
+/** Track nested reactive inputs before passing their raw values to review projection. */
+function trackReviewInputs(value: unknown, seen: Set<object>): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return
+  seen.add(value)
+  for (const item of Object.values(value)) trackReviewInputs(item, seen)
 }
 
 /**
@@ -61,13 +68,31 @@ export function useChapterSession(options: ChapterSessionOptions) {
   const saved = computed(() => !!chapter.value && content.value === chapter.value.content && title.value === chapter.value.title)
   /** 实时正文是否已经领先快照：此时旧审校结果不能用于提交。 */
   const stale = computed(() => stable.value.content !== content.value || stable.value.title !== title.value)
+  const reviewInputs = computed(() => {
+    const n = novel.value
+    if (!n) return
+    const knowledgeBases = knowledge.knowledgeBases
+    const creationDraft = workspace.getCreationDraft(n.id)
+    const canonMutations = workspace.getCanonMutations(n.id)
+    const storyMemories = workspace.getStoryMemories(n.id)
+    const seen = new Set<object>()
+    for (const value of [n, knowledgeBases, creationDraft, canonMutations, storyMemories]) trackReviewInputs(value, seen)
+    return {
+      novel: toRaw(n),
+      knowledge: toRaw(knowledgeBases),
+      creationDraft: toRaw(creationDraft),
+      canonMutations: canonMutations.map(item => toRaw(item)),
+      storyMemories: storyMemories.map(item => toRaw(item)),
+    }
+  })
   function contextVersionFor(text: string, heading: string) {
-    const n = novel.value, c = chapter.value
-    if (!n || !c) return ''
-    return buildReviewContextVersion(n, { ...c, content: text, title: heading }, knowledge.knowledgeBases, workspace.getCreationDraft(n.id),
-      workspace.getCanonMutations(n.id), workspace.getStoryMemories(n.id))
+    const inputs = reviewInputs.value, c = chapter.value
+    if (!inputs || !c) return ''
+    return buildReviewContextVersion(inputs.novel, { ...toRaw(c), content: text, title: heading },
+      inputs.knowledge, inputs.creationDraft, inputs.canonMutations, inputs.storyMemories)
   }
-  const contextVersion = computed(() => contextVersionFor(stable.value.content, stable.value.title))
+  const contextVersion = computed(() => loadedKey.value === chapterKey.value
+    ? contextVersionFor(stable.value.content, stable.value.title) : '')
   const reviewSignature = computed(() => stable.value.content && contextVersion.value
     ? buildChapterReviewSignature(stable.value.content, contextVersion.value) : '')
   const reviewSourceVersion = computed(() => stable.value.content && contextVersion.value

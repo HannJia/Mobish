@@ -16,6 +16,7 @@ import { ChapterReviewCoverageError } from './chapterReviewCoverage'
 import { buildAutonomousDraftNovel } from './autonomousDrafts'
 import { structuredOutputDiagnostic } from './aiDiagnostics'
 import { cleanInvisibleChars } from './invisibleChars'
+import { tidyBlankLines } from './proseBlankLines'
 import { appendPersonalStyle } from './stylePersonalization'
 
 export interface AutonomousChapterRuntime {
@@ -88,13 +89,13 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
         disableThinking: true,
         stream: true, onChunk: () => {}, idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS, signal, noAutomaticRetry: true, requestLifecycle: requestLifecycle('writing') })
       let result = await generate()
-      let content = cleanInvisibleChars(result.content).text
+      let content = tidyBlankLines(cleanInvisibleChars(result.content).text).text
       // 实测有模型偶尔只输出几十个推理 Token 就正常结束、正文为空；这种回复几乎不计费，自动重发一次。
       // 因输出上限截断（length）的空正文已花掉整份额度，不重发。
       if (!content.trim() && (result.finishReason ?? 'stop') === 'stop') {
         ensureCurrent(); signal?.throwIfAborted()
         result = await generate()
-        content = cleanInvisibleChars(result.content).text
+        content = tidyBlankLines(cleanInvisibleChars(result.content).text).text
       }
       if (!content.trim()) return { status: 'needs_author', message: '模型没有返回可保存的正文（' + structuredOutputDiagnostic(result) + '）' }
       ensureCurrent()

@@ -196,6 +196,29 @@ describe('ChapterList deletion confirmation', () => {
     expect(callAI).not.toHaveBeenCalled()
   })
 
+  it('restores a deleted chapter through a confirmation that keeps the opening baseline', async () => {
+    const store = useNovelStore()
+    const book = store.addNovel({ genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
+      settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
+    const chapter = store.addChapter(book.id, { title: '归档合成章', content: '已删除的合成正文。' })!
+    book.archivedChapters = [{ ...chapter, archivedAt: book.updatedAt }]
+    book.chapters = []; book.currentWordCount = 0
+    reactiveRoute.params.novelId = book.id
+    const restoring = vi.spyOn(store, 'restoreArchivedChapter').mockResolvedValue(true)
+    const capture = vi.spyOn(store, 'captureChapterRestoreBaseline')
+    const wrapper = shallowMount(ChapterList, { global: { renderStubDefaultSlot: true } })
+    await flushPromises()
+    await wrapper.get('[aria-label="已删除章节"] button').trigger('click')
+    await wrapper.findAll('button').find(node => node.text() === '恢复这一章')!.trigger('click')
+    const confirmOptions = dialog.warning.mock.calls.slice(-1)[0][0] as { title: string; content: string; onPositiveClick: () => Promise<boolean> }
+    expect(confirmOptions.title).toBe('恢复章节')
+    expect(confirmOptions.content).toContain('恢复为第 1 章')
+    expect(confirmOptions.content).toContain('放在最后')
+    await expect(confirmOptions.onPositiveClick()).resolves.toBe(true)
+    expect(restoring).toHaveBeenCalledWith(book.id, chapter.id, capture.mock.results[0].value)
+    expect(messages.success).toHaveBeenCalledWith('已恢复为第 1 章')
+  })
+
   it.each([false, true])('retains the opening baseline and waits for storage before success (all: %s)', async all => {
     const store = useNovelStore()
     const book = store.addNovel({ genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,

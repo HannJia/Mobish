@@ -1,7 +1,6 @@
 import type { Character, Novel } from '@/types/novel'
 import type { CanonMutationRecord, EvidenceRef } from '@/types/reconstruction'
-import { projectCanonicalEntities } from './entityProvenance'
-import { sourceNovel } from './effectiveStory'
+import { canonicalEntities, sourceNovel } from './effectiveStory'
 import { getCharacterStateSnapshot } from './reconstructionCharacterState'
 import { relationshipDimension, relationshipDimensionLabel, relationshipIdentity } from './characterMemoryIdentity'
 import type { MemoryRelationshipState } from '@/types/characterMemory'
@@ -85,7 +84,7 @@ export function getRelationshipProjection(
   boundary: 'before' | 'through' = 'through',
 ): RelationshipProjection {
   const source = sourceNovel(novel)
-  const projected = projectCanonicalEntities(source, entityProjectionBoundary(chapterIndex, boundary))
+  const projected = canonicalEntities(source, entityProjectionBoundary(chapterIndex, boundary))
   const characters = visibleCharacters(projected.characters, chapterIndex, boundary)
   const charactersById = new Map(characters.map(character => [character.id, character]))
 

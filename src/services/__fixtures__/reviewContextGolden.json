@@ -1,0 +1,403 @@
+{
+ "lf-chapter-0": [
+  "content:1c00122f:8401",
+  "review-v8:content:fb182835:1464:content:1c00122f:8401",
+  "content:fb182835:1464|context:review-v8:content:fb182835:1464:content:1c00122f:8401",
+  "content:a965418d:6742"
+ ],
+ "lf-chapter-1": [
+  "content:5a58a3a6:9494",
+  "review-v8:content:45dcf287:1460:content:5a58a3a6:9494",
+  "content:45dcf287:1460|context:review-v8:content:45dcf287:1460:content:5a58a3a6:9494",
+  "content:c56469b4:7838"
+ ],
+ "lf-chapter-2": [
+  "content:14fe4269:9572",
+  "review-v8:content:5f239c3a:1464:content:14fe4269:9572",
+  "content:5f239c3a:1464|context:review-v8:content:5f239c3a:1464:content:14fe4269:9572",
+  "content:f07905d2:7912"
+ ],
+ "lf-chapter-3": [
+  "content:d5c78010:9611",
+  "review-v8:content:ad141ae9:1487:content:d5c78010:9611",
+  "content:ad141ae9:1487|context:review-v8:content:ad141ae9:1487:content:d5c78010:9611",
+  "content:bdf2ac33:7928"
+ ],
+ "lf-chapter-4": [
+  "content:3a46e3c6:9776",
+  "review-v8:content:bb89b7a0:1459:content:3a46e3c6:9776",
+  "content:bb89b7a0:1459|context:review-v8:content:bb89b7a0:1459:content:3a46e3c6:9776",
+  "content:2d3584d1:8121"
+ ],
+ "lf-chapter-5": [
+  "content:7abefb30:9821",
+  "review-v8:content:6e85c2ee:1453:content:7abefb30:9821",
+  "content:6e85c2ee:1453|context:review-v8:content:6e85c2ee:1453:content:7abefb30:9821",
+  "content:dd1f05a5:8172"
+ ],
+ "lf-chapter-6": [
+  "content:210c7ede:10027",
+  "review-v8:content:34049879:1484:content:210c7ede:10027",
+  "content:34049879:1484|context:review-v8:content:34049879:1484:content:210c7ede:10027",
+  "content:5b55e5b6:8347"
+ ],
+ "lf-chapter-7": [
+  "content:f02e232c:10084",
+  "review-v8:content:4ff7a839:1441:content:f02e232c:10084",
+  "content:4ff7a839:1441|context:review-v8:content:4ff7a839:1441:content:f02e232c:10084",
+  "content:b2773287:8448"
+ ],
+ "lf-chapter-8": [
+  "content:82f5e3cb:10309",
+  "review-v8:content:9c0390f4:1449:content:82f5e3cb:10309",
+  "content:9c0390f4:1449|context:review-v8:content:9c0390f4:1449:content:82f5e3cb:10309",
+  "content:80a5f7af:8664"
+ ],
+ "lf-chapter-9": [
+  "content:31effdea:10583",
+  "review-v8:content:ee70d47f:1521:content:31effdea:10583",
+  "content:ee70d47f:1521|context:review-v8:content:ee70d47f:1521:content:31effdea:10583",
+  "content:fd82685a:8866"
+ ],
+ "lf-chapter-10": [
+  "content:1b4fdc65:10551",
+  "review-v8:content:95062072:1506:content:1b4fdc65:10551",
+  "content:95062072:1506|context:review-v8:content:95062072:1506:content:1b4fdc65:10551",
+  "content:d720c095:8847"
+ ],
+ "lf-chapter-11": [
+  "content:702692a4:10511",
+  "review-v8:content:a607ea77:1464:content:702692a4:10511",
+  "content:a607ea77:1464|context:review-v8:content:a607ea77:1464:content:702692a4:10511",
+  "content:7939be68:8850"
+ ],
+ "lf-chapter-12": [
+  "content:45e1e93:10657",
+  "review-v8:content:93913a63:1535:content:45e1e93:10657",
+  "content:93913a63:1535|context:review-v8:content:93913a63:1535:content:45e1e93:10657",
+  "content:4d434028:8923"
+ ],
+ "lf-chapter-13": [
+  "content:22fa466a:11075",
+  "review-v8:content:27eec9fc:1494:content:22fa466a:11075",
+  "content:27eec9fc:1494|context:review-v8:content:27eec9fc:1494:content:22fa466a:11075",
+  "content:d3c44f5c:9384"
+ ],
+ "lf-chapter-14": [
+  "content:3692f7b9:11003",
+  "review-v8:content:a9b12e71:1467:content:3692f7b9:11003",
+  "content:a9b12e71:1467|context:review-v8:content:a9b12e71:1467:content:3692f7b9:11003",
+  "content:6b29cc80:9339"
+ ],
+ "lf-chapter-15": [
+  "content:5bca4999:11039",
+  "review-v8:content:68b387d5:1484:content:5bca4999:11039",
+  "content:68b387d5:1484|context:review-v8:content:68b387d5:1484:content:5bca4999:11039",
+  "content:9ea827d1:9358"
+ ],
+ "lf-chapter-16": [
+  "content:6eb07ed:11077",
+  "review-v8:content:4962a2ab:1504:content:6eb07ed:11077",
+  "content:4962a2ab:1504|context:review-v8:content:4962a2ab:1504:content:6eb07ed:11077",
+  "content:b3711544:9376"
+ ],
+ "lf-chapter-17": [
+  "content:67c5f6ba:11063",
+  "review-v8:content:c6bef90a:1487:content:67c5f6ba:11063",
+  "content:c6bef90a:1487|context:review-v8:content:c6bef90a:1487:content:67c5f6ba:11063",
+  "content:386a9a42:9378"
+ ],
+ "lf-chapter-18": [
+  "content:f0aa0c0d:11084",
+  "review-v8:content:2b0201bf:1479:content:f0aa0c0d:11084",
+  "content:2b0201bf:1479|context:review-v8:content:2b0201bf:1479:content:f0aa0c0d:11084",
+  "content:c50bee31:9408"
+ ],
+ "lf-chapter-19": [
+  "content:61b65db2:11218",
+  "review-v8:content:7a142ce0:1544:content:61b65db2:11218",
+  "content:7a142ce0:1544|context:review-v8:content:7a142ce0:1544:content:61b65db2:11218",
+  "content:42b6755a:9475"
+ ],
+ "lf-chapter-20": [
+  "content:6c39a225:11990",
+  "review-v8:content:90326110:1503:content:6c39a225:11990",
+  "content:90326110:1503|context:review-v8:content:90326110:1503:content:6c39a225:11990",
+  "content:15ecce8c:10289"
+ ],
+ "lf-chapter-21": [
+  "content:bf0324a9:11518",
+  "review-v8:content:fd9cc81a:1535:content:bf0324a9:11518",
+  "content:fd9cc81a:1535|context:review-v8:content:fd9cc81a:1535:content:bf0324a9:11518",
+  "content:c2b997f:9783"
+ ],
+ "lf-chapter-22": [
+  "content:a374daf:11801",
+  "review-v8:content:cc44ff6a:1522:content:a374daf:11801",
+  "content:cc44ff6a:1522|context:review-v8:content:cc44ff6a:1522:content:a374daf:11801",
+  "content:9cfd7993:10081"
+ ],
+ "lf-chapter-23": [
+  "content:87e6ffc8:11629",
+  "review-v8:content:2958cd93:1481:content:87e6ffc8:11629",
+  "content:2958cd93:1481|context:review-v8:content:2958cd93:1481:content:87e6ffc8:11629",
+  "content:60645e05:9951"
+ ],
+ "lf-chapter-24": [
+  "content:d595a4ff:11868",
+  "review-v8:content:d44fa1d2:1488:content:d595a4ff:11868",
+  "content:d44fa1d2:1488|context:review-v8:content:d44fa1d2:1488:content:d595a4ff:11868",
+  "content:55b95aac:10182"
+ ],
+ "lf-chapter-25": [
+  "content:171b000f:11961",
+  "review-v8:content:5e6427fb:1543:content:171b000f:11961",
+  "content:5e6427fb:1543|context:review-v8:content:5e6427fb:1543:content:171b000f:11961",
+  "content:88a4d401:10219"
+ ],
+ "lf-chapter-26": [
+  "content:4ac0a5aa:12057",
+  "review-v8:content:15787375:1486:content:4ac0a5aa:12057",
+  "content:15787375:1486|context:review-v8:content:15787375:1486:content:4ac0a5aa:12057",
+  "content:89343dbc:10374"
+ ],
+ "lf-chapter-27": [
+  "content:d42e4dbd:12013",
+  "review-v8:content:3405be8b:1464:content:d42e4dbd:12013",
+  "content:3405be8b:1464|context:review-v8:content:3405be8b:1464:content:d42e4dbd:12013",
+  "content:43c3dcdb:10352"
+ ],
+ "lf-chapter-28": [
+  "content:35eef171:12067",
+  "review-v8:content:60ebef99:1491:content:35eef171:12067",
+  "content:60ebef99:1491|context:review-v8:content:60ebef99:1491:content:35eef171:12067",
+  "content:a7392be1:10379"
+ ],
+ "lf-chapter-29": [
+  "content:2ead9d1a:12071",
+  "review-v8:content:46e9846c:1494:content:2ead9d1a:12071",
+  "content:46e9846c:1494|context:review-v8:content:46e9846c:1494:content:2ead9d1a:12071",
+  "content:c5c20748:10380"
+ ],
+ "lf-chapter-30": [
+  "content:46ae9c38:12019",
+  "review-v8:content:c812bdad:1467:content:46ae9c38:12019",
+  "content:c812bdad:1467|context:review-v8:content:c812bdad:1467:content:46ae9c38:12019",
+  "content:dadce16b:10355"
+ ],
+ "lf-chapter-31": [
+  "content:e5ec2083:12053",
+  "review-v8:content:4f3deff5:1484:content:e5ec2083:12053",
+  "content:4f3deff5:1484|context:review-v8:content:4f3deff5:1484:content:e5ec2083:12053",
+  "content:90cf61fb:10372"
+ ],
+ "lf-chapter-32": [
+  "content:cfd6651f:12093",
+  "review-v8:content:6584f9db:1504:content:cfd6651f:12093",
+  "content:6584f9db:1504|context:review-v8:content:6584f9db:1504:content:cfd6651f:12093",
+  "content:7ac9993a:10392"
+ ],
+ "lf-chapter-33": [
+  "content:2bace10c:12673",
+  "review-v8:content:d4591714:1497:content:2bace10c:12673",
+  "content:d4591714:1497|context:review-v8:content:d4591714:1497:content:2bace10c:12673",
+  "content:d1e92497:10978"
+ ],
+ "lf-chapter-34": [
+  "content:25946298:12025",
+  "review-v8:content:8af8e9e7:1479:content:25946298:12025",
+  "content:8af8e9e7:1479|context:review-v8:content:8af8e9e7:1479:content:25946298:12025",
+  "content:1be3644e:10349"
+ ],
+ "lf-chapter-35": [
+  "content:420a0791:12067",
+  "review-v8:content:2398ca9f:1501:content:420a0791:12067",
+  "content:2398ca9f:1501|context:review-v8:content:2398ca9f:1501:content:420a0791:12067",
+  "content:66d8b725:10369"
+ ],
+ "lf-chapter-36": [
+  "content:70acb8d:12015",
+  "review-v8:content:e2b978c5:1474:content:70acb8d:12015",
+  "content:e2b978c5:1474|context:review-v8:content:e2b978c5:1474:content:70acb8d:12015",
+  "content:ad52ebc:10344"
+ ],
+ "lf-chapter-37": [
+  "content:949d4e48:12009",
+  "review-v8:content:b7ee0cfa:1471:content:949d4e48:12009",
+  "content:b7ee0cfa:1471|context:review-v8:content:b7ee0cfa:1471:content:949d4e48:12009",
+  "content:88540403:10341"
+ ],
+ "lf-chapter-38": [
+  "content:37bcd0b1:12155",
+  "review-v8:content:1668d34a:1542:content:37bcd0b1:12155",
+  "content:1668d34a:1542|context:review-v8:content:1668d34a:1542:content:37bcd0b1:12155",
+  "content:ae1bbdc9:10414"
+ ],
+ "lf-chapter-39": [
+  "content:5f681b58:12255",
+  "review-v8:content:444a0d47:1481:content:5f681b58:12255",
+  "content:444a0d47:1481|context:review-v8:content:444a0d47:1481:content:5f681b58:12255",
+  "content:1a668521:10577"
+ ],
+ "lf-chapter-40": [
+  "content:7167ca50:12217",
+  "review-v8:content:2d24fee3:1461:content:7167ca50:12217",
+  "content:2d24fee3:1461|context:review-v8:content:2d24fee3:1461:content:7167ca50:12217",
+  "content:f6b21987:10559"
+ ],
+ "lf-chapter-41": [
+  "content:4ca9db95:12283",
+  "review-v8:content:4388ed11:1496:content:4ca9db95:12283",
+  "content:4388ed11:1496|context:review-v8:content:4388ed11:1496:content:4ca9db95:12283",
+  "content:60fe726a:10590"
+ ],
+ "lf-chapter-42": [
+  "content:66969fd7:12267",
+  "review-v8:content:b7b65db5:1486:content:66969fd7:12267",
+  "content:b7b65db5:1486|context:review-v8:content:b7b65db5:1486:content:66969fd7:12267",
+  "content:b5dc60fb:10584"
+ ],
+ "lf-chapter-43": [
+  "content:971f3b96:12223",
+  "review-v8:content:90d68b7b:1464:content:971f3b96:12223",
+  "content:90d68b7b:1464|context:review-v8:content:90d68b7b:1464:content:971f3b96:12223",
+  "content:7a0a87e6:10562"
+ ],
+ "lf-chapter-44": [
+  "content:d8fa9150:12326",
+  "review-v8:content:36632597:1515:content:d8fa9150:12326",
+  "content:36632597:1515|context:review-v8:content:36632597:1515:content:d8fa9150:12326",
+  "content:d3f59607:10613"
+ ],
+ "lf-chapter-45": [
+  "content:1622612e:12331",
+  "review-v8:content:3bb54797:1518:content:1622612e:12331",
+  "content:3bb54797:1518|context:review-v8:content:3bb54797:1518:content:1622612e:12331",
+  "content:748489ce:10615"
+ ],
+ "lf-chapter-46": [
+  "content:541cdd13:12279",
+  "review-v8:content:1240753e:1491:content:541cdd13:12279",
+  "content:1240753e:1491|context:review-v8:content:1240753e:1491:content:541cdd13:12279",
+  "content:f75afb9c:10590"
+ ],
+ "lf-chapter-47": [
+  "content:5f6db3d5:12263",
+  "review-v8:content:6c6532a3:1484:content:5f6db3d5:12263",
+  "content:6c6532a3:1484|context:review-v8:content:6c6532a3:1484:content:5f6db3d5:12263",
+  "content:60e80c2f:10582"
+ ],
+ "lf-chapter-48": [
+  "content:6b89b48f:9495",
+  "review-v8:content:693ae409:136:content:6b89b48f:9495",
+  "content:693ae409:136|context:review-v8:content:693ae409:136:content:6b89b48f:9495",
+  "content:af07dd4a:9199"
+ ],
+ "lf-chapter-49": [
+  "content:edd71b4d:9511",
+  "review-v8:content:d996e403:136:content:edd71b4d:9511",
+  "content:d996e403:136|context:review-v8:content:d996e403:136:content:edd71b4d:9511",
+  "content:ce106ffe:9215"
+ ],
+ "lf-chapter-50": [
+  "content:d1ee39ed:9511",
+  "review-v8:content:8a2daa0e:136:content:d1ee39ed:9511",
+  "content:8a2daa0e:136|context:review-v8:content:8a2daa0e:136:content:d1ee39ed:9511",
+  "content:fbf2f475:9215"
+ ],
+ "lf-chapter-51": [
+  "content:81921772:9511",
+  "review-v8:content:72616b35:136:content:81921772:9511",
+  "content:72616b35:136|context:review-v8:content:72616b35:136:content:81921772:9511",
+  "content:446fdbdd:9215"
+ ],
+ "lf-chapter-52": [
+  "content:ec05fff3:9511",
+  "review-v8:content:49e4c9c0:136:content:ec05fff3:9511",
+  "content:49e4c9c0:136|context:review-v8:content:49e4c9c0:136:content:ec05fff3:9511",
+  "content:74a19e4d:9215"
+ ],
+ "lf-chapter-53": [
+  "content:6d3941a8:9511",
+  "review-v8:content:4870ad3f:136:content:6d3941a8:9511",
+  "content:4870ad3f:136|context:review-v8:content:4870ad3f:136:content:6d3941a8:9511",
+  "content:23c4d955:9215"
+ ],
+ "lf-chapter-54": [
+  "content:16c531f9:9511",
+  "review-v8:content:d8f8173a:136:content:16c531f9:9511",
+  "content:d8f8173a:136|context:review-v8:content:d8f8173a:136:content:16c531f9:9511",
+  "content:5acf30f5:9215"
+ ],
+ "lf-chapter-55": [
+  "content:373e7c1e:9511",
+  "review-v8:content:ae57d5b1:136:content:373e7c1e:9511",
+  "content:ae57d5b1:136|context:review-v8:content:ae57d5b1:136:content:373e7c1e:9511",
+  "content:cdeb8fed:9215"
+ ],
+ "lf-chapter-56": [
+  "content:4e18ff77:9511",
+  "review-v8:content:6500ee5c:136:content:4e18ff77:9511",
+  "content:6500ee5c:136|context:review-v8:content:6500ee5c:136:content:4e18ff77:9511",
+  "content:1d7298d:9215"
+ ],
+ "lf-chapter-57": [
+  "content:63bc6b9c:9511",
+  "review-v8:content:9e4790cb:136:content:63bc6b9c:9511",
+  "content:9e4790cb:136|context:review-v8:content:9e4790cb:136:content:63bc6b9c:9511",
+  "content:d54fcec5:9215"
+ ],
+ "lf-chapter-58": [
+  "content:de64b055:9511",
+  "review-v8:content:654c1176:136:content:de64b055:9511",
+  "content:654c1176:136|context:review-v8:content:654c1176:136:content:de64b055:9511",
+  "content:7247bbed:9215"
+ ],
+ "lf-chapter-59": [
+  "content:bafe310f:9511",
+  "review-v8:content:438bc452:136:content:bafe310f:9511",
+  "content:438bc452:136|context:review-v8:content:438bc452:136:content:bafe310f:9511",
+  "content:3b3311df:9215"
+ ],
+ "lf-chapter-60": [
+  "content:e9b4078d:9511",
+  "review-v8:content:4563c8d7:136:content:e9b4078d:9511",
+  "content:4563c8d7:136|context:review-v8:content:4563c8d7:136:content:e9b4078d:9511",
+  "content:7d53dd06:9215"
+ ],
+ "lf-chapter-61": [
+  "content:79c62c66:9511",
+  "review-v8:content:f20d3234:136:content:79c62c66:9511",
+  "content:f20d3234:136|context:review-v8:content:f20d3234:136:content:79c62c66:9511",
+  "content:5e2b0012:9215"
+ ],
+ "lf-chapter-62": [
+  "content:681d645c:9497",
+  "review-v8:content:b8a73a9:136:content:681d645c:9497",
+  "content:b8a73a9:136|context:review-v8:content:b8a73a9:136:content:681d645c:9497",
+  "content:a1f59923:9201"
+ ],
+ "lf-chapter-63": [
+  "content:998a56bf:9497",
+  "review-v8:content:47297fa6:136:content:998a56bf:9497",
+  "content:47297fa6:136|context:review-v8:content:47297fa6:136:content:998a56bf:9497",
+  "content:887cd8af:9201"
+ ],
+ "editing:lf-chapter-30": [
+  "content:51c74ef0:12042",
+  "review-v8:content:a3b517e0:1476:content:51c74ef0:12042",
+  "content:a3b517e0:1476|context:review-v8:content:a3b517e0:1476:content:51c74ef0:12042",
+  "content:63186d14:10368"
+ ],
+ "empty:lf-chapter-30": [
+  "content:a3d486c8:8975",
+  "review-v8:content:811c9dc5:0:content:a3d486c8:8975",
+  "content:811c9dc5:0|context:review-v8:content:811c9dc5:0:content:a3d486c8:8975"
+ ],
+ "no-canon:lf-chapter-49": [
+  "content:427cbf05:7284",
+  "review-v8:content:d996e403:136:content:427cbf05:7284",
+  "content:d996e403:136|context:review-v8:content:d996e403:136:content:427cbf05:7284",
+  "content:a1349428:6988"
+ ]
+}

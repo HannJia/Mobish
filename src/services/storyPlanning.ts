@@ -2,11 +2,12 @@ import { getCurrentChapterSummary } from '@/services/derivedSources'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
 import { formatStoryMemoryContext } from './storyMemory'
 import { withCurrentStoryEntities } from './effectiveStory'
+import { isCharacterFieldVisible } from './characterFields'
 import { formatArcDesign } from './storyArcEditing'
 import { bindStoryProposalSource } from './storyProposalSource'
 import type { ModelConfig } from '@/stores/config'
 import type {
-  Chapter, ChapterPlan, ChapterPlanHorizon, Novel, StoryStateProposal,
+  Chapter, ChapterOutline, ChapterPlan, ChapterPlanHorizon, Novel, StoryStateProposal,
   StoryArcType, StoryStateProposalField, StoryStateTargetType, Volume,
 } from '@/types/novel'
 import { callAI } from '@/services/ai'
@@ -14,6 +15,9 @@ import { parseAiJsonObject } from '@/utils/aiJson'
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
 import { assertStructuredOutputComplete, validateStructuredJson } from './aiDiagnostics'
 import { volumeChapterRanges } from './volumeParsing'
+import { effectiveSinglePlan, formatChapterOutline, formatWithheldRevealContext } from './chapterOutline'
+import { chapterThreads } from './chapterThreads'
+import { chapterLabel, chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 
 export type ChapterPlanDraft = Omit<ChapterPlan, 'id' | 'createdAt' | 'updatedAt'>
 export type StoryStateProposalDraft = Omit<StoryStateProposal, 'id' | 'status' | 'createdAt' | 'updatedAt'>
@@ -223,6 +227,206 @@ ${knowledgeContext || '当前小说没有匹配的挂载知识库内容。'}`,
   return drafts
 }
 
+/** 单章细纲的写法：剧情要写成能照着起草的场景段落，而不是一句概括。 */
+const SCENE_OUTLINE_RULE = `【单章细纲写法】
+- summary：一段 150–300 字、能照着直接起草的剧情，按顺序交代：时间地点 → 谁在场 → 依次发生什么（动作、冲突写具体）→ 一两句推动剧情或关系的关键台词（用「」）→ 章末停在什么状态或悬念。
+- 不要写「冲突升级」「关系推进」「埋下伏笔」这类概括，也不要用列表符号；要埋的线索直接写成剧情里的具体细节。
+- objective：一句话写本章要完成什么。beats：3–6 个按发生顺序的关键事件，每个不超过 20 字，和 summary 对得上。
+- 示例（只学写法，不要沿用其中的人物和情节）：三更后，沈砚翻进盐仓旧址。烧黑的梁木还横在地上，墙角有新踩的脚印。他循着脚印走到最里面的库房，一盏风灯突然亮起，照出一个攥着短刀的女子。两人都以为对方是来灭口的，僵持到灯油快烧尽。沈砚先亮出铜钥匙的拓印，她看了一眼，收了刀：「这把钥匙开的是镇海司的旧锁，我找了它三年。」远处传来巡夜的梆子声，两人分头翻墙离开。`
+
+function formatOutlineBlock(heading: string, lines: string[], limit: number): string {
+  let block = heading
+  for (const line of lines) {
+    if (block.length + 1 + line.length > limit) break
+    block += `\n${line}`
+  }
+  return block === heading ? '' : block
+}
+
+export async function generateChapterOutline(
+  novel: Novel, chapterNumber: number, model: ModelConfig,
+  storyMemories: StoryMemoryRecord[] = [], signal?: AbortSignal,
+): Promise<{ title: string; outline: ChapterOutline }> {
+  novel = withCurrentStoryEntities(novel)
+  const index = chapterNumber - 1
+  const chapter = novel.chapters.find(chapter => chapter.chapterIndex === index)
+  const plan = effectiveSinglePlan(novel, chapterNumber)
+  const text = chapter?.content.trim() || ''
+  const mode = text ? 'organize' : plan?.outline ? 'rewrite' : 'write'
+  const verb = { organize: '整理', rewrite: '重写', write: '写' }[mode]
+  const duties = {
+    organize: '从本章正文提炼已经发生的剧情。',
+    rewrite: '在保留作者约束的前提下，为本章设计一版不同的细纲。',
+    write: '根据已有剧情和规划写出本章细纲。',
+  }
+  const blocks = [`为《${novel.title}》第 ${chapterNumber} 章${verb}本章细纲。`]
+
+  const previousEnding = effectiveSinglePlan(novel, chapterNumber - 1)?.outline?.endingState
+  const previousText = novel.chapters.find(chapter => chapter.chapterIndex === index - 1)?.content.trim()
+  const previous = [
+    previousEnding ? `【上一章章末落点】\n${compact(previousEnding, 240)}` : '',
+    previousText ? `【上一章正文结尾】\n${previousText.slice(-300)}` : '',
+  ]
+  const characters = formatOutlineBlock('【人物表】（视角和出场人物用这里的名字）',
+    novel.characters.map(character => [character.name, character.gender ? (character.gender === 'male' ? '男' : '女') : '',
+      isCharacterFieldVisible(novel.settings, 'identity') ? compact(character.identity, 60) : '',
+      character.status === '活跃' ? '' : character.status].filter(Boolean).join('｜')), 2000)
+
+  if (mode === 'organize') {
+    const long = text.length > 12000
+    const excerpt = long ? `${text.slice(0, 7000)}\n……（中段已省略）……\n${text.slice(-5000)}` : text
+    blocks.push(
+      '下面是本章已经写好的正文。照正文整理细纲：剧情、关键事件、章末落点只写正文里实际发生的事，按发生顺序；不得改写、不得补编正文里没有的情节；台词只引用正文原句，正文里没有合适的台词就不写台词。'
+        + (long ? '\n正文中段已省略，只整理能看到的部分，不要推断省略处的经过。' : ''),
+      SCENE_OUTLINE_RULE, characters, ...previous, `【正文】\n${excerpt}`,
+    )
+  } else {
+    const range = volumeChapterRanges(novel.volumes).find(range => range.start <= index && index < range.endExclusive)
+    const volume = range && novel.volumes.find(volume => volume.id === range.volumeId)!
+    const stage = volume?.stages?.find(stage => stage.targetChapterStart <= index && index <= stage.targetChapterEnd)
+    const volumeContext = volume ? [
+      `【本卷】第 ${volume.volumeIndex + 1} 卷《${volume.title}》（第 ${range!.start + 1}–${range!.endExclusive} 章）`,
+      ...([
+        ['主题', volume.theme, 160], ['剧情', volume.summary, 800],
+        ['转折', volume.keyTurningPoints, 400], ['角色变化', volume.characterChanges, 300],
+      ] as const).map(([label, value, limit]) => {
+        const line = compact(value, limit)
+        return line && `${label}：${line}`
+      }),
+    ].filter(Boolean).join('\n') : ''
+
+    const recent: string[] = []
+    for (let earlier = Math.max(0, index - 3); earlier < index; earlier += 1) {
+      const earlierChapter = novel.chapters.find(chapter => chapter.chapterIndex === earlier)
+      const earlierPlan = effectiveSinglePlan(novel, earlier + 1)
+      const content = (earlierChapter && getCurrentChapterSummary(earlierChapter))
+        || earlierPlan?.outline?.plot || earlierPlan?.summary || earlierChapter?.content
+      if (content) recent.push(`${chapterLabel(earlier, earlierChapter?.title || earlierPlan?.title)}：${compact(content, 320)}`)
+    }
+    const nextText = novel.chapters.find(chapter => chapter.chapterIndex === index + 1)?.content.trim()
+    const nextOutline = effectiveSinglePlan(novel, chapterNumber + 1)?.outline
+    const next = nextText ? `【下一章开头】\n${nextText.slice(0, 300)}`
+      : nextOutline ? `【下一章细纲】\n${compact(nextOutline.plot, 320)}` : ''
+    const threads = chapterThreads(novel, chapterNumber).map(thread => {
+      switch (thread.kind) {
+        case 'arc': return `本章要完成的情节线节点：${thread.title} → ${thread.detail}`
+        case 'arc-soon': return `第 ${thread.at} 章才到的节点（本章可以铺垫，不要提前完成）：${thread.title} → ${thread.detail}`
+        case 'hint': return `本章要推进或回收的伏笔：${thread.title}（${thread.detail}）`
+        case 'hint-late': return `已超期、尽快推进的伏笔：${thread.title}（原计划第 ${thread.at} 章，${thread.detail}）`
+      }
+    })
+    blocks.push(
+      [
+        mode === 'rewrite'
+          ? '下面附了本章现有的细纲。给出一版不同的写法（场景安排、冲突的处理或推进方式要有明显不同），但「必须发生」逐条都要在剧情里落实，「暂缓揭露」的内容在本章不得揭露。'
+          : '从上一章的章末落点起笔，把本章要推进的情节线节点和伏笔写成具体行动。',
+        '本章开场要接上一章的章末落点。',
+        next && '本章章末要接得上下一章的开场。',
+        stage?.targetChapterEnd === index && `本章是阶段「${stage.title}」的最后一章，章末要落到：${stage.endChange}`,
+      ].filter(Boolean).join('\n'),
+      SCENE_OUTLINE_RULE,
+      novel.outline.trim() ? `【总纲】\n${novel.outline.slice(0, 2400)}` : '',
+      volumeContext,
+      stage ? `【本章所在阶段】「${stage.title}」第 ${stage.targetChapterStart + 1}–${stage.targetChapterEnd + 1} 章；阶段结束时：${compact(stage.endChange, 300)}` : '',
+      recent.length ? `【前面几章】\n${recent.join('\n')}` : '',
+      ...previous, next,
+      formatOutlineBlock('【本章要推进的线索】', threads, 1200),
+      characters,
+      mode === 'rewrite' ? `【本章现有细纲】\n${formatChapterOutline(plan!, novel)}` : '',
+      formatWithheldRevealContext(novel, chapterNumber),
+      formatStoryMemoryContext(novel, storyMemories, index, 1200),
+      buildBoundKnowledgeContext(novel, `${novel.title}\n${volume?.title || ''}\n${chapter?.title || plan?.title || ''}`, 6, 900),
+    )
+  }
+  blocks.push('输出 {"title":"章节标题","summary":"150–300 字场景段落","beats":["按发生顺序的关键事件"],"endingState":"一两句：章末停在什么状态","viewpoint":"视角人物名字","cast":["出场人物名字"]}。')
+
+  const result = await callAI({
+    model, skillTask: 'planning', maxTokens: model.maxTokens, signal,
+    messages: [
+      { role: 'system', content: `你是长篇小说的章节策划编辑，负责写单章细纲。只输出严格 JSON。${duties[mode]}` },
+      { role: 'user', content: blocks.filter(Boolean).join('\n\n') },
+    ],
+  })
+  assertStructuredOutputComplete(result, '本章细纲')
+  validateStructuredJson(result.content, '本章细纲')
+  const raw = parseAiJsonObject<Record<string, unknown>>(result.content)!
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 120) : ''
+  const plot = typeof raw.summary === 'string' ? raw.summary.trim().slice(0, 1200) : ''
+  const endingState = typeof raw.endingState === 'string' ? raw.endingState.trim().slice(0, 400) : ''
+  const keyEvents = stringList(raw.beats, 6).map(event => event.slice(0, 60))
+  const missing = !title ? '标题' : !plot ? '剧情' : !endingState ? '章末落点' : !keyEvents.length ? '关键事件' : ''
+  if (missing) throw new Error(`AI 返回的本章细纲缺少${missing}，请重试。`)
+
+  const resolveCharacterId = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const exactId = novel.characters.find(character => character.id === value)
+    if (exactId) return exactId.id
+    const byName = novel.characters.filter(character => character.name === value)
+    if (byName.length === 1) return byName[0].id
+    const byAlias = novel.characters.filter(character => character.aliases.includes(value))
+    return byAlias.length === 1 ? byAlias[0].id : undefined
+  }
+  const viewpointCharacterId = resolveCharacterId(raw.viewpoint)
+  const castCharacterIds = [...new Set((Array.isArray(raw.cast) ? raw.cast : [])
+    .map(resolveCharacterId).filter((id): id is string => id !== undefined))].slice(0, 20)
+  if (viewpointCharacterId !== undefined && !castCharacterIds.includes(viewpointCharacterId)) {
+    castCharacterIds.unshift(viewpointCharacterId)
+    castCharacterIds.splice(20)
+  }
+  return {
+    title,
+    outline: {
+      plot, keyEvents, endingState, castCharacterIds,
+      ...(viewpointCharacterId === undefined ? {} : { viewpointCharacterId }),
+      mustHappen: [...(plan?.outline?.mustHappen || [])],
+      withheldReveals: (plan?.outline?.withheldReveals || []).map(reveal => ({ ...reveal })),
+    },
+  }
+}
+
+export interface GeneratedChapterOutline { chapterNumber: number; title: string; outline: ChapterOutline }
+
+function applyOutline(
+  working: Novel, chapterNumber: number, { title, outline }: Pick<GeneratedChapterOutline, 'title' | 'outline'>,
+): void {
+  const details = { title, outline, summary: outline.plot, beats: [...outline.keyEvents] }
+  const plan = effectiveSinglePlan(working, chapterNumber)
+  if (plan) {
+    Object.assign(plan, details)
+    return
+  }
+  const plans = (working.chapterPlans ||= [])
+  plans.push({
+    ...details,
+    id: 'draft-' + chapterNumber,
+    horizon: 'near',
+    objective: outline.plot.split('\n')[0],
+    targetChapterStart: chapterNumber - 1,
+    targetChapterEnd: chapterNumber - 1,
+    relatedArcIds: [],
+    relatedEventIds: [],
+    status: 'planned',
+    source: 'ai',
+    createdAt: working.updatedAt,
+    updatedAt: working.updatedAt,
+  })
+}
+
+export async function* generateChapterOutlines(
+  novel: Novel, chapterNumbers: readonly number[], model: ModelConfig,
+  storyMemories: StoryMemoryRecord[] = [], signal?: AbortSignal,
+  drafts: readonly GeneratedChapterOutline[] = [],
+): AsyncGenerator<GeneratedChapterOutline> {
+  const working = JSON.parse(JSON.stringify(novel)) as Novel
+  for (const draft of drafts) applyOutline(working, draft.chapterNumber, draft)
+  for (const chapterNumber of chapterNumbers) {
+    signal?.throwIfAborted()
+    const generated = await generateChapterOutline(working, chapterNumber, model, storyMemories, signal)
+    applyOutline(working, chapterNumber, generated)
+    yield { chapterNumber, ...generated }
+  }
+}
+
 export async function generateChapterPlanDrafts(novel: Novel, model: ModelConfig, storyMemories: StoryMemoryRecord[] = []): Promise<ChapterPlanDraft[]> {
   novel = withCurrentStoryEntities(novel)
   const nextChapter = nextWritableChapterIndex(novel)
@@ -242,11 +446,13 @@ ${knowledgeContext || '当前小说没有匹配的挂载知识库内容。'}`,
       content: `为《${novel.title}》从第 ${nextChapter + 1} 章开始生成滚动章节计划。
 
 【三层要求】
-- next：1 条，只覆盖下一章，必须给出可直接写作的目标与 3-6 个节拍。
-- near：2-4 条，覆盖随后约 2-10 章，明确冲突升级和信息释放。
+- next：1 条，只覆盖下一章，summary 按【单章细纲写法】写成场景段落，并给出 3-6 个节拍。
+- near：2-4 条，覆盖随后约 2-10 章，summary 写清冲突升级和信息释放，不必展开场景。
 - far：1-3 条，覆盖更远章节，只保留方向、关键转折和收束条件。
 - 若已确认的短篇或当前剩余篇幅不足以上层数，可以减少或省略 near、far；不得为了凑层数扩展结局后的章节。
 - 章节号从 1 开始。不得重复已完成剧情，不得创造与总纲冲突的新设定。
+
+${SCENE_OUTLINE_RULE}
 
 【总纲】
 ${novel.outline.slice(0, 9000)}
@@ -257,7 +463,7 @@ ${novel.volumes.length
   : '尚未建立分卷规划；请仅生成保守的首批计划，并避免虚构跨卷结构。'}
 
 【最近章节】
-${novel.chapters.slice(-5).map(chapter => `第${chapter.chapterIndex + 1}章 ${chapter.title}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 420)}`).join('\n') || '暂无'}
+${novel.chapters.slice(-5).map(chapter => `${chapterLabel(chapter.chapterIndex, chapter.title)}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 420)}`).join('\n') || '暂无'}
 
 ${formatStoryMemoryContext(novel, storyMemories, nextChapter, 2500)}
 
@@ -265,7 +471,7 @@ ${formatStoryMemoryContext(novel, storyMemories, nextChapter, 2500)}
 ${JSON.stringify(targets)}
 
 输出：
-{"plans":[{"horizon":"next|near|far","title":"计划名","objective":"阶段目标","summary":"冲突、推进与预期变化","beats":["节拍1"],"targetChapterStart":1,"targetChapterEnd":1,"relatedArcIds":["id"],"relatedEventIds":["id"]}]}`,
+{"plans":[{"horizon":"next|near|far","title":"计划名","objective":"阶段目标","summary":"next 写 150–300 字场景段落；near、far 写冲突、推进与预期变化","beats":["节拍1"],"targetChapterStart":1,"targetChapterEnd":1,"relatedArcIds":["id"],"relatedEventIds":["id"]}]}`,
     }],
   })
   if (result.finishReason && result.finishReason !== 'stop') {
@@ -301,7 +507,8 @@ export async function generateVolumeChapterPlanDrafts(
   if (!range || range.endExclusive <= range.start) throw new Error('请先保存本卷的计划章数')
   const requested = missingVolumeChapterIndexes(novel, volume.id)
   const drafts: ChapterPlanDraft[] = []
-  const batchSize = Math.max(1, Math.min(8, Math.floor((model.maxTokens || 4096) / 500)))
+  // 每章细纲是 150–300 字的场景段落加关键事件，按每章约 1000 token 留输出空间
+  const batchSize = Math.max(1, Math.min(6, Math.floor((model.maxTokens || 4096) / 1000)))
   const nextChapter = nextWritableChapterIndex(novel)
   const targets = planningTargets(novel)
   const arcIds = new Set(targets.arcs.map(arc => arc.id))
@@ -310,7 +517,7 @@ export async function generateVolumeChapterPlanDrafts(
   const existing = (novel.chapterPlans || []).filter(plan => plan.status !== 'archived'
     && plan.targetChapterStart >= range.start && plan.targetChapterStart < range.endExclusive)
   const recentChapters = novel.chapters.filter(chapter => chapter.content.trim() && chapter.chapterIndex < range.endExclusive)
-    .slice(-5).map(chapter => `第${chapter.chapterIndex + 1}章 ${chapter.title}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 360)}`).join('\n')
+    .slice(-5).map(chapter => `${chapterLabel(chapter.chapterIndex, chapter.title)}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 360)}`).join('\n')
   onProgress?.(0, requested.length)
   for (let offset = 0; offset < requested.length; offset += batchSize) {
     const batch = requested.slice(offset, offset + batchSize)
@@ -318,7 +525,7 @@ export async function generateVolumeChapterPlanDrafts(
     const context = [...existing, ...drafts].sort((a, b) => a.targetChapterStart - b.targetChapterStart)
     const preceding = context.filter(plan => plan.targetChapterStart < batch[0]).slice(-5)
     const following = context.filter(plan => plan.targetChapterStart >= batch[0]).slice(0, 3)
-    const nearby = [...preceding, ...following].map(plan => `第${plan.targetChapterStart + 1}章起 ${plan.title}：${compact(plan.summary || plan.objective, 240)}`).join('\n')
+    const nearby = [...preceding, ...following].map(plan => `第${plan.targetChapterStart + 1}章起 ${chapterTitleForDisplay(plan.title, plan.targetChapterStart, '未命名')}：${compact(plan.summary || plan.objective, 320)}`).join('\n')
     try {
       const result = await callAI({
         model, skillTask: 'planning', maxTokens: model.maxTokens, signal,
@@ -329,7 +536,9 @@ export async function generateVolumeChapterPlanDrafts(
           role: 'user',
           content: `为《${novel.title}》第 ${volume.volumeIndex + 1} 卷《${volume.title}》生成本卷逐章章纲。
 本卷范围：第 ${range.start + 1}–${range.endExclusive} 章（全书章号，从 1 开始）。
-本批必须逐章生成：${batch.map(index => index + 1).join('、')}。每个指定章号恰好一条，不跨卷、不合并、不重排章号。给出章目标、剧情推进与 3–6 个可写作的节拍，依次落实本卷转折和收束。
+本批必须逐章生成：${batch.map(index => index + 1).join('、')}。每个指定章号恰好一条，不跨卷、不合并、不重排章号。依次落实本卷转折和收束，每章开场接上前一章的结尾。
+
+${SCENE_OUTLINE_RULE}
 
 【本卷大纲】
 主题：${volume.theme}
@@ -345,7 +554,7 @@ ${novel.outline.slice(0, 6000)}
 ${formatStoryMemoryContext(novel, storyMemories, batch[0], 2000)}
 
 【可关联目标】${JSON.stringify(targets)}
-输出 {"plans":[{"targetChapterStart":${batch[0] + 1},"targetChapterEnd":${batch[0] + 1},"title":"章节标题","objective":"本章目标","summary":"冲突、推进与变化","beats":["节拍"],"relatedArcIds":[],"relatedEventIds":[]}]}。`,
+输出 {"plans":[{"targetChapterStart":${batch[0] + 1},"targetChapterEnd":${batch[0] + 1},"title":"章节标题","objective":"一句话本章目标","summary":"150–300 字场景段落","beats":["关键事件"],"relatedArcIds":[],"relatedEventIds":[]}]}。`,
         }],
       })
       assertStructuredOutputComplete(result, '本卷章纲')
@@ -628,11 +837,20 @@ ${JSON.stringify(stateTargets(novel, chapter))}
   ]
 }
 
-export function formatChapterPlanContext(novel: Novel, chapterIndex: number): string {
+export function formatChapterPlan(plan: ChapterPlan, novel: Novel, rawTitle = false): string {
+  if (plan.outline) return formatChapterOutline(plan, novel, rawTitle)
+  const labels: Record<ChapterPlanHorizon, string> = { next: '下一章', near: '近期', far: '远期' }
+  const range = plan.targetChapterStart === plan.targetChapterEnd
+    ? `第${plan.targetChapterStart + 1}章`
+    : `第${plan.targetChapterStart + 1}-${plan.targetChapterEnd + 1}章`
+  const beats = plan.beats.length ? `\n节拍：${plan.beats.join('；')}` : ''
+  return `• [${labels[plan.horizon]} / ${range}] ${rawTitle ? plan.title : chapterTitleForDisplay(plan.title, plan.targetChapterStart, '未命名')}\n目标：${plan.objective}\n${plan.summary}${beats}`
+}
+
+export function formatChapterPlanContext(novel: Novel, chapterIndex: number, rawTitle = false): string {
   const available = (novel.chapterPlans || [])
     .filter(plan => !['completed', 'archived', 'awaiting_review'].includes(plan.status))
     .sort((a, b) => a.targetChapterStart - b.targetChapterStart || a.targetChapterEnd - b.targetChapterEnd)
-  if (!available.length) return ''
   const selected: ChapterPlan[] = []
   const add = (plan?: ChapterPlan) => {
     if (plan && !selected.some(item => item.id === plan.id)) selected.push(plan)
@@ -642,12 +860,6 @@ export function formatChapterPlanContext(novel: Novel, chapterIndex: number): st
     add(available.find(plan => plan.horizon === horizon && plan.targetChapterEnd >= chapterIndex
       && (horizon !== 'next' || plan.targetChapterStart <= chapterIndex)))
   }
-  const labels: Record<ChapterPlanHorizon, string> = { next: '下一章', near: '近期', far: '远期' }
-  return selected.slice(0, 6).map(plan => {
-    const range = plan.targetChapterStart === plan.targetChapterEnd
-      ? `第${plan.targetChapterStart + 1}章`
-      : `第${plan.targetChapterStart + 1}-${plan.targetChapterEnd + 1}章`
-    const beats = plan.beats.length ? `\n节拍：${plan.beats.join('；')}` : ''
-    return `• [${labels[plan.horizon]} / ${range}] ${plan.title}\n目标：${plan.objective}\n${plan.summary}${beats}`
-  }).join('\n')
+  return [...selected.slice(0, 6).map(plan => formatChapterPlan(plan, novel, rawTitle)),
+    formatWithheldRevealContext(novel, chapterIndex + 1)].filter(Boolean).join('\n')
 }

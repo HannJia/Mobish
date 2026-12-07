@@ -34,7 +34,10 @@ describe('author definition editing', () => {
     expect(JSON.stringify(novel)).toBe(before)
   })
 
-  it.each([{ id: 'forged' }, { provenance: { revisions: [] } }, { firstAppearChapter: -1 }, { status: 'unknown' }, { aliases: [7] }])('rejects invalid or internal character fields: %j', data => {
+  it.each([
+    { id: 'forged' }, { provenance: { revisions: [] } }, { firstAppearChapter: -1 }, { status: 'unknown' }, { aliases: [7] },
+    { gender: 'unknown' }, { important: 'yes' },
+  ])('rejects invalid or internal character fields: %j', data => {
     const { novel, apply } = fixture(), before = JSON.stringify(novel)
     expect(() => apply({ action: 'create', kind: 'character', data: { name: '独立角色', ...data } as Partial<Character> })).toThrow()
     expect(JSON.stringify(novel)).toBe(before)
@@ -58,6 +61,38 @@ describe('author definition editing', () => {
     expect(result.entity?.provenance).toBeUndefined()
     expect((result.entity as Character).relationships[0].targetName).toBe('过去的称呼')
     expect(novel.chapters[0]).toMatchObject({ status: 'finalized', contentReviewSignature: 'current' })
+  })
+
+  it('edits gender and importance without adding author revisions or invalidating reviews', () => {
+    const { apply, update } = fixture()
+    const created = apply({ action: 'create', kind: 'character',
+      data: { name: '白舟', gender: 'female', important: false } }).entity!
+    expect(created).toMatchObject({ gender: 'female', important: false })
+    const revisions = created.provenance!.revisions
+
+    const genderEdit = update(created, 'character', { gender: 'male' })
+    expect(genderEdit.reviewChapterIds).toEqual([])
+    expect(genderEdit.entity).toMatchObject({ gender: 'male', important: false })
+    expect(genderEdit.entity?.provenance?.revisions).toEqual(revisions)
+
+    const importanceEdit = update(genderEdit.entity!, 'character', { important: true })
+    expect(importanceEdit.reviewChapterIds).toEqual([])
+    expect(importanceEdit.entity).toMatchObject({ gender: 'male', important: true })
+    expect(importanceEdit.entity?.provenance?.revisions).toEqual(revisions)
+  })
+
+  it('edits custom field values and avatar choices without author revisions, and refuses values for a deleted field', () => {
+    const { novel, apply, update } = fixture()
+    novel.settings.characterFields = { order: ['aliases', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: [], custom: [{ id: 'job', label: '职业', multiline: false }] }
+    const created = apply({ action: 'create', kind: 'character', data: { name: '白舟', customFields: { job: '书吏' } } }).entity!
+    const revisions = created.provenance!.revisions
+    const edit = update(created, 'character', { customFields: { job: '捕头' }, avatarImage: 'data:image/webp;base64,AAAA' })
+    expect(edit.reviewChapterIds).toEqual([])
+    expect(edit.entity).toMatchObject({ customFields: { job: '捕头' }, avatarImage: 'data:image/webp;base64,AAAA' })
+    expect(edit.entity?.provenance?.revisions).toEqual(revisions)
+    expect(() => update(edit.entity!, 'character', { customFields: { gone: '旧栏' } })).toThrow('自定义资料栏已删除')
+    expect(() => update(edit.entity!, 'character', { avatarImage: 'https://example.com/a.png' })).toThrow('上传头像')
   })
 
   it('rejects old update/delete snapshots before changing any live definition', () => {

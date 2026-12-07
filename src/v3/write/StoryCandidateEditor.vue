@@ -15,23 +15,23 @@
       <input v-else v-model="draft[field.key]" :type="field.kind === 'number' ? 'number' : 'text'" step="any" :aria-label="field.label" :disabled="busy || disabled || field.readonly" />
     </label>
     <fieldset v-if="baseline.type === 'knowledge'" :disabled="busy || disabled" class="proposition-choice">
-      <legend>作者决定命题身份</legend>
-      <label>身份处理<select v-model="identityAction"><option value="new">保留独立命题</option><option value="link">明确引用已有命题</option><option value="merge">确认两个已有命题等价</option></select></label>
+      <legend>这条认知说的是哪件事</legend>
+      <label>怎么处理<select v-model="identityAction"><option value="new">当作新的一件事</option><option value="link">和已有的某件事是同一件</option><option value="merge">确认两件已有的事是同一件</option></select></label>
       <div v-if="identityAction === 'new' && sameWording.length" class="same-wording" role="status">
-        <p>该角色已有文字相同的命题。若是同一件事的认知变化，请明确引用；保留独立时两条认知都会标为待处理冲突。</p>
-        <button v-for="entry in sameWording" :key="entry.proposition.id" type="button" @click="chooseSameWording(entry.proposition.id)">引用：{{ entry.proposition.text }} · {{ describeProposition(entry.proposition) }}</button>
+        <p>这个人物已有一条文字相同的认知。如果是同一件事的认知变化，请选它；当作新的一件事时，两条认知都会标为待核对。</p>
+        <button v-for="entry in sameWording" :key="entry.proposition.id" type="button" @click="chooseSameWording(entry.proposition.id)">是同一件：{{ propositionLabel(book!, entry) }}</button>
       </div>
       <template v-if="identityAction !== 'new'">
-        <p>相似文字只是线索。选择并确认表示你已核对主体、对象、范围和证据；相反认知仍会并列显示。</p>
-        <label>归入命题<select v-model="targetId"><option value="">请选择已有命题</option><option v-for="entry in propositions" :key="entry.proposition.id" :value="entry.proposition.id">{{ entry.proposition.text }} · {{ describeProposition(entry.proposition) }}</option></select></label>
-        <label v-if="identityAction === 'merge'">另一个已有命题<select v-model="mergeFromId"><option value="">请选择待归并命题</option><option v-for="entry in propositions" :key="entry.proposition.id" :value="entry.proposition.id">{{ entry.proposition.text }} · {{ describeProposition(entry.proposition) }}</option></select></label>
-        <label>等价说明<textarea v-model="identityReason" rows="2"></textarea></label>
+        <p>文字相似只是线索。确认前请核对说的是谁、涉及谁、范围和原文；相互矛盾的认知仍会并列显示。</p>
+        <label>同一件事<select v-model="targetId"><option value="">请选择已有的事</option><option v-for="choice in propositionChoices" :key="choice.id" :value="choice.id">{{ choice.label }}</option></select></label>
+        <label v-if="identityAction === 'merge'">另一件已有的事<select v-model="mergeFromId"><option value="">请选择要并到一起的事</option><option v-for="choice in propositionChoices" :key="choice.id" :value="choice.id">{{ choice.label }}</option></select></label>
+        <label>说明<textarea v-model="identityReason" rows="2"></textarea></label>
         <div v-if="resolutionStates.length > 1" class="conflict-choice">
-          <p>以下认知仍独立保留。仅确认等价不会消除它们。</p>
-          <p v-for="state in resolutionStates" :key="state.id">{{ knowledgeStateLabels[state.state] }}：{{ state.fact }}<span v-if="state.state === 'false_belief'">；角色误信：{{ state.belief }}</span> · {{ state.id }}</p>
-          <label><input v-model="resolveConflicts" type="checkbox" />以本次认知明确取代上述认知；保留原记录、证据与处理说明。</label>
+          <p>下面这些认知仍各自保留，只确认是同一件事不会消掉它们。</p>
+          <p v-for="state in resolutionStates" :key="state.id">{{ knowledgeStateLabels[state.state] }}：{{ state.fact }}<span v-if="state.state === 'false_belief'">；误信：{{ state.belief }}</span> · 第 {{ state.knownSinceChapter + 1 }} 章起</p>
+          <label><input v-model="resolveConflicts" type="checkbox" />用这一条认知替换上面这些；原记录、证据和说明都保留。</label>
         </div>
-        <label><input v-model="identityConfirmed" type="checkbox" />我已核对并确认命题等价；原 ID、证据、冲突认知及本次决定保留。</label>
+        <label><input v-model="identityConfirmed" type="checkbox" />我已核对，确认是同一件事；原记录、证据、矛盾的认知和这次决定都保留。</label>
       </template>
     </fieldset>
     <label>作者说明（可选）<textarea v-model="authorNote" rows="2" aria-label="候选修改说明" :disabled="busy || disabled"></textarea></label>
@@ -48,8 +48,8 @@ import { computed, ref, watch } from 'vue'
 import type { CandidateChange } from '@/types/reconstruction'
 import { candidateFieldValues, parseEditableCandidate, type CandidateField } from '@/services/candidateEditing'
 import { memoryCandidateFields, memoryCandidateValue } from '@/services/characterMemoryCandidateEditing'
-import { describeProposition, knowledgeResolutionSignature } from '@/services/characterMemoryIdentity'
-import { getCharacterStateSnapshot, getPropositionCatalog, knowledgeStateLabels } from '@/services/reconstructionCharacterState'
+import { knowledgeResolutionSignature } from '@/services/characterMemoryIdentity'
+import { getCharacterStateSnapshot, getPropositionCatalog, knowledgeStateLabels, propositionLabel } from '@/services/reconstructionCharacterState'
 import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import type { CharacterMemoryAuthorDecision } from '@/types/characterMemory'
@@ -71,6 +71,14 @@ const propositions = computed(() => {
   const chapter = novel?.chapters.find(item => item.id === candidate.chapterId)
   if (!novel || !chapter) return []
   return getPropositionCatalog(novel, precedingRecords.value, chapter.chapterIndex, 'through')
+})
+/** 下拉框按出处章节排，文字相同的几条靠章号和原文区分。 */
+const propositionChoices = computed(() => {
+  const novel = book.value
+  if (!novel) return []
+  const order = new Map(novel.chapters.map(item => [item.id, item.chapterIndex]))
+  return propositions.value.map(entry => ({ id: entry.proposition.id, label: propositionLabel(novel, entry), at: order.get(entry.evidence[0]?.sourceId || '') ?? Infinity }))
+    .sort((a, b) => a.at - b.at)
 })
 const resolutionStates = computed(() => {
   const novel = book.value, chapter = novel?.chapters.find(item => item.id === baseline.value.chapterId)
@@ -124,9 +132,9 @@ const serialized = computed(() => {
     if (baseline.value.type === 'knowledge' && identityAction.value !== 'new') {
       const target = propositions.value.find(entry => entry.proposition.id === targetId.value)
       const from = propositions.value.find(entry => entry.proposition.id === mergeFromId.value)
-      if (!identityConfirmed.value || !target) throw new Error('请选择已有命题并明确确认等价。')
-      if (identityAction.value === 'merge' && (!from || from.canonicalId === target.canonicalId || !identityReason.value.trim())) throw new Error('请选择两个不同命题并填写归并说明。')
-      if (resolveConflicts.value && !identityReason.value.trim()) throw new Error('请填写明确处理旧认知的说明。')
+      if (!identityConfirmed.value || !target) throw new Error('请选择已有的事，并勾选确认是同一件。')
+      if (identityAction.value === 'merge' && (!from || from.canonicalId === target.canonicalId || !identityReason.value.trim())) throw new Error('请选择两件不同的事，并填写说明。')
+      if (resolveConflicts.value && !identityReason.value.trim()) throw new Error('替换旧认知前请填写说明。')
     }
     return { error: '', value: memoryCandidateValue(baseline.value, draft.value) }
   }

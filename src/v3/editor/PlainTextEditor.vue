@@ -187,6 +187,13 @@ function replaceDocument(text: string, view = editor.value?.view) {
   flushMarks()
 }
 
+/** 整体换成新文本，但作为一次普通编辑记入撤销栈（Ctrl+Z 可还原），用于整章排版清理。 */
+function replaceText(text: string) {
+  const view = editor.value?.view
+  if (!view) return
+  view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, plainTextToDoc(view.state.schema, text).content))
+}
+
 function flushMarks() {
   const view = editor.value?.view
   if (!view || !pendingMarks) return
@@ -327,7 +334,7 @@ onBeforeUnmount(() => {
   editor.value?.destroy()
 })
 
-defineExpose({ getSelectionOffsets, revealRange, focus, coordsAtOffset, replaceDocument, getText, insertText })
+defineExpose({ getSelectionOffsets, revealRange, focus, coordsAtOffset, replaceDocument, replaceText, getText, insertText })
 </script>
 
 <style>

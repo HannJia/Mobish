@@ -18,7 +18,7 @@ import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { isStoredChapterReviewSignature, isStoredChapterReviewSourceVersion } from './chapterReviewIdentity'
 import { normalizeStoredReviewCoverage, isReviewCoverageComplete } from './chapterReviewAcceptance'
 import { isReviewCheckpoint } from './chapterReviewCheckpoint'
-import type { AiRun, CandidateChange, CanonMutationRecord, ChapterReview, CreationDraft, EvidenceRef, ReviewFinding } from '@/types/reconstruction'
+import type { AiRun, CandidateChange, CanonMutationRecord, ChapterOutlineCandidate, ChapterReview, CreationDraft, EvidenceRef, OutlineOpeningCheck, ReviewFinding } from '@/types/reconstruction'
 
 type Check = (value: unknown, path: string) => void
 type Row = { id: string }
@@ -26,6 +26,8 @@ interface Workspace {
   editorDrafts?: EditorDraft[]
   storyMemories?: StoryMemoryRecord[]
   impactReports?: StoryImpactReport[]
+  chapterOutlineCandidates?: ChapterOutlineCandidate[]
+  outlineOpeningChecks?: OutlineOpeningCheck[]
   novelId: string
   creationDraft?: CreationDraft
   candidates: CandidateChange[]
@@ -47,6 +49,7 @@ const number: Check = (value, path) => { if (typeof value !== 'number' || !Numbe
 const finite: Check = (value, path) => { if (typeof value !== 'number' || !Number.isFinite(value)) fail(path) }
 const integer: Check = (value, path) => { number(value, path); if (!Number.isSafeInteger(value)) fail(path) }
 const positive: Check = (value, path) => { number(value, path); if ((value as number) <= 0) fail(path) }
+const positiveInteger: Check = (value, path) => { integer(value, path); if ((value as number) < 1) fail(path) }
 const boolean: Check = (value, path) => { if (typeof value !== 'boolean') fail(path) }
 const date: Check = (value, path) => {
   text(value, path)
@@ -308,8 +311,18 @@ const draft = object({ id, entry: oneOf('idea', 'import', 'blank'), initialInput
     }
   }, updatedAt: date,
 })
+const chapterOutline = object({ plot: text, keyEvents: list(text), endingState: text, viewpointCharacterId: optional(id),
+  castCharacterIds: list(id), mustHappen: list(text),
+  withheldReveals: list(object({ content: text, untilChapterNumber: positiveInteger })),
+})
+const chapterOutlineCandidate = object({ id, planId: optional(id), chapterNumber: positiveInteger, title: text, outline: chapterOutline,
+  baseVersion: text, source: oneOf('ai', 'breakdown'), status: oneOf('pending', 'adopted', 'discarded'), createdAt: date, decidedAt: optional(date),
+})
+const outlineOpeningCheck = object({ chapterNumber: positiveInteger, chapterId: optional(id), fromPlanId: id, createdAt: date })
 const workspace = object({ novelId: id, editorDrafts: optional(list(object({}), 10_000)), creationDraft: optional(draft), candidates: list(candidate), reviewFindings: list(finding),
-  chapterReviews: list(review), aiRuns: list(run), canonMutations: list(mutation), storyMemories: optional(list(object({}))), impactReports: optional(list(object({}))) })
+  chapterReviews: list(review), aiRuns: list(run), canonMutations: list(mutation), storyMemories: optional(list(object({}))), impactReports: optional(list(object({}))),
+  chapterOutlineCandidates: optional(list(chapterOutlineCandidate)), outlineOpeningChecks: optional(list(outlineOpeningCheck)),
+})
 
 function unique(rows: Row[], path: string, seen = new Set<string>()): void {
   for (const row of rows) {
@@ -448,6 +461,7 @@ export function validateReconstructionWorkspaces(value: unknown, novels: Novel[]
     for (const memory of item.storyMemories || []) assertStoryMemoryRecord(memory, item.novelId)
     unique(item.impactReports || [], `${path}.${item.novelId}.impactReports`)
     for (const report of item.impactReports || []) assertStoryImpactReport(report, item.novelId)
+    unique(item.chapterOutlineCandidates || [], `${path}.${item.novelId}.chapterOutlineCandidates`)
     const candidateIds = tables.get('canonMutationCandidateIds') || new Set<string>()
     unique(item.canonMutations.map(row => ({ id: row.candidateId })), `${path}.canonMutations.candidateId`, candidateIds)
     tables.set('canonMutationCandidateIds', candidateIds) // SQL UNIQUE(candidate_id).

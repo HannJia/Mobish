@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildContinuityFindings, mergeReviewFindings, parseReviewFindings } from './reconstructionFindings'
+import { buildContinuityFindings, mergeReviewFindings, parseReviewFindings, plainFindingTitle, stripEmphasis } from './reconstructionFindings'
 
 describe('structured reconstruction findings', () => {
   const input = {
@@ -24,6 +24,14 @@ describe('structured reconstruction findings', () => {
     expect(findings[0]).toMatchObject({ severity: 'blocker', type: 'timeline', blocksFinalization: true, quotedText: '第三天抵达学院' })
     expect(findings[1]).toMatchObject({ severity: 'suggestion', type: 'pacing', blocksFinalization: false })
     expect(findings[0].evidence).toHaveLength(1)
+  })
+
+  it('drops Markdown emphasis and list markers from finding titles', () => {
+    const report = '## 必改问题\n- **人物称呼不一致**：前文叫「林澈」，这里写成「林彻」。\n## 建议修改\n1. [**节奏**] 可以补充环境细节。'
+    const findings = parseReviewFindings({ ...input, report })
+    expect(findings.map(finding => finding.title)).toEqual(['人物称呼不一致', '节奏'])
+    expect(plainFindingTitle('### 2. __时间线__')).toBe('时间线')
+    expect(stripEmphasis('把**第三天**改成第二天')).toBe('把第三天改成第二天')
   })
 
   it('classifies explicit foreshadowing findings separately from plot findings', () => {

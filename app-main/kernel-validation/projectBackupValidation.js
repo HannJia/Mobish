@@ -12,7 +12,9 @@ const entityProvenanceValidation_1 = require("./entityProvenanceValidation");
 const knowledgeSummaryCoverage_1 = require("./knowledgeSummaryCoverage");
 const storyArcValidation_1 = require("./storyArcValidation");
 const chapterReviewAcceptance_1 = require("./chapterReviewAcceptance");
+const volumeStages_1 = require("./volumeStages");
 const storyTime_1 = require("./storyTimeTypes");
+const characterFields_1 = require("./characterFields");
 const fail = (path) => { throw new Error(`备份数据不完整或无效：${path}`); };
 const text = (value, path) => { if (typeof value !== 'string' || value.length > 5000000)
     fail(path); };
@@ -23,6 +25,8 @@ const id = (value, path) => { text(value, path); if (!value.trim() || value.leng
 const number = (value, path) => { if (typeof value !== 'number' || !Number.isFinite(value))
     fail(path); };
 const integer = (value, path) => { number(value, path); if (!Number.isInteger(value) || value < 0)
+    fail(path); };
+const positiveInteger = (value, path) => { integer(value, path); if (value < 1)
     fail(path); };
 // -1 is the explicit "未分卷" chapter assignment; actual volumes remain nonnegative.
 const chapterVolumeIndex = (value, path) => { if (value !== -1)
@@ -232,6 +236,14 @@ const settings = object({
     romance: object(strings('romanceType developmentPace toneChanges emotionalConflict')),
     payoff: object({ ...strings('faceSlapFrequency levelUpPace'), patterns: list(text, 1000) }),
     structure: object(strings('foreshadowingDensity')), otherSettings: text,
+    characterFields: optional((value, path) => {
+        try {
+            (0, characterFields_1.assertCharacterFieldSettings)(value);
+        }
+        catch {
+            fail(path);
+        }
+    }),
 });
 const dialogue = object({ id, role: oneOf('user', 'assistant'), content: text, timestamp: date, failed: optional(boolean),
     search: optional(object({ protocol: oneOf('responses', 'anthropic', 'openrouter', 'chat-completions'),
@@ -260,6 +272,7 @@ const chapterFields = { id, volumeIndex: chapterVolumeIndex, chapterIndex: integ
     status: oneOf('draft', 'writing', 'completed', 'reviewed', 'finalized', 'locked'), ...times, versions,
     sceneNotes: optional(list(object({ id, title: text, content: text, source, ...times }), 10000)),
 };
+const archivedPlanStatuses = optional(list(object({ id, status: oneOf('planned', 'active', 'awaiting_review', 'completed', 'archived') })));
 const storyTimeRecord = object({ id, kind: oneOf('origin', 'absolute', 'relative'), status: oneOf('current', 'superseded', 'invalid', 'unverified'),
     boundary: oneOf('origin', 'chapter'), chapterId: optional(id), chapterIndex: optional(integer), startDay: number, endDay: number,
     elapsedDays: number, confirmedAt: date, confirmationOrder: integer, source: oneOf('author', 'canon', 'unverified'),
@@ -285,11 +298,26 @@ const book = object({
     chapterLengthPolicy: optional(chapterLengthPolicy),
     status: oneOf('creating', 'writing', 'archived', 'trash', 'completed'), ...times, knowledgeBaseIds: list(id, 1000),
     volumes: list(object({ id, volumeIndex: integer, ...strings('title theme summary keyTurningPoints characterChanges'),
-        estimatedChapters: number, estimatedWordCount: number, versions, sourceVolumeNumber: optional(integer), skeletonBeatIds: optional(list(id, 1000)) }), 10000),
+        estimatedChapters: number, estimatedWordCount: number, versions, sourceVolumeNumber: optional(integer), skeletonBeatIds: optional(list(id, 1000)),
+        stages: optional(list(object({ id, title: text, targetChapterStart: integer, targetChapterEnd: integer, endChange: text }))),
+    }), 10000),
     chapters: list(object(chapterFields), 30000),
-    archivedChapters: optional(list(object({ ...chapterFields, archivedAt: date }), 30000)),
+    archivedChapters: optional(list(object({ ...chapterFields, archivedAt: date,
+        archivedPlans: archivedPlanStatuses, archivedDraftPlans: archivedPlanStatuses }), 30000)),
     characters: list(object({ id, ...strings('name identity personality powerLevel faction description avatarColor'), aliases: list(text),
         avatarId: optional(text),
+        gender: optional(oneOf('male', 'female')), important: optional(boolean),
+        customFields: optional((value, path) => {
+            try {
+                (0, characterFields_1.assertCustomFieldValues)(value);
+            }
+            catch {
+                fail(path);
+            }
+        }),
+        avatarImage: optional((value, path) => { if (!(0, characterFields_1.isAvatarImage)(value))
+            fail(path); }),
+        avatarOff: optional(oneOf(true)),
         status: oneOf('活跃', '退场', '死亡', '失踪', '待核对'), firstAppearChapter: number, events: list(text),
         relationships: (value, path) => {
             list(object({ targetId: id, targetName: text, relation: text }))(value, path);
@@ -317,6 +345,10 @@ const book = object({
     }))),
     chapterPlans: optional(list(object({ id, ...strings('title objective summary'), beats: list(text),
         horizon: oneOf('next', 'near', 'far'), targetChapterStart: integer, targetChapterEnd: integer,
+        outline: optional(object({ plot: text, keyEvents: list(text), endingState: text, viewpointCharacterId: optional(id),
+            castCharacterIds: list(id), mustHappen: list(text),
+            withheldReveals: list(object({ content: text, untilChapterNumber: positiveInteger })),
+        })), chapterId: optional(id),
         relatedArcIds: list(id), relatedEventIds: list(id), status: oneOf('planned', 'active', 'awaiting_review', 'completed', 'archived'), source, versions, ...times,
     }))),
     storyStateProposals: optional(list(object({ id, targetType: oneOf('story_arc', 'arc_node', 'event', 'chapter_plan'),
@@ -420,8 +452,12 @@ function validateProjectBackup(value) {
         entityOwners.set(ownerKey(kind, value), owners);
     };
     for (const novel of project.novels) {
-        for (const character of novel.characters)
+        for (const character of novel.characters) {
+            if ([character.avatarId, character.avatarImage, character.avatarOff].filter(Boolean).length > 1) {
+                fail(`${novel.title}.characters.${character.id}：头像设置互斥`);
+            }
             registerEntity('character', character.id, novel.id);
+        }
         for (const event of novel.eventLog)
             registerEntity('event', event.id, novel.id);
         for (const arc of novel.storyArcs || []) {
@@ -526,6 +562,16 @@ function validateProjectBackup(value) {
                 fail('分卷原始序号无效');
             if (volume.skeletonBeatIds && new Set(volume.skeletonBeatIds).size !== volume.skeletonBeatIds.length)
                 fail('分卷骨架节点重复');
+            if (volume.stages) {
+                try {
+                    (0, volumeStages_1.validateVolumeStages)(novel.volumes, volume.id, volume.stages);
+                }
+                catch {
+                    fail('分卷阶段范围无效');
+                }
+                if (volume.stages.some((stage, index, stages) => index > 0 && stages[index - 1].targetChapterStart > stage.targetChapterStart))
+                    fail('分卷阶段范围无效');
+            }
             for (const version of volume.versions || [])
                 object({ ...strings('title theme summary keyTurningPoints characterChanges'), volumeIndex: integer, estimatedChapters: number, estimatedWordCount: number })(JSON.parse(version.snapshot), `${volume.title}：历史快照`);
         }

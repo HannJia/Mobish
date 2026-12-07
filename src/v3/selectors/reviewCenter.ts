@@ -6,6 +6,7 @@ import { projectStoryTime } from '@/services/storyTime'
 import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
 import { candidatePreview } from './candidatePreview'
+import { plainFindingTitle, stripEmphasis } from '@/services/reconstructionFindings'
 
 export interface ReviewCenterInput {
   novel: Novel
@@ -148,7 +149,7 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
     for (const finding of row.openFindings) {
       queue.push({ id: 'finding:' + finding.id, chapterId: row.chapter.id, chapterIndex, kind: 'finding',
         level: finding.severity === 'blocker' ? 'blocker' : finding.severity === 'warning' ? 'warning' : 'suggestion',
-        category: findingTypeLabel[finding.type] ?? '审校', title: finding.title, detail: finding.explanation })
+        category: findingTypeLabel[finding.type] ?? '审校', title: plainFindingTitle(finding.title), detail: stripEmphasis(finding.explanation) })
     }
     for (const candidate of row.pendingCandidates) {
       const preview = candidatePreview(candidate, input.novel.characters, input.novel.eventLog)

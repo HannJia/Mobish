@@ -91,13 +91,52 @@ describe('V3 规划三栏与真实投影', () => {
   it('保留完整工作台导航与实体选择的 V3 路由', async () => {
     book(); await mountPlan()
     await button('规划工作台').trigger('click'); await nextTick()
-    expect(wrapper!.get('.planner-stub').attributes('data-tab')).toBe('plans')
+    expect(wrapper!.get('.planner-stub').attributes('data-tab')).toBe('scenes')
     await wrapper!.get('.planner-navigate').trigger('click'); await nextTick()
     expect(wrapper!.get('.planner-stub').attributes('data-tab')).toBe('arcs')
     expect(wrapper!.get('.planner-stub').attributes('data-selection')).toBe('arc-1')
     expect(replace).toHaveBeenLastCalledWith({ query: { view: 'workbench', plannerTab: 'arcs', plannerSelection: 'arc-1' } })
     await wrapper!.get('.planner-tab-change').trigger('click')
     expect(replace).toHaveBeenLastCalledWith({ query: { view: 'workbench', plannerTab: 'memory', plannerSelection: undefined } })
+  })
+
+  it('第一次进入是逐章细纲，切到情节线与伏笔后记住选择', async () => {
+    planningBook(); route.query = { planChapter: '1' }
+    await mountPlan()
+    expect(wrapper!.find('.ob').exists()).toBe(true)
+    expect(wrapper!.find('.plan-layout').exists()).toBe(false)
+    expect(wrapper!.get('.ob-ch[aria-selected="true"]').text()).toContain('第 1 章')
+    expect(button('逐章细纲').attributes('aria-pressed')).toBe('true')
+    await wrapper!.findAll('.ob-ch')[1].trigger('click')
+    expect(replace).toHaveBeenLastCalledWith({ query: { planChapter: '2', planVolume: undefined, planFocus: undefined } })
+    await button('情节线与伏笔').trigger('click'); await nextTick()
+    expect(wrapper!.find('.plan-layout').exists()).toBe(true)
+    expect(replace).toHaveBeenLastCalledWith({ query: { planChapter: '1', view: 'overview' } })
+    wrapper!.unmount()
+    await mountPlan()
+    expect(wrapper!.find('.plan-layout').exists()).toBe(true)
+    expect(button('情节线与伏笔').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('章纲只在逐章细纲里编辑：打开工作台章节计划的入口转过去，跨章计划仍在工作台', async () => {
+    const { novels, novel, plan } = planningBook()
+    const range = novels.addChapterPlan(novel.id, { horizon: 'near', title: '跨章', objective: '', summary: '', beats: [], targetChapterStart: 0, targetChapterEnd: 1,
+      relatedArcIds: [], relatedEventIds: [], status: 'planned', source: 'user' })!
+    route.query = { view: 'workbench', plannerTab: 'plans', plannerSelection: plan.id }
+    await mountPlan()
+    expect(wrapper!.find('.ob').exists()).toBe(true)
+    expect(replace).toHaveBeenLastCalledWith({ query: { view: 'outlines', planChapter: '1', plannerTab: undefined, plannerSelection: undefined, planVolume: undefined, planFocus: undefined } })
+    wrapper!.unmount()
+    route.query = { view: 'workbench', plannerTab: 'plans', plannerSelection: range.id }
+    await mountPlan()
+    expect(wrapper!.get('.planner-stub').attributes('data-tab')).toBe('plans')
+    await wrapper!.get('.planner-tab-change').trigger('click')
+    wrapper!.unmount()
+    route.query = { view: 'overview', planChapter: '2' }
+    await mountPlan()
+    await button('章纲').trigger('click'); await nextTick()
+    expect(wrapper!.find('.ob').exists()).toBe(true)
+    expect(wrapper!.get('.ob-ch[aria-selected="true"]').text()).toContain('第 2 章')
   })
 
   it('空作品仍显示三栏空态，不编造章节、场景或伏笔', async () => {
@@ -248,7 +287,12 @@ describe('V3 规划三栏与真实投影', () => {
   it('总纲保存失败仍保留输入和重试入口，成功调用既有影响事务', async () => {
     const { novels, novel } = book()
     const save = vi.spyOn(novels, 'updateOutlineWithImpact').mockRejectedValueOnce(new Error('保存被阻止')).mockResolvedValueOnce(true)
-    await mountPlan(); await button('总纲编辑').trigger('click'); await button('编辑').trigger('click')
+    await mountPlan(); await button('总纲').trigger('click')
+    // 顶栏四项在同一组切换里，总纲页也有一项是选中的
+    const seg = wrapper!.get('.plan-view-seg')
+    expect(seg.findAll('button').map(item => item.text())).toEqual(['逐章细纲', '情节线与伏笔', '总纲', '规划工作台'])
+    expect(seg.findAll('button[aria-pressed="true"]').map(item => item.text())).toEqual(['总纲'])
+    await button('编辑').trigger('click')
     await wrapper!.get('textarea').setValue('作者未丢失的新总纲')
     await button('保存总纲').trigger('click'); await flushPromises()
     expect(wrapper!.get('[role="alert"]').text()).toContain('输入已保留')

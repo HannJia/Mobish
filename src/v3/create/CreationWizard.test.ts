@@ -346,3 +346,55 @@ describe('independent writing and settings choices', () => {
     wrapper.unmount()
   })
 })
+
+describe('参考小说设定导入（其他 AI 返回的 JSON）', () => {
+  const withModal = { global: { renderStubDefaultSlot: true, stubs: { CreationModePicker: false, V3Modal: false } } }
+  async function importJson(wrapper: WizardWrapper, json: string) {
+    await wrapper.findAll('button').find(button => button.text() === '粘贴 / 导入设定')!.trigger('click')
+    wrapper.findAllComponents({ name: 'V3Input' }).find(item => item.attributes('aria-label') === '参考小说设定 JSON')!.vm.$emit('update:value', json)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '解析并预览')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '确认导入并填充')!.trigger('click')
+    await flushPromises()
+  }
+
+  it('模型把中文类名写进 genre / subGenre 时按名称识别，第二步仍能点下一步', async () => {
+    const wrapper = shallowMount(CreateWizard, withModal)
+    await choose(wrapper, 'manual', 'custom')
+    await wrapper.findAll('.genre-btn').find(button => button.text() === '都市')!.trigger('click')
+    await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
+    await wrapper.get('#wizard-next-btn').trigger('click')
+    await importJson(wrapper, '{"genre":"玄幻","subGenre":"东方玄幻","targetWordCountMin":100,"targetWordCountMax":120}')
+    expect(wrapper.get('#wizard-next-btn').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.footer-issue').exists()).toBe(false)
+    await wrapper.get('#wizard-next-btn').trigger('click')
+    expect(wrapper.find('#wizard-page-3').exists()).toBe(true)
+    expect(wrapper.text()).toContain('东方玄幻')
+    wrapper.unmount()
+  })
+
+  it('认不出的大类和超出 1–999 万字的字数不写进表单，第二步仍能继续', async () => {
+    const wrapper = shallowMount(CreateWizard, withModal)
+    await choose(wrapper, 'manual', 'custom')
+    await wrapper.findAll('.genre-btn').find(button => button.text() === '都市')!.trigger('click')
+    await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
+    await wrapper.get('#wizard-next-btn').trigger('click')
+    await importJson(wrapper, '{"genreLabel":"蒸汽朋克","targetWordCountMin":3000,"targetWordCountMax":3200}')
+    expect(wrapper.text()).toContain('80 万 — 120 万字')
+    expect(wrapper.text()).toContain('商战职场')
+    expect(wrapper.get('#wizard-next-btn').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('下一步不可用时在按钮旁说明原因', async () => {
+    const wrapper = shallowMount(CreateWizard, withModal)
+    await choose(wrapper, 'manual', 'custom')
+    expect(wrapper.get('.footer-issue').text()).toBe('请选择小说大类')
+    await wrapper.findAll('.genre-btn').find(button => button.text() === '都市')!.trigger('click')
+    expect(wrapper.get('#wizard-next-btn').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.footer-issue').text()).toBe('请选择「都市」的子类')
+    await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
+    expect(wrapper.find('.footer-issue').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

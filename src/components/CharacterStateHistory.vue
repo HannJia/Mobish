@@ -18,15 +18,15 @@
     <template v-else>
       <h4>截至第{{ chapterIndex + 1 }}章的有效状态</h4>
       <p v-if="!currentStates.length">没有已确认且证据有效的人物状态。请在章节审校中确认知情或关系候选。</p>
-      <ul v-else><li v-for="change in currentStates" :key="change.after.id">{{ describeCharacterState(novel, change) }}</li></ul>
+      <ul v-else><li v-for="change in currentStates" :key="change.after.id">{{ characterStateText(novel, change) }}</li></ul>
       <p v-for="item in invalidStates" :key="item.record.id" class="state-warning" role="status">{{ item.record.summary }}：{{ item.issue }}，需要重新审校。</p>
       <details>
-        <summary>命题身份的作者决定（{{ snapshot.propositionDecisions.length }}）</summary>
+        <summary>你确认过的「是同一件事」（{{ snapshot.propositionDecisions.length }}）</summary>
         <article v-for="item in snapshot.propositionDecisions" :key="item.record.id" class="state-entry">
           <strong>{{ item.active ? '在本章有效' : '已停用' }}</strong>
-          <p>{{ memoryDecision(item.record)?.fromIds.join('、') }} → {{ memoryDecision(item.record)?.targetId }}</p>
-          <p>作者说明：{{ memoryDecision(item.record)?.reason || '作者明确选择引用已有命题' }}</p>
-          <p v-if="memoryDecision(item.record)?.resolvedStateIds?.length">作者明确处理的旧认知：{{ memoryDecision(item.record)?.resolvedStateIds?.join('、') }}；原记录和证据保留。</p>
+          <p>{{ memoryDecision(item.record)?.fromIds.map(labelOf).join('、') }} → {{ labelOf(memoryDecision(item.record)!.targetId) }}</p>
+          <p>作者说明：{{ memoryDecision(item.record)?.reason || '你确认这是同一件事' }}</p>
+          <p v-if="memoryDecision(item.record)?.resolvedStateIds?.length">作者明确处理的旧认知：{{ memoryDecision(item.record)?.resolvedStateIds?.map(labelOf).join('、') }}；原记录和证据保留。</p>
           <p v-if="item.issue" class="state-warning">{{ item.issue }}</p>
           <blockquote v-for="ref in memoryDecision(item.record)?.evidence" :key="ref.id">{{ ref.quote }}</blockquote>
         </article>
@@ -34,7 +34,7 @@
       <details>
         <summary>变化历史与原文证据（{{ history.length }}）</summary>
         <article v-for="item in history" :key="item.record.id" class="state-entry">
-          <strong>{{ describeCharacterState(novel, item.record.characterState!) }}</strong>
+          <strong>{{ characterStateText(novel, item.record.characterState!) }}</strong>
           <small>作者确认时间：{{ item.record.appliedAt }}</small>
           <p v-if="item.issue" class="state-warning">{{ item.issue }}（已过时）</p>
           <blockquote v-for="evidence in item.record.characterState!.after.evidence" :key="evidence.id">{{ evidence.quote }}</blockquote>
@@ -50,7 +50,7 @@
 import { computed, ref, watch } from 'vue'
 import type { Novel } from '@/types/novel'
 import type { CanonMutationRecord, CharacterStateChange } from '@/types/reconstruction'
-import { describeCharacterState, getCharacterStateHistory, getCharacterStateSnapshot } from '@/services/reconstructionCharacterState'
+import { characterStateText, getCharacterStateHistory, getCharacterStateSnapshot } from '@/services/reconstructionCharacterState'
 import type { MemoryKnowledgeEdge } from '@/types/characterMemory'
 const memoryDecision = (record: CanonMutationRecord) => record.characterState?.kind === 'knowledge' ? (record.characterState.after as MemoryKnowledgeEdge).propositionDecision : undefined
 
@@ -69,8 +69,21 @@ const currentStates = computed(() => [
   ...snapshot.value.relationships.map(after => ({ kind: 'relationship' as const, after })),
 ].filter(matches))
 const invalidStates = computed(() => snapshot.value.invalid.filter(item => matches(item.record.characterState!)))
-const history = computed(() => getCharacterStateHistory(props.novel, props.records, chapterIndex.value)
-  .filter(item => matches(item.record.characterState!)).reverse())
+const allHistory = computed(() => getCharacterStateHistory(props.novel, props.records, chapterIndex.value))
+const history = computed(() => allHistory.value.filter(item => matches(item.record.characterState!)).reverse())
+/** 作者决定里记的是命题和认知的编号，显示成对应的文字。 */
+const labels = computed(() => {
+  const map = new Map<string, string>()
+  for (const item of allHistory.value) {
+    const state = item.record.characterState!
+    if (state.kind !== 'knowledge') continue
+    const after = state.after as MemoryKnowledgeEdge
+    map.set(after.id, '「' + after.fact + '」')
+    if (after.proposition) map.set(after.proposition.id, '「' + after.proposition.text + '」')
+  }
+  return map
+})
+const labelOf = (id: string) => labels.value.get(id) || '（已不存在的认知）'
 </script>
 
 <style scoped>

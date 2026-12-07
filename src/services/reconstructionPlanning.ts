@@ -90,7 +90,10 @@ export function getApprovedPlanning(draft: CreationDraft | undefined, chapterInd
   if (novel) draft = syncCreationDraftPlanning(draft, novel, draft.updatedAt)
   try { requireConfirmedStory(draft) } catch { return undefined }
   const { updatedAt: _updated, approval: _approval, cardConfirmations: _cards, ...contract } = draft.contract
+  const outlineIds = new Set(novel?.chapterPlans?.filter(plan => plan.outline)
+    .map(plan => 'chapter-plan:' + plan.id))
   const plans = draft.chapterPlans.filter(item => item.approval === 'approved' && item.status !== 'archived'
+    && !outlineIds.has(item.id)
     && item.number <= chapterIndex + 1 && (item.endNumber ?? item.number) >= chapterIndex + 1)
   return { contract, chapters: plans.map(({ status: _status, approval: _approved, scenePlanIds, ...plan }) => ({ ...plan,
     scenes: draft.scenePlans.filter(scene => scene.chapterPlanId === plan.id && scene.approval === 'approved' && scenePlanIds.includes(scene.id))

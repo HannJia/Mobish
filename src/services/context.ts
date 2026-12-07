@@ -14,15 +14,18 @@ import { orderKnowledgeSources, selectKnowledgeEntries } from './knowledgeSelect
 import { formatSectionHit, retrieveKnowledgeSections } from './knowledgeSections'
 import { buildSemanticRecords, formatEvidence, queryPersistedSemanticEvidence, retrieveSemanticEvidence, SemanticSourceChangedError } from '@/services/semanticIndex'
 import { isRemoteEmbeddingEnabled } from '@/services/embeddings'
-import { formatChapterPlanContext } from '@/services/storyPlanning'
+import { formatChapterPlan, formatChapterPlanContext } from '@/services/storyPlanning'
+import { formatWithheldRevealContext, getChapterOutlineView } from './chapterOutline'
 import { buildBoundKnowledgeSignature } from '@/services/knowledgeContext'
 import { projectStoryTime, projectStoryTimeTimeline } from './storyTime'
+import { chapterLabel, chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { equipmentSnapshot, formatEquipmentTotals } from '@/services/dataPanelEquipment'
 import { buildReconstructionContextPack, formatReconstructionContextPack } from '@/services/reconstructionContext'
 import type { CanonMutationRecord, ContextPack, CreationDraft } from '@/types/reconstruction'
 import { formatApprovedPlanning, getApprovedPlanning } from './reconstructionPlanning'
 import { formatCharacterStateContext } from './reconstructionCharacterState'
 import { getRelationshipProjection } from './relationshipProjection'
+import { customFieldLines, isCharacterFieldVisible } from './characterFields'
 
 
 export interface WritingContext {
@@ -127,12 +130,16 @@ export function selectRelevantCharacters(novel: Novel, sourceText: string, limit
   return selected.length > 0 ? selected : activeChars.slice(0, limit)
 }
 
-function formatCharacter(c: Character, relationships: ReturnType<typeof getRelationshipProjection>): string {
-  let entry = `• ${c.name}（${c.identity || '未知身份'}）`
-  if (c.personality) entry += `，性格：${c.personality}`
-  if (c.faction) entry += `，阵营：${c.faction}`
-  if (c.powerLevel) entry += `，实力：${c.powerLevel}`
+function formatCharacter(c: Character, relationships: ReturnType<typeof getRelationshipProjection>, settings: Novel['settings']): string {
+  const gender = c.gender ? (c.gender === 'male' ? '男' : '女') : ''
+  let entry = `• ${c.name}`
+  if (isCharacterFieldVisible(settings, 'identity')) entry += `（${gender ? gender + '，' : ''}${c.identity || '未知身份'}）`
+  else if (gender) entry += `（${gender}）`
+  if (c.personality && isCharacterFieldVisible(settings, 'personality')) entry += `，性格：${c.personality}`
+  if (c.faction && isCharacterFieldVisible(settings, 'faction')) entry += `，阵营：${c.faction}`
+  if (c.powerLevel && isCharacterFieldVisible(settings, 'powerLevel')) entry += `，实力：${c.powerLevel}`
   if (c.status === '失踪') entry += `，当前状态：失踪`
+  for (const line of customFieldLines(settings, c)) entry += `，${line}`
   const current = relationships.edges.filter(edge => edge.source.id === c.id)
   if (current.length > 0) {
     const rels = current.map(edge => `${edge.target.name}(${edge.relation})`).join('、')
@@ -154,7 +161,7 @@ function formatDataPanelItem(item: Novel['dataPanels'][number], panels: Novel['d
   return `• [${item.category}] ${item.name}：${fields || '暂无字段'}${owner}${keywords}${effective ? `\n${effective}` : ''}`
 }
 
-function buildPreviousSummary(novel: Novel, chapterIdx: number, budget: ContextBudget, storyMemories: StoryMemoryRecord[]): string {
+function buildPreviousSummary(novel: Novel, chapterIdx: number, budget: ContextBudget, storyMemories: StoryMemoryRecord[], rawTitle: boolean): string {
   const summaryChapters = novel.chapters
     .filter(c => c.chapterIndex < chapterIdx && getCurrentChapterSummary(c))
     .sort((a, b) => b.chapterIndex - a.chapterIndex)
@@ -166,7 +173,7 @@ function buildPreviousSummary(novel: Novel, chapterIdx: number, budget: ContextB
   const recent: string[] = []
   let remaining = recentBudget
   for (const chapter of summaryChapters.reverse()) {
-    const label = `【第${chapter.chapterIndex + 1}章 ${chapter.title}】`
+    const label = `【${rawTitle ? `第${chapter.chapterIndex + 1}章 ${chapter.title}` : chapterLabel(chapter.chapterIndex, chapter.title)}】`
     const available = remaining - label.length - (recent.length ? 2 : 0)
     if (available <= 0) break
     const line = label + limitText(getCurrentChapterSummary(chapter), available)
@@ -253,6 +260,22 @@ function isActiveGlobalPlan(event: EventLogEntry): boolean {
 }
 
 /**
+ * 本章的章纲指引（细纲、已确认的规划、暂缓揭露），起草、续写、审校和对话共用。
+ * rawTitle：审校的输入签名存在作者数据里，审校要原样写标题；写作时去掉标题里重复的章号。
+ */
+export function buildChapterGuidance(novel: Novel, chapterIdx: number, creationDraft?: CreationDraft, rawTitle = false): string {
+  if (!creationDraft) return formatChapterPlanContext(novel, chapterIdx, rawTitle)
+  const approved = getApprovedPlanning(creationDraft, chapterIdx, novel)
+  return [
+    formatApprovedPlanning(creationDraft, chapterIdx, novel),
+    ...getChapterOutlineView(novel, chapterIdx).plans
+      .filter(plan => plan.outline || !approved?.chapters.some(item => item.id === 'chapter-plan:' + plan.id))
+      .map(plan => formatChapterPlan(plan, novel, rawTitle)),
+    formatWithheldRevealContext(novel, chapterIdx + 1),
+  ].filter(Boolean).join('\n\n')
+}
+
+/**
  * 构建 AI 写作上下文（滑动窗口）
  * 按优先级组装：总大纲 → 分卷规划 → 章节计划 → 故事弧线 → 时间线 → 相关角色 → 全书规划 → 知识库 → 前文摘要
  */
@@ -264,6 +287,8 @@ export function buildWritingContext(
   canonMutations: CanonMutationRecord[] = [],
   storyMemories: StoryMemoryRecord[] = [],
   knowledgeSnapshot?: KnowledgeBase[],
+  /** 给审校用：标题原样写，见 buildChapterGuidance。 */
+  rawTitle = false,
 ): WritingContext {
   const knowledge = orderKnowledgeSources(readContextKnowledge(knowledgeSnapshot))
   const sourceWarnings = formatEntitySourceWarnings(novel, currentChapter.chapterIndex)
@@ -271,9 +296,10 @@ export function buildWritingContext(
   const maxContext = contextWindow || 8000
   const characterState = formatCharacterStateContext(novel, canonMutations, currentChapter.chapterIndex,
     { limit: Math.min(6000, Math.floor(maxContext * 0.45)) })
-  const cacheKey = JSON.stringify([novel.id, currentChapter.id, contextWindow || 8000])
+  const cacheKey = JSON.stringify([novel.id, currentChapter.id, contextWindow || 8000, rawTitle])
   const sourceSignature = buildContextSignature(novel, currentChapter, storyMemories, canonMutations, knowledge)
-  const signature = sourceSignature + JSON.stringify(getApprovedPlanning(creationDraft, currentChapter.chapterIndex, novel)) + characterState + sourceWarnings
+  const approved = getApprovedPlanning(creationDraft, currentChapter.chapterIndex, novel)
+  const signature = sourceSignature + JSON.stringify(approved) + characterState + sourceWarnings
   const cached = contextCache.get(cacheKey)
   if (cached?.signature === signature) return cached.context
 
@@ -284,7 +310,7 @@ export function buildWritingContext(
   const volumeContext = buildVolumeContext(novel, currentChapter, budget)
   const storyArcContext = buildStoryArcContext(novel, currentChapter, budget)
   const timelineContext = buildTimelineContext(novel, currentChapter, budget)
-  const chapterGuidance = creationDraft ? formatApprovedPlanning(creationDraft, chapterIdx, novel) : formatChapterPlanContext(novel, chapterIdx)
+  const chapterGuidance = buildChapterGuidance(novel, chapterIdx, creationDraft, rawTitle)
   const chapterTime = projectStoryTime(novel, currentChapter)
   const timeline = projectStoryTimeTimeline(novel, currentChapter.chapterIndex).sort((a, b) => a.chapterIndex - b.chapterIndex)
   const recentTimes = timeline.slice(-3)
@@ -292,9 +318,10 @@ export function buildWritingContext(
   const nearestKnown = knownTimes[knownTimes.length - 1]
   if (nearestKnown && !recentTimes.includes(nearestKnown)) recentTimes.unshift(nearestKnown)
   const unknownTimes = timeline.filter(item => !item.time.known).length
+  const timeTitle = (item: typeof timeline[number]) => limitText(rawTitle ? item.title : chapterTitleForDisplay(item.title, item.chapterIndex, '未命名'), 40)
   const priorTimes = recentTimes.map(item => item.time.known
-    ? `第${item.chapterIndex + 1}章「${limitText(item.title, 40)}」：故事日 ${item.time.startDay}–${item.time.endDay}${item.time.label ? `（${limitText(item.time.label, 40)}）` : ''}`
-    : `第${item.chapterIndex + 1}章「${limitText(item.title, 40)}」：时间来源未知（${limitText(item.time.reason || '待核对', 70)}）`).join('\n')
+    ? `第${item.chapterIndex + 1}章「${timeTitle(item)}」：故事日 ${item.time.startDay}–${item.time.endDay}${item.time.label ? `（${limitText(item.time.label, 40)}）` : ''}`
+    : `第${item.chapterIndex + 1}章「${timeTitle(item)}」：时间来源未知（${limitText(item.time.reason || '待核对', 70)}）`).join('\n')
   const storyClockContext = limitText(`\n\n【按章故事时间】${chapterTime.known
     ? `本章边界为故事日 ${chapterTime.startDay}–${chapterTime.endDay}，本章经过 ${chapterTime.elapsedDays} 天。`
     : `${chapterTime.startDay !== undefined ? `本章已知开始为故事日 ${chapterTime.startDay}；` : '本章开始时间未知；'}本章结束时间未知（${chapterTime.reason || '待作者确认'}），不得从全局最新时钟补值。`}${chapterTime.label ? ` 时间标签：${chapterTime.label}。` : ''}${priorTimes ? `\n前序 ${timeline.length} 章中 ${unknownTimes} 章时间待核对；仅列最近章节及最近有效锚点，未知间隔不能推算：\n${priorTimes}` : ''}`, Math.min(900, Math.floor(maxContext * 0.1)))
@@ -318,7 +345,7 @@ export function buildWritingContext(
     }
   }
 
-  const previousSummary = buildPreviousSummary(novel, chapterIdx, budget, storyMemories)
+  const previousSummary = buildPreviousSummary(novel, chapterIdx, budget, storyMemories, rawTitle)
   const relevanceSource = [currentChapter.title, chapterGuidance, volumeContext, storyArcContext, timelineContext, lastParagraph, previousSummary].join('\n')
   let semanticEvidence = ''
 
@@ -326,7 +353,7 @@ export function buildWritingContext(
   const relationships = getRelationshipProjection(novel, canonMutations, chapterIdx, 'before')
   const relevantChars = selectRelevantCharacters(novel, relevanceSource, 12)
   if (relevantChars.length > 0) {
-    characterContext = limitText(`\n\n【相关角色库（请严格遵循以下设定，根据剧情安排出场）】\n${relevantChars.map(character => formatCharacter(character, relationships)).join('\n')}`, budget.characters)
+    characterContext = limitText(`\n\n【相关角色库（请严格遵循以下设定，根据剧情安排出场）】\n${relevantChars.map(character => formatCharacter(character, relationships, novel.settings)).join('\n')}`, budget.characters)
   }
 
   let globalPlanContext = ''
@@ -488,15 +515,15 @@ export function buildChapterFactCard(
     .map(item => formatDataPanelItem(item, allDataPanels))
   return [
     `【本章写作事实卡】`,
-    `章节：第${chapterIdx + 1}章 ${currentChapter.title}`,
+    `章节：${chapterLabel(chapterIdx, currentChapter.title)}`,
     writingContext.chapterGuidance
       ? `章节计划：\n${writingContext.chapterGuidance}`
       : '章节计划：暂无，请严格承接分卷目标和前文推进，不要临时发明重大设定。',
-    previousChapter ? `上一章标题：第${previousChapter.chapterIndex + 1}章 ${previousChapter.title}` : '',
+    previousChapter ? `上一章标题：${chapterLabel(previousChapter.chapterIndex, previousChapter.title)}` : '',
     writingContext.lastParagraph ? `上一章结尾：${limitText(writingContext.lastParagraph, 500)}` : '',
     writingContext.previousSummary ? `前文摘要：${limitText(writingContext.previousSummary, 1200)}` : '',
     writingContext.structuredState ? `结构化故事状态：\n${writingContext.structuredState}` : '',
-    relevantCharacters.length ? `必须遵守的角色状态：\n${relevantCharacters.map(character => formatCharacter(character, relationships)).join('\n')}` : '',
+    relevantCharacters.length ? `必须遵守的角色状态：\n${relevantCharacters.map(character => formatCharacter(character, relationships, novel.settings)).join('\n')}` : '',
     recentEvents.length ? `近期已发生事件：\n${recentEvents.join('\n')}` : '',
     activeGlobalPlans.length ? `待推进的全书规划：\n${activeGlobalPlans.join('\n')}` : '',
     openPromises.length ? `尚未兑现的读者期待：\n${openPromises.join('\n')}` : '',
@@ -520,15 +547,17 @@ export function buildReviewContext(
   // Review the author's plan for this chapter. Workflow progress and later plans
   // are not evidence that the current manuscript changed. Keep original records intact.
   novel = { ...novel, chapterPlans: (novel.chapterPlans || []).filter(plan => plan.status !== 'archived'
-    && plan.targetChapterStart <= currentChapter.chapterIndex && plan.targetChapterEnd >= currentChapter.chapterIndex)
+    && plan.targetChapterStart <= currentChapter.chapterIndex
+    && (plan.targetChapterEnd >= currentChapter.chapterIndex
+      || plan.outline?.withheldReveals.some(reveal => reveal.untilChapterNumber > currentChapter.chapterIndex + 1)))
     .map(plan => ({ ...plan, status: 'planned' })) }
   const budget = getContextBudget(contextWindow)
-  const writingContext = buildWritingContext(novel, currentChapter, contextWindow, creationDraft, canonMutations, storyMemories, knowledgeSnapshot)
+  const writingContext = buildWritingContext(novel, currentChapter, contextWindow, creationDraft, canonMutations, storyMemories, knowledgeSnapshot, true)
   novel = withCurrentStoryEntities(novel, currentChapter.chapterIndex)
   const reviewSource = [currentChapter.title, writingContext.chapterGuidance, writingContext.previousSummary, chapterContent.slice(0, 1200)].join('\n')
   const relationships = getRelationshipProjection(novel, canonMutations, currentChapter.chapterIndex, 'before')
   const characters = selectRelevantCharacters(novel, reviewSource, 12)
-    .map(character => formatCharacter(character, relationships))
+    .map(character => formatCharacter(character, relationships, novel.settings))
     .join('\n') || '暂无角色信息'
   const recentEvents = limitText((novel.eventLog || [])
     .filter(e => e.chapterIndex < currentChapter.chapterIndex && !isActiveGlobalPlan(e))
@@ -543,8 +572,9 @@ export function buildReviewContext(
     authorInstruction: '审核时只依据正文证据判断；没有证据或作者确认的推断只能标记为未知或候选。',
   }))
 
+  const { characterFields: _, ...settings } = novel.settings
   return {
-    settings: limitText(JSON.stringify(novel.settings), 1200),
+    settings: limitText(JSON.stringify(settings), 1200),
     style: limitText(JSON.stringify(novel.writingStyle), 500),
     characters: limitText(characters, budget.characters),
     outline: limitText(writingContext.outlineContext, budget.outline + budget.volume),

@@ -37,17 +37,23 @@ import type { CreationSurface } from '@/types/planningRecovery'
 import { validateReconstructionCreationDraft } from '@/services/reconstructionBackupValidation'
 import { applyScenePlanningEdit, type ScenePlanningEdit } from '@/services/scenePlanningTransactions'
 import { saveCharacterScan } from '@/services/characterScanTransactions'
+import { CHARACTER_CANON_FIELDS } from '@/types/entityProvenance'
+import { characterFieldSettings } from '@/services/characterFields'
 import { commitChapterAnalysis, type ChapterAnalysisSubmission } from '@/services/chapterAnalysisTransactions'
 import { saveWritingSuggestion, type SaveWritingSuggestionInput } from '@/services/writingSuggestionTransactions'
 import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
-import { withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
+import { prepareStoryReviewIdentities, withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
 import { projectTransferBusy, cloudApplyBusy, appUpdateInstalling, isDraftFlushTokenActive, type DraftFlushToken } from '@/services/appLifecycle'
 import type { Novel } from '@/types/novel'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
 import { confirmStoryMemory, type SaveStoryMemoryInput } from '@/services/storyMemoryTransactions'
-import type { AiRun, CandidateChange, CanonMutationRecord, ChapterReview, CreationDraft, ReviewFinding } from '@/types/reconstruction'
+import type { AiRun, CandidateChange, CanonMutationRecord, ChapterOutlineCandidate, ChapterReview, CreationDraft, OutlineOpeningCheck, ReviewFinding } from '@/types/reconstruction'
 import type { StoryImpactReport } from '@/types/storyImpact'
+import * as chapterOutlineTransactions from '@/services/chapterOutlineTransactions'
+import { effectiveSinglePlan } from '@/services/chapterOutline'
+import { generateChapterOutlines } from '@/services/storyPlanning'
+import type { ModelConfig } from './config'
 
 export interface StoryTransactionOptions<P = undefined> {
   /** Runs after both the workspace and novel queues have reached this transaction. */
@@ -66,6 +72,8 @@ function serializeWorkspace(snapshot: ReconstructionWorkspaceSnapshot): string {
     aiRuns: snapshot.aiRuns || [],
     storyMemories: snapshot.storyMemories || [],
     impactReports: snapshot.impactReports || [],
+    chapterOutlineCandidates: snapshot.chapterOutlineCandidates || [],
+    outlineOpeningChecks: snapshot.outlineOpeningChecks || [],
     canonMutations: snapshot.canonMutations,
   })
 }
@@ -81,6 +89,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   const aiRunsByNovel = ref<Record<string, AiRun[]>>({})
   const storyMemoriesByNovel = ref<Record<string, StoryMemoryRecord[]>>({})
   const impactReportsByNovel = ref<Record<string, StoryImpactReport[]>>({})
+  const chapterOutlineCandidatesByNovel = ref<Record<string, ChapterOutlineCandidate[]>>({})
+  const outlineOpeningChecksByNovel = ref<Record<string, OutlineOpeningCheck[]>>({})
   const persistenceByNovel = new Map<string, Promise<unknown>>()
   const hydrated = new Set<string>()
   const persistedByNovel = new Map<string, { snapshot: ReconstructionWorkspaceSnapshot; json: string }>()
@@ -190,6 +200,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     delete aiRunsByNovel.value[novelId]
     delete storyMemoriesByNovel.value[novelId]
     delete impactReportsByNovel.value[novelId]
+    delete chapterOutlineCandidatesByNovel.value[novelId]
+    delete outlineOpeningChecksByNovel.value[novelId]
   }
 
   function getCreationDraft(novelId: string): CreationDraft | undefined {
@@ -369,6 +381,70 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     return impactReportsByNovel.value[novelId] || []
   }
 
+  function getChapterOutlineCandidates(novelId: string): ChapterOutlineCandidate[] {
+    return chapterOutlineCandidatesByNovel.value[novelId] || []
+  }
+
+  function getOutlineOpeningChecks(novelId: string): OutlineOpeningCheck[] {
+    return outlineOpeningChecksByNovel.value[novelId] || []
+  }
+
+  async function saveChapterOutline(novelId: string, input: Parameters<typeof chapterOutlineTransactions.saveChapterOutline>[1]) {
+    const captured = JSON.parse(JSON.stringify(input)) as typeof input
+    return transactStory(novelId, aggregate => chapterOutlineTransactions.saveChapterOutline(aggregate, captured,
+      new Date().toISOString(), () => crypto.randomUUID()))
+  }
+
+  async function saveChapterOutlineCandidates(novelId: string, candidates: ChapterOutlineCandidate[]) {
+    const captured = JSON.parse(JSON.stringify(candidates)) as ChapterOutlineCandidate[]
+    return transactStory(novelId, aggregate => chapterOutlineTransactions.saveChapterOutlineCandidates(aggregate, captured, new Date().toISOString()))
+  }
+
+  async function generateChapterOutlineCandidates(novelId: string, chapterNumbers: number[], model: ModelConfig,
+    signal?: AbortSignal, onSaved?: (candidate: ChapterOutlineCandidate) => void): Promise<ChapterOutlineCandidate[]> {
+    const current = useNovelStore().getNovel(novelId)
+    if (!current) throw new Error('作品已不存在。')
+    const snapshot = JSON.parse(JSON.stringify(current)) as Novel
+    const memories = JSON.parse(JSON.stringify(getStoryMemories(novelId))) as StoryMemoryRecord[]
+    const requested = new Set(chapterNumbers)
+    const latest = new Map<number, ChapterOutlineCandidate>()
+    for (const candidate of getChapterOutlineCandidates(novelId)) {
+      const { chapterNumber } = candidate
+      if (candidate.status !== 'pending' || requested.has(chapterNumber)
+        || effectiveSinglePlan(snapshot, chapterNumber)?.outline) continue
+      const previous = latest.get(chapterNumber)
+      if (!previous || previous.createdAt < candidate.createdAt) latest.set(chapterNumber, candidate)
+    }
+    const drafts = [...latest.values()].map(({ chapterNumber, title, outline }) => ({ chapterNumber, title, outline }))
+
+    const saved: ChapterOutlineCandidate[] = []
+    for await (const generated of generateChapterOutlines(snapshot, chapterNumbers, model, memories, signal, drafts)) {
+      const now = new Date().toISOString()
+      const candidate = chapterOutlineTransactions.buildChapterOutlineCandidate(snapshot, generated.chapterNumber, generated, now, () => crypto.randomUUID())
+      await transactStory(novelId, aggregate => {
+        signal?.throwIfAborted()
+        chapterOutlineTransactions.saveChapterOutlineCandidates(aggregate, [candidate], now)
+      })
+      saved.push(candidate)
+      onSaved?.(candidate)
+    }
+    return saved
+  }
+
+  async function adoptChapterOutlineCandidates(novelId: string, ids: string[]) {
+    const captured = ids.slice()
+    return transactStory(novelId, aggregate => chapterOutlineTransactions.adoptChapterOutlineCandidates(aggregate, captured, new Date().toISOString()))
+  }
+
+  async function discardChapterOutlineCandidates(novelId: string, ids: string[]) {
+    const captured = ids.slice()
+    return transactStory(novelId, aggregate => chapterOutlineTransactions.discardChapterOutlineCandidates(aggregate, captured, new Date().toISOString()))
+  }
+
+  async function dismissOutlineOpeningCheck(novelId: string, chapterNumber: number, fromPlanId: string) {
+    return transactStory(novelId, aggregate => chapterOutlineTransactions.dismissOutlineOpeningCheck(aggregate, chapterNumber, fromPlanId))
+  }
+
   async function saveStoryMemory(novelId: string, input: SaveStoryMemoryInput): Promise<StoryMemoryRecord> {
     const captured: SaveStoryMemoryInput = JSON.parse(JSON.stringify(input))
     return transactStory(novelId, aggregate => confirmStoryMemory(aggregate, captured, new Date().toISOString()),
@@ -429,6 +505,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     aiRunsByNovel.value[novelId] = snapshot.aiRuns || []
     storyMemoriesByNovel.value[novelId] = snapshot.storyMemories || []
     impactReportsByNovel.value[novelId] = snapshot.impactReports || []
+    chapterOutlineCandidatesByNovel.value[novelId] = snapshot.chapterOutlineCandidates || []
+    outlineOpeningChecksByNovel.value[novelId] = snapshot.outlineOpeningChecks || []
     canonMutationsByNovel.value[novelId] = snapshot.canonMutations
     hydrated.add(novelId)
   }
@@ -444,6 +522,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     aiRunsByNovel.value = {}
     storyMemoriesByNovel.value = {}
     impactReportsByNovel.value = {}
+    chapterOutlineCandidatesByNovel.value = {}
+    outlineOpeningChecksByNovel.value = {}
     hydrated.clear()
     persistedByNovel.clear()
     for (const workspace of workspaces) publishCreatedWorkspace(workspace.novelId, workspace)
@@ -459,6 +539,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       aiRuns: getAiRuns(novelId),
       storyMemories: getStoryMemories(novelId),
       impactReports: getImpactReports(novelId),
+      chapterOutlineCandidates: getChapterOutlineCandidates(novelId),
+      outlineOpeningChecks: getOutlineOpeningChecks(novelId),
       canonMutations: getCanonMutations(novelId),
     }
   }
@@ -582,11 +664,22 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       if (current?.status === 'discarded' && current.lastOperationId === operationId && current.revision === captured.revision + 1) return false
       if (!current || JSON.stringify(current) !== JSON.stringify(captured)) throw new Error('人物草稿已有更新，请先保存并重新确认当前版本。')
       const p = captured.payload as CharacterEditorPayload
+      // 头像四选一：每次三项都给出，不用的给 undefined 清掉。旧草稿没有头像方式，选过内置头像算「内置水墨」
+      const avatarMode = p.avatarMode ?? (p.avatarId ? 'builtin' : 'auto')
+      // 自定义栏只留本书现有的栏和非空内容；打开表单后被删掉的栏，内容不写回
+      const customFields = Object.fromEntries(characterFieldSettings(aggregate.novel.settings).custom
+        .flatMap(field => p.customFields?.[field.id]?.trim() ? [[field.id, p.customFields[field.id].trim()]] : []))
       const updates = {
         name: p.name.trim(), aliases: p.aliasesText.split(/[,，、]/).map(name => name.trim()).filter(Boolean),
         identity: p.identity, personality: p.personality, powerLevel: p.powerLevel, faction: p.faction,
         status: p.status as import('@/types/novel').Character['status'], description: p.description,
-        avatarId: p.avatarId || undefined,
+        avatarId: avatarMode === 'builtin' ? p.avatarId || undefined : undefined,
+        avatarImage: avatarMode === 'upload' ? p.avatarImage || undefined : undefined,
+        avatarOff: avatarMode === 'none' ? true as const : undefined,
+        customFields: Object.keys(customFields).length ? customFields : undefined,
+        // 旧草稿没有这两项，按「不填」「自动判断」处理
+        gender: p.gender || undefined,
+        important: p.important ? p.important === 'yes' : undefined,
         relationships: p.relationships.map(relation => {
           const target = aggregate.novel.characters.find(character => character.id === relation.targetId)
           if (!target || target.id === captured.targetId) throw new Error('关系目标已删除或无效，请核对表单。')
@@ -595,8 +688,15 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
         }),
       }
       if (!captured.targetId && JSON.stringify(aggregate.novel.characters) !== captured.openedBaseline) throw new Error('人物资料在新建表单打开后已变化，请先核对最新资料。原输入仍在草稿中。')
+      // 设定没变、只改了头像、性别、「算不算重要人物」或自定义栏时，只提交这几项：不记设定修订，不让全书审校失效
+      // （性别和自定义栏会发给 AI，涉及这个人物的章节由审校签名自己判断要不要重审）
+      const saved = aggregate.novel.characters.find(character => character.id === captured.targetId)
+      const isCanon = (field: string) => (CHARACTER_CANON_FIELDS as readonly string[]).includes(field)
+      const profileOnly = saved && (Object.keys(updates) as Array<keyof typeof updates>)
+        .every(field => !isCanon(field) || JSON.stringify(updates[field]) === JSON.stringify(saved[field]))
       editDefinitionsWithImpact(aggregate, [captured.targetId
-        ? { action: 'update', kind: 'character', entityId: captured.targetId, expectedEntity: captured.openedBaseline, updates }
+        ? { action: 'update', kind: 'character', entityId: captured.targetId, expectedEntity: captured.openedBaseline,
+          updates: profileOnly ? Object.fromEntries(Object.entries(updates).filter(([field]) => !isCanon(field))) : updates }
         : { action: 'create', kind: 'character', data: updates }], now, () => crypto.randomUUID())
       aggregate.workspace.editorDrafts = applyEditorDraftCommand(rows, { action: 'discard', novelId: captured.novelId, id: captured.id,
         expected: editorDraftVersion(captured), operationId }, now).drafts
@@ -632,12 +732,15 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       aiRuns: Object.prototype.hasOwnProperty.call(aiRunsByNovel.value, novelId) ? current.aiRuns : persisted.aiRuns || [],
       storyMemories: Object.prototype.hasOwnProperty.call(storyMemoriesByNovel.value, novelId) ? current.storyMemories : persisted.storyMemories || [],
       impactReports: Object.prototype.hasOwnProperty.call(impactReportsByNovel.value, novelId) ? current.impactReports : persisted.impactReports || [],
+      chapterOutlineCandidates: Object.prototype.hasOwnProperty.call(chapterOutlineCandidatesByNovel.value, novelId) ? current.chapterOutlineCandidates : persisted.chapterOutlineCandidates || [],
+      outlineOpeningChecks: Object.prototype.hasOwnProperty.call(outlineOpeningChecksByNovel.value, novelId) ? current.outlineOpeningChecks : persisted.outlineOpeningChecks || [],
       canonMutations: Object.prototype.hasOwnProperty.call(canonMutationsByNovel.value, novelId) ? current.canonMutations : persisted.canonMutations,
     }
   }
 
   async function flushPendingSaves(novelIds: string[]): Promise<void> {
-    const maps = [editorDraftsByNovel, creationDraftsByNovel, candidatesByNovel, reviewFindingsByNovel, reviewsByNovel, aiRunsByNovel, canonMutationsByNovel, storyMemoriesByNovel, impactReportsByNovel]
+    const maps = [editorDraftsByNovel, creationDraftsByNovel, candidatesByNovel, reviewFindingsByNovel, reviewsByNovel, aiRunsByNovel, canonMutationsByNovel,
+      storyMemoriesByNovel, impactReportsByNovel, chapterOutlineCandidatesByNovel, outlineOpeningChecksByNovel]
     const checked = new Set<string>()
     while (true) {
       // Include saves and edits made while an earlier save or hydration was running.
@@ -695,6 +798,12 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       adoptWorkspace(novelId, mergeCommittedSnapshot(before, committed, currentWorkspace(novelId, before)))
       return value
     })
+  }
+
+  /** 打开人物等表单时调用：后台先算好全书现在的审校依据，保存时只需再算改后的一遍 */
+  async function prepareStoryReview(novelId: string) {
+    const { workspace } = await readStoryAggregate(novelId)
+    prepareStoryReviewIdentities({ novel: useNovelStore().getNovel(novelId)!, workspace: currentWorkspace(novelId, workspace) }, useKnowledgeStore().knowledgeBases)
   }
 
   async function prepareChapterAnalysis(novelId: string) {
@@ -821,7 +930,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     const local = JSON.parse(JSON.stringify(snapshotForPersistence(novelId)))
     const owned = Object.fromEntries(Object.entries({ editorDrafts: editorDraftsByNovel, creationDraft: creationDraftsByNovel, candidates: candidatesByNovel,
       reviewFindings: reviewFindingsByNovel, chapterReviews: reviewsByNovel, aiRuns: aiRunsByNovel,
-      storyMemories: storyMemoriesByNovel, impactReports: impactReportsByNovel, canonMutations: canonMutationsByNovel })
+      storyMemories: storyMemoriesByNovel, impactReports: impactReportsByNovel, chapterOutlineCandidates: chapterOutlineCandidatesByNovel,
+      outlineOpeningChecks: outlineOpeningChecksByNovel, canonMutations: canonMutationsByNovel })
       .filter(([, map]) => hydrated.has(novelId) || Object.prototype.hasOwnProperty.call(map.value, novelId))
       .map(([key]) => [key, local[key]]))
     // Never treat unopened collections as empty review context, or hydrate over unsaved author edits.
@@ -888,6 +998,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     return transactStory(novelId, aggregate => commitEventCausality(aggregate, captured, new Date().toISOString(), () => crypto.randomUUID()))
   }
   return {
+    prepareStoryReview,
     getEditorDrafts,
     getEditorDraftSnapshot,
     saveEditorDraft,
@@ -917,8 +1028,18 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     aiRunsByNovel,
     storyMemoriesByNovel,
     impactReportsByNovel,
+    chapterOutlineCandidatesByNovel,
+    outlineOpeningChecksByNovel,
     getStoryMemories,
     getImpactReports,
+    getChapterOutlineCandidates,
+    getOutlineOpeningChecks,
+    saveChapterOutline,
+    saveChapterOutlineCandidates,
+    generateChapterOutlineCandidates,
+    adoptChapterOutlineCandidates,
+    discardChapterOutlineCandidates,
+    dismissOutlineOpeningCheck,
     saveStoryMemory,
     addCandidateChanges,
     markChapterCandidatesStale,
@@ -961,6 +1082,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     removeAiRun,
     hydrateFromPersistence,
     persistToDatabase,
+    snapshotForPersistence,
     persistInitialCreation,
     transactStory,
     flushPendingSaves,

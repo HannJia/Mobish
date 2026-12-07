@@ -66,7 +66,31 @@ describe('reconstruction workspace persistence', () => {
     const loaded = await loadReconstructionWorkspace(novelId)
 
     expect(loaded).toEqual(snapshot)
+    expect(loaded).not.toHaveProperty('chapterOutlineCandidates')
+    expect(loaded).not.toHaveProperty('outlineOpeningChecks')
     expect(db.queryAll<{ novel_id: string }>('SELECT novel_id FROM reconstruction_creation_drafts')).toEqual([{ novel_id: novelId }])
+  })
+
+  it('round-trips chapter outline candidates and opening checks and omits emptied collections', async () => {
+    const { loadReconstructionWorkspace, saveReconstructionWorkspace } = await import('./reconstruction')
+    const snapshot = {
+      ...makeSnapshot(),
+      chapterOutlineCandidates: [{
+        id: 'outline-candidate-1', planId: 'plan-1', chapterNumber: 1, title: '旧钥匙',
+        outline: { plot: '主角寻找钥匙。', keyEvents: ['发现钥匙'], endingState: '获得线索',
+          viewpointCharacterId: 'character-1', castCharacterIds: ['character-1'], mustHappen: ['找到钥匙'],
+          withheldReveals: [{ content: '钥匙的用途', untilChapterNumber: 2 }] },
+        baseVersion: 'outline-v1', source: 'ai' as const, status: 'pending' as const, createdAt: now,
+      }],
+      outlineOpeningChecks: [{ chapterNumber: 2, chapterId: 'chapter-2', fromPlanId: 'plan-1', createdAt: now }],
+    }
+    await saveReconstructionWorkspace(novelId, snapshot)
+    expect(await loadReconstructionWorkspace(novelId)).toEqual(snapshot)
+
+    await saveReconstructionWorkspace(novelId, { ...snapshot, chapterOutlineCandidates: [], outlineOpeningChecks: [] })
+    const loaded = await loadReconstructionWorkspace(novelId)
+    expect(loaded).not.toHaveProperty('chapterOutlineCandidates')
+    expect(loaded).not.toHaveProperty('outlineOpeningChecks')
   })
 
   it('replaces a novel workspace instead of duplicating rows', async () => {

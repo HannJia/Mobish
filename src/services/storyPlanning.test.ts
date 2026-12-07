@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import * as ai from '@/services/ai'
 import type { ModelConfig } from '@/stores/config'
-import type { Chapter, Novel } from '@/types/novel'
+import type { Chapter, ChapterOutline, ChapterPlan, Character, Novel, Volume } from '@/types/novel'
 import {
-  formatChapterPlanContext, generateChapterPlanDrafts, generateVolumeChapterPlanDrafts, normalizeChapterPlanDrafts, normalizeStoryArcDrafts, normalizeStoryPromiseDrafts, normalizeStoryStateProposalDrafts,
+  formatChapterPlanContext, generateChapterOutline, generateChapterOutlines, generateChapterPlanDrafts, generateVolumeChapterPlanDrafts, normalizeChapterPlanDrafts, normalizeStoryArcDrafts, normalizeStoryPromiseDrafts, normalizeStoryStateProposalDrafts,
 } from '@/services/storyPlanning'
 
 function createNovel(): Novel {
@@ -53,13 +53,17 @@ describe('chapter planning', () => {
       expect(first.missing).toBe(0)
       expect(first.drafts.map(draft => draft.targetChapterStart + 1)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1))
       expect(first.drafts.every(draft => draft.targetChapterEnd === draft.targetChapterStart)).toBe(true)
-      expect(request).toHaveBeenCalledTimes(5)
-      expect(request.mock.calls[0][0].messages[1].content).toContain('转折：账簿被调换')
+      expect(request).toHaveBeenCalledTimes(10)
+      const firstPrompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(firstPrompt).toContain('转折：账簿被调换')
+      expect(firstPrompt).toContain('本批必须逐章生成：1、2、3、4。')
+      expect(firstPrompt).toContain('150–300 字、能照着直接起草的剧情')
+      expect(firstPrompt).toContain('只学写法，不要沿用其中的人物和情节')
       omitChapter = 45
       const second = await generateVolumeChapterPlanDrafts(novel, next, model)
       expect(second.missing).toBe(1)
       expect(second.drafts.map(draft => draft.targetChapterStart + 1)).toEqual([41, 42, 43, 44, 46, 47, 48, 49, 50])
-      expect(request.mock.calls[5][0].messages[1].content).toContain('本卷范围：第 41–50 章')
+      expect(request.mock.calls[10][0].messages[1].content).toContain('本卷范围：第 41–50 章')
       novel.chapterPlans = [...first.drafts, ...second.drafts].map((draft, index) => ({ ...draft,
         id: `plan-${index}`, createdAt: novel.createdAt, updatedAt: novel.updatedAt }))
       omitChapter = 0
@@ -76,7 +80,9 @@ describe('chapter planning', () => {
     try {
       await expect(generateChapterPlanDrafts(createNovel(), { maxTokens } as ModelConfig)).rejects.toThrow('未完整返回')
       expect(request).toHaveBeenCalledWith(expect.objectContaining({ maxTokens }))
-      expect(request.mock.calls[0][0].messages[1].content).toContain('不得为了凑层数扩展结局后的章节')
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('不得为了凑层数扩展结局后的章节')
+      expect(prompt).toContain('next：1 条，只覆盖下一章，summary 按【单章细纲写法】写成场景段落')
     } finally { request.mockRestore() }
   })
   it('normalizes AI story arc drafts and clamps milestone chapter numbers', () => {
@@ -180,5 +186,199 @@ describe('chapter planning', () => {
     expect(text).toContain('[远期 / 第21-31章]')
     novel.chapterPlans[0].status = 'awaiting_review'
     expect(formatChapterPlanContext(novel, 1)).not.toContain('找到信号源')
+  })
+})
+
+describe('single chapter outlines', () => {
+  const model = { maxTokens: 4096 } as ModelConfig
+  const generated = {
+    title: '渡口来信', summary: '林岚到了渡口，收下一封信。', endingState: '林岚还没拆信。',
+    beats: ['抵达渡口', '收下来信'], viewpoint: '', cast: [],
+  }
+  const response = (overrides: Record<string, unknown> = {}) => ({ content: JSON.stringify({ ...generated, ...overrides }), finishReason: 'stop' })
+  const outline: ChapterOutline = {
+    plot: '在车站等回信。', endingState: '火车开走了。', keyEvents: ['等回信'],
+    castCharacterIds: [], mustHappen: ['拿到信封'],
+    withheldReveals: [{ content: '寄信人的身份', untilChapterNumber: 4 }],
+  }
+  function singlePlan(novel: Novel, number: number, details: ChapterOutline): ChapterPlan {
+    return {
+      id: `plan-${number}`, title: `章纲${number}`, horizon: 'near', objective: '', summary: details.plot, beats: details.keyEvents,
+      targetChapterStart: number - 1, targetChapterEnd: number - 1, outline: details,
+      relatedArcIds: [], relatedEventIds: [], status: 'planned', source: 'user',
+      createdAt: novel.createdAt, updatedAt: novel.updatedAt,
+    }
+  }
+  function character(id: string, name: string, aliases: string[] = []): Character {
+    return {
+      id, name, aliases, identity: '船员', personality: '', powerLevel: '', faction: '', status: '活跃',
+      firstAppearChapter: 0, description: '', relationships: [], events: [], avatarColor: '',
+    }
+  }
+
+  it('carries generated plots and endings through three chapters without changing the novel', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    const legacy = singlePlan(novel, 2, outline)
+    delete legacy.outline
+    novel.chapterPlans = [legacy]
+    const before = structuredClone(novel)
+    const first = { summary: '林岚在渡口收信，转身去找船员。', endingState: '林岚站在码头等船员。' }
+    const second = { title: '登船', summary: '船员将林岚带上货船。', endingState: '货船刚刚离岸。' }
+    const request = vi.spyOn(ai, 'callAI')
+      .mockResolvedValueOnce(response(first))
+      .mockResolvedValueOnce(response(second))
+      .mockResolvedValueOnce(response({ summary: '林岚在船上拆开来信。', endingState: '她认出了信上的笔迹。' }))
+    try {
+      const chapters: number[] = []
+      for await (const row of generateChapterOutlines(novel, [1, 2, 3], model)) {
+        chapters.push(row.chapterNumber)
+      }
+      expect(chapters).toEqual([1, 2, 3])
+      const secondPrompt = String(request.mock.calls[1][0].messages[1].content)
+      expect(secondPrompt).toContain(`【上一章章末落点】\n${first.endingState}`)
+      expect(secondPrompt).toContain(`【前面几章】\n第1章：${first.summary}`)
+      const thirdPrompt = String(request.mock.calls[2][0].messages[1].content)
+      expect(thirdPrompt).toContain(`【上一章章末落点】\n${second.endingState}`)
+      expect(thirdPrompt).toContain(`【前面几章】\n第1章：${first.summary}\n第2章 登船：${second.summary}`)
+      expect(novel).toEqual(before)
+    } finally { request.mockRestore() }
+  })
+
+  it('uses a supplied draft as the previous chapter outline', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    const drafts = [{ chapterNumber: 1, title: '草稿', outline }]
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValue(response())
+    try {
+      const result = await generateChapterOutlines(novel, [2], model, [], undefined, drafts).next()
+      expect(result.value).toMatchObject({ chapterNumber: 2 })
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain(`【上一章章末落点】\n${outline.endingState}`)
+    } finally { request.mockRestore() }
+  })
+
+  it('organizes written text even when a confirmed outline exists', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    novel.chapters[0].content = '林岚走到渡口，接过了船员递来的信。'
+    novel.chapterPlans = [singlePlan(novel, 1, outline)]
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValue(response({ mustHappen: ['改掉作者约束'], withheldReveals: [] }))
+    try {
+      const result = await generateChapterOutline(novel, 1, model)
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('第 1 章整理本章细纲')
+      expect(prompt).toContain(novel.chapters[0].content)
+      expect(prompt).toContain('不得改写、不得补编')
+      expect(prompt).not.toContain('【总纲】')
+      expect(prompt).not.toContain('【本章要推进的线索】')
+      expect(prompt).not.toContain('本章不得揭露')
+      expect(result.outline.mustHappen).toEqual(outline.mustHappen)
+      expect(result.outline.withheldReveals).toEqual(outline.withheldReveals)
+    } finally { request.mockRestore() }
+  })
+
+  it('organizes only the displayed beginning and ending of a long chapter', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    novel.chapters[0].content = '前段标记'.padEnd(7000, '甲') + '中段标记'.padEnd(1000, '乙') + '后段标记'.padEnd(5000, '丙')
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValue(response())
+    try {
+      await generateChapterOutline(novel, 1, model)
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('前段标记')
+      expect(prompt).toContain('后段标记')
+      expect(prompt).toContain('中段已省略')
+      expect(prompt).not.toContain('中段标记')
+    } finally { request.mockRestore() }
+  })
+
+  it('rewrites an unwritten chapter while keeping author constraints', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    novel.characters = [character('old', '顾遥'), character('new', '林岚')]
+    novel.chapterPlans = [singlePlan(novel, 1, { ...outline, viewpointCharacterId: 'old', castCharacterIds: ['old'] })]
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValue(response({ viewpoint: '林岚', cast: ['林岚'] }))
+    try {
+      const result = await generateChapterOutline(novel, 1, model)
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('重写')
+      expect(prompt).toContain('【本章现有细纲】')
+      expect(prompt).toContain(outline.plot)
+      expect(prompt).toContain('必须发生：拿到信封')
+      expect(result.outline).toMatchObject({
+        endingState: generated.endingState, viewpointCharacterId: 'new', castCharacterIds: ['new'],
+        mustHappen: outline.mustHappen, withheldReveals: outline.withheldReveals,
+      })
+    } finally { request.mockRestore() }
+  })
+
+  it('writes a stage ending with adjacent chapters and active threads in global chapter numbers', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    const volume: Volume = {
+      id: 'first', volumeIndex: 0, title: '起航', estimatedChapters: 3, estimatedWordCount: 1,
+      theme: '', summary: '', keyTurningPoints: '', characterChanges: '',
+    }
+    novel.volumes = [
+      volume,
+      { ...volume, id: 'second', volumeIndex: 1, title: '渡口', estimatedChapters: 5,
+        stages: [{ id: 's1', title: '查信', targetChapterStart: 3, targetChapterEnd: 4, endChange: '拿到旧地图' }] },
+    ]
+    novel.chapters.push({ ...novel.chapters[0], id: 'chapter-4', chapterIndex: 3, volumeIndex: 1,
+      content: '林岚把船停在渡口。' })
+    novel.chapterPlans = [
+      singlePlan(novel, 4, { ...outline, endingState: '林岚决定下船寻人。' }),
+      singlePlan(novel, 6, { ...outline, plot: '林岚沿着旧地图走进盐仓。' }),
+    ]
+    novel.storyArcs![0].nodes[0].targetChapter = 4
+    const event = novel.eventLog[0]
+    novel.eventLog = [
+      { ...event, id: 'due', type: '伏笔', title: '船票上的记号', targetChapter: 4 },
+      { ...event, id: 'late', type: '伏笔', title: '缺页的账簿', targetChapter: 3 },
+      { ...event, id: 'resolved', type: '伏笔', title: '已经解开的谜题', targetChapter: 4, status: 'resolved' },
+    ]
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValue(response())
+    try {
+      await generateChapterOutline(novel, 5, model)
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('为《测试小说》第 5 章写本章细纲。')
+      expect(prompt).toContain('第 2 卷《渡口》（第 4–8 章）')
+      expect(prompt).toContain('本章是阶段「查信」的最后一章，章末要落到：拿到旧地图')
+      expect(prompt).toContain('【上一章章末落点】\n林岚决定下船寻人。')
+      expect(prompt).toContain('【上一章正文结尾】\n林岚把船停在渡口。')
+      expect(prompt).toContain('【下一章细纲】\n林岚沿着旧地图走进盐仓。')
+      expect(prompt).toContain('本章章末要接得上下一章的开场。')
+      expect(prompt).toContain('本章要完成的情节线节点：追查失踪案 → 发现线索')
+      expect(prompt).toContain('本章要推进或回收的伏笔：船票上的记号')
+      expect(prompt).toContain('已超期、尽快推进的伏笔：缺页的账簿（原计划第 4 章')
+      expect(prompt).not.toContain('已经解开的谜题')
+    } finally { request.mockRestore() }
+  })
+
+  it('normalizes characters and beats and rejects missing or truncated output', async () => {
+    setActivePinia(createPinia())
+    const novel = createNovel()
+    novel.characters = [
+      character('view', '林岚'), character('by-id', '顾遥'), character('by-name', '陈青'),
+      character('by-alias', '苏禾', ['小禾']),
+      character('duplicate-a', '同名', ['同别名']), character('duplicate-b', '同名', ['同别名']),
+    ]
+    const request = vi.spyOn(ai, 'callAI')
+      .mockResolvedValueOnce(response({
+        viewpoint: '林岚',
+        cast: ['by-id', '陈青', '小禾', '同名', '同别名', '陌生人', '顾遥', '陈青'],
+        beats: ['长'.repeat(70), '第二件事', '第三件事', '第四件事', '第五件事', '第六件事', '第七件事'],
+      }))
+      .mockResolvedValueOnce(response({ endingState: undefined }))
+      .mockResolvedValueOnce({ ...response(), finishReason: 'length' })
+    try {
+      const { outline: normalized } = await generateChapterOutline(novel, 1, model)
+      expect(normalized.viewpointCharacterId).toBe('view')
+      expect(normalized.castCharacterIds).toEqual(['view', 'by-id', 'by-name', 'by-alias'])
+      expect(normalized.keyEvents).toEqual(['长'.repeat(60), '第二件事', '第三件事', '第四件事', '第五件事', '第六件事'])
+      await expect(generateChapterOutline(novel, 1, model)).rejects.toThrow('章末落点')
+      await expect(generateChapterOutline(novel, 1, model)).rejects.toThrow('未正常完成')
+    } finally { request.mockRestore() }
   })
 })

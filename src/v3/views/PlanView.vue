@@ -1,16 +1,19 @@
 <template>
   <Teleport defer to="#v3-crumb"><router-link class="crumb-link" to="/">书架</router-link><span class="crumb-sep">/</span><span class="crumb-b">结构与规划</span></Teleport>
-  <Teleport defer to="#v3-tools"><button v-if="activeTab !== 'overview'" class="m-btn sm" type="button" @click="selectTab('overview')">结构总览</button><button class="m-btn sm" type="button" @click="selectTab('outline')">总纲编辑</button><button class="m-btn sm" type="button" data-guide="plan.chapters" @click="openPlanner('plans')">规划工作台</button><GuideBeacon :visible="planBeacons.includes('plan.chapters')" beacon-id="plan.chapters" /></Teleport>
+  <Teleport defer to="#v3-tools"><span class="m-seg plan-view-seg" role="group" aria-label="结构页视图"><button v-for="item in pageViews" :key="item.id" type="button" :class="{ on: currentPageView === item.id }" :aria-pressed="currentPageView === item.id" :data-guide="item.id === 'workbench' ? 'plan.chapters' : undefined" @click="openPageView(item.id)">{{ item.label }}</button></span><GuideBeacon :visible="planBeacons.includes('plan.chapters')" beacon-id="plan.chapters" /></Teleport>
   <div v-if="loading" class="plan-state">正在读取结构规划…</div>
   <div v-else-if="error" class="plan-state error">{{ error }}</div>
   <div v-else-if="!novel" class="plan-state error">作品不存在。</div>
-  <div v-else class="plan-page" :class="{ 'is-overview': activeTab === 'overview' }">
-    <header v-if="activeTab !== 'overview'" class="plan-head"><div><div class="eyebrow">结构 · {{ novel.title }}</div><h1>结构与规划</h1><p>完整规划工作台保留编辑、版本、多方案与草稿恢复。</p></div></header>
-    <nav v-if="activeTab !== 'overview'" class="plan-tabs" aria-label="规划视图"><button v-for="item in tabs" :key="item.id" type="button" :class="{ on: activeTab === item.id }" :aria-current="activeTab === item.id ? 'page' : undefined" @click="selectTab(item.id)">{{ item.label }}<b v-if="item.count">{{ item.count }}</b></button></nav>
+  <div v-else class="plan-page" :class="{ 'is-overview': fullView, 'is-outlines': activeTab === 'outlines' }">
+    <header v-if="!fullView" class="plan-head"><div><div class="eyebrow">结构 · {{ novel.title }}</div><h1>结构与规划</h1><p>完整规划工作台保留编辑、版本、多方案与草稿恢复。</p></div></header>
+    <nav v-if="!fullView" class="plan-tabs" aria-label="规划视图"><button v-for="item in tabs" :key="item.id" type="button" :class="{ on: activeTab === item.id }" :aria-current="activeTab === item.id ? 'page' : undefined" @click="selectTab(item.id)">{{ item.label }}<b v-if="item.count">{{ item.count }}</b></button></nav>
 
-    <section v-if="activeTab === 'overview'" class="plan-layout" aria-label="结构与规划三栏总览">
+    <ChapterOutlineBoard v-if="activeTab === 'outlines'" :novel="novel" :chapter-number="selectedIndex + 1"
+      @select="number => selectChapter(number - 1)" @board="selectTab('overview')" />
+
+    <section v-else-if="activeTab === 'overview'" class="plan-layout" aria-label="结构与规划三栏总览">
       <aside class="structure-side" aria-label="五层结构">
-        <div class="structure-head"><h2>五层结构</h2><button class="m-ibtn" type="button" aria-label="打开完整规划工作台" @click="openPlanner('plans')"><V3Icon name="plus" size="s" /></button></div>
+        <div class="structure-head"><h2>五层结构</h2><button class="m-ibtn" type="button" aria-label="在逐章细纲里写章纲" title="在逐章细纲里写章纲" @click="openPlanner('plans')"><V3Icon name="plus" size="s" /></button></div>
         <div class="structure-tree">
           <button type="button" class="tree-item tree-book" :class="{ on: selectionKind === 'book' }" :aria-pressed="selectionKind === 'book'" @click="selectBook"><span class="level">L1</span><V3Icon name="book" size="s" /><span class="tree-label">《{{ novel.title }}》· 全书骨架</span></button>
           <div v-for="group in treeGroups" :key="group.index" class="tree-group">
@@ -124,6 +127,7 @@ import { projectCanonicalEntities } from '@/services/entityProvenance'
 import { syncCreationDraftPlanning } from '@/services/reconstructionCreation'
 import { getApprovedPlanning } from '@/services/reconstructionPlanning'
 import StoryPlanner from '@/v3/planning/PlanningWorkbench.vue'
+import ChapterOutlineBoard from '@/v3/outline/ChapterOutlineBoard.vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import GuideBeacon from '@/v3/components/GuideBeacon.vue'
 import { useOnboardingStore } from '@/stores/onboarding'
@@ -134,12 +138,25 @@ defineOptions({ name: 'V3PlanView' })
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
 const novelId = computed(() => typeof route.params.novelId === 'string' ? route.params.novelId : '')
 const novel = computed(() => novels.getNovel(novelId.value))
-type PlanTab = 'overview' | 'outline' | 'volumes' | 'chapters' | 'arcs' | 'events' | 'workbench'
-const loading = ref(true), error = ref(''), activeTab = ref<PlanTab>('overview'), plannerTab = ref('plans'), plannerSelection = ref('')
+type PlanTab = 'outlines' | 'overview' | 'outline' | 'volumes' | 'chapters' | 'arcs' | 'events' | 'workbench'
+/** 「逐章细纲」和「情节线与伏笔」两个整页视图：记住上次选的，第一次进入是逐章细纲。 */
+type BoardView = 'outlines' | 'overview'
+/** 顶栏一组切换：逐章细纲、情节线与伏笔、总纲、规划工作台。分卷、章纲等旧标签页算在规划工作台下。 */
+const pageViews = [{ id: 'outlines', label: '逐章细纲' }, { id: 'overview', label: '情节线与伏笔' }, { id: 'outline', label: '总纲' }, { id: 'workbench', label: '规划工作台' }] as const
+type PageView = typeof pageViews[number]['id']
+const BOARD_VIEW_KEY = 'mobish.plan.boardView'
+const rememberedView = (): BoardView => localStorage.getItem(BOARD_VIEW_KEY) === 'overview' ? 'overview' : 'outlines'
+const loading = ref(true), error = ref(''), activeTab = ref<PlanTab>('overview'), plannerTab = ref('scenes'), plannerSelection = ref('')
 const editingOutline = ref(false), outlineDraft = ref(''), outlineSaving = ref(false), outlineError = ref('')
 const selectionKind = ref<'book' | 'volume' | 'chapter'>('chapter'), selectedIndex = ref(0), selectedVolumeIndex = ref(-1), selectedSceneId = ref('')
 const collapsedVolumes = ref<number[]>([]), timelineScope = ref<'volume' | 'book'>('volume'), detailElement = ref<HTMLElement>()
-const planTabs = new Set<PlanTab>(['overview', 'outline', 'volumes', 'chapters', 'arcs', 'events', 'workbench'])
+const currentPageView = computed<PageView>(() => activeTab.value === 'outlines' || activeTab.value === 'overview' || activeTab.value === 'outline' ? activeTab.value : 'workbench')
+function openPageView(view: PageView) {
+  if (view === 'workbench') openPlanner(activeTab.value === 'workbench' ? plannerTab.value : 'scenes')
+  else selectTab(view)
+}
+const fullView = computed(() => activeTab.value === 'outlines' || activeTab.value === 'overview')
+const planTabs = new Set<PlanTab>(['outlines', 'overview', 'outline', 'volumes', 'chapters', 'arcs', 'events', 'workbench'])
 const tabs = computed(() => [
   { id: 'overview' as const, label: '总览', count: 0 }, { id: 'outline' as const, label: '总纲', count: novel.value?.outline.trim() ? 1 : 0 },
   { id: 'volumes' as const, label: '分卷', count: novel.value?.volumes.length || 0 }, { id: 'chapters' as const, label: '章纲', count: novel.value?.chapterPlans?.length || 0 },
@@ -326,6 +343,7 @@ async function saveOutline() {
 }
 function selectTab(tab: PlanTab) {
   activeTab.value = tab
+  if (tab === 'outlines' || tab === 'overview') localStorage.setItem(BOARD_VIEW_KEY, tab)
   void router.replace({ query: { ...route.query, view: tab } })
 }
 const onboarding = useOnboardingStore()
@@ -334,13 +352,32 @@ const planBeacons = computed(() =>
     ? onboarding.visibleBeaconsFor(['plan.chapters', 'plan.arcs'], 2)
     : [],
 )
+/**
+ * 章纲只在「逐章细纲」里编辑：打开工作台「章节计划」的入口都转到逐章细纲并定位到那一章。
+ * 旧的跨章计划没有单章可定位，仍在工作台里改。
+ */
+function outlineChapterFor(selection: string) {
+  const id = selection.replace(/^chapter-plan:/, '')
+  const plan = novel.value?.chapterPlans?.find(item => item.id === id)
+  if (!plan) return selectionKind.value === 'chapter' ? selectedIndex.value : 0
+  return plan.targetChapterStart === plan.targetChapterEnd ? plan.targetChapterStart : undefined
+}
+function openOutlines(index: number) {
+  selectionKind.value = 'chapter'; selectedIndex.value = index; activeTab.value = 'outlines'
+  void router.replace({ query: { ...route.query, view: 'outlines', planChapter: String(index + 1), plannerTab: undefined, plannerSelection: undefined, planVolume: undefined, planFocus: undefined } })
+}
 function openPlanner(tab: string, selection = '') {
-  if (tab === 'plans') onboarding.markSeen('plan.chapters')
+  if (tab === 'plans') {
+    onboarding.markSeen('plan.chapters')
+    const index = outlineChapterFor(selection)
+    if (index !== undefined) { openOutlines(index); return }
+  }
   if (tab === 'arcs') onboarding.markSeen('plan.arcs')
   plannerTab.value = tab; plannerSelection.value = selection; activeTab.value = 'workbench'
   if (novel.value) void router.replace({ query: { ...route.query, view: 'workbench', plannerTab: tab, plannerSelection: selection || undefined } })
 }
 function onPlannerTabChange(tab: string) {
+  if (tab === 'plans') { openPlanner(tab); return }
   plannerTab.value = tab; plannerSelection.value = ''
   if (novel.value) void router.replace({ query: { ...route.query, view: 'workbench', plannerTab: tab, plannerSelection: undefined } })
 }
@@ -355,7 +392,11 @@ onMounted(async () => {
   }
 })
 watch(() => route.query, query => {
-  const view = String(query.view || 'overview') as PlanTab
+  const view = String(query.view || rememberedView()) as PlanTab
+  if (view === 'workbench' && query.plannerTab === 'plans') {
+    const index = outlineChapterFor(typeof query.plannerSelection === 'string' ? query.plannerSelection : '')
+    if (index !== undefined) { openOutlines(index); return }
+  }
   if (planTabs.has(view)) activeTab.value = view
   if (typeof query.plannerTab === 'string') plannerTab.value = query.plannerTab
   plannerSelection.value = typeof query.plannerSelection === 'string' ? query.plannerSelection : ''
@@ -365,6 +406,7 @@ watch(() => route.query, query => {
 
 <style scoped>
 .plan-page.is-overview { padding: 0; overflow: auto; }
+.plan-page.is-outlines { overflow: hidden; }
 .plan-layout { height: 100%; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) 340px; }
 .structure-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--panel); }
 .structure-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 16px 10px; }

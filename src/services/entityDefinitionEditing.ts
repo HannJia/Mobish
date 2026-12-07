@@ -6,6 +6,7 @@ import { appendEntityRevision, captureEntityRevision } from './entityProvenance'
 import { validateEntityRevision } from './entityProvenanceValidation'
 import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { captureDataPanelReferenceItem, recordDataPanelReference } from './dataPanelReference'
+import { assertCustomFieldValues, characterFieldSettings, isAvatarImage } from './characterFields'
 
 export type EntityDefinitionEdit =
   | { action: 'create'; kind: 'character'; data: Partial<Character> }
@@ -35,6 +36,15 @@ function validateCharacter(novel: Novel, character: Character, normalizeFields: 
   if (!character.name) fail('请填写角色姓名。')
   if (novel.characters.some(other => other.id !== character.id && nameKey(other.name) === nameKey(character.name))) fail('已存在同名角色，请编辑原角色，或使用可区分的姓名。')
   if (character.avatarId !== undefined && typeof character.avatarId !== 'string') fail('角色头像编号格式无效。')
+  if (character.gender !== undefined && character.gender !== 'male' && character.gender !== 'female') fail('角色性别格式无效。')
+  if (character.important !== undefined && typeof character.important !== 'boolean') fail('角色重要人物标记格式无效。')
+  if (character.customFields !== undefined) {
+    assertCustomFieldValues(character.customFields)
+    const custom = characterFieldSettings(novel.settings).custom
+    if (Object.keys(character.customFields).some(id => !custom.some(field => field.id === id))) fail('自定义资料栏已删除，请重新打开人物资料再保存。')
+  }
+  if (character.avatarImage !== undefined && !isAvatarImage(character.avatarImage)) fail('角色上传头像格式无效。')
+  if (character.avatarOff !== undefined && character.avatarOff !== true) fail('角色头像关闭标记格式无效。')
   if (!Array.isArray(character.relationships)) fail('基础关系格式无效。')
   const relationships = character.relationships.map(relation => {
     if (!relation || typeof relation.relation !== 'string' || !relation.relation.trim() || typeof relation.targetId !== 'string') fail('基础关系必须填写有效角色与关系。')
@@ -78,7 +88,7 @@ function assertCanDelete(novel: Novel, kind: 'character' | 'event', entity: Char
 /** Only mutates a private transaction draft; callers publish after durable commit. */
 export function applyEntityDefinitionEdit(novel: Novel, edit: EntityDefinitionEdit, now: string, makeId: () => string): EntityDefinitionResult {
   const fields: readonly string[] = edit.kind === 'character' ? CHARACTER_CANON_FIELDS : EVENT_CANON_FIELDS
-  const displayFields = edit.kind === 'character' ? ['avatarId', 'avatarColor'] : []
+  const displayFields = edit.kind === 'character' ? ['avatarId', 'avatarColor', 'gender', 'important', 'customFields', 'avatarImage', 'avatarOff'] : []
   let before: Character | EventLogEntry | undefined, target: Character | EventLogEntry
   let canonical = true
   if (edit.action === 'create') {

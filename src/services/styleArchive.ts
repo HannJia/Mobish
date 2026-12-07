@@ -2,6 +2,7 @@ import { STYLE_SECTIONS, type StyleBinding, type StyleProfile, type StyleSource,
 import type { ModelConfig } from '@/stores/config'
 import { callAI, type ChatMessage } from './ai'
 import { breakdownRequestEstimate } from './bookBreakdownAnalysis'
+import { parseAiJsonObject } from '@/utils/aiJson'
 
 export const STYLE_MATERIAL_LIMIT = 12_000
 export const styleChars = (text: string) => [...text].length
@@ -101,9 +102,10 @@ export async function extractArchiveStyle(model: ModelConfig, source: StyleSourc
     throw new Error('请选择至少三段素材，发送内容最多 12000 字。')
   }
   const answer = await callAI({ model, messages: input.messages, signal, taskName: '提取素材文风',
-    noAutomaticRetry: true, disableThinking: true, maxTokens: 5_000 })
+    noAutomaticRetry: true, disableThinking: true, maxTokens: Math.max(5_000, model.maxTokens) })
   signal.throwIfAborted()
-  if (answer.finishReason !== 'stop') throw new Error('模型未输出完整档案，可提高输出上限后重试。')
+  if (answer.finishReason === 'length') throw new Error('文风档案没写完：模型输出达到上限。请在模型设置里调高「最大输出」，或减少本次素材后重新提取。')
+  if (answer.finishReason && answer.finishReason !== 'stop') throw new Error(`模型提前结束输出（原因：${answer.finishReason}），请重试或换一个模型。`)
 
   return parseArchiveStyle(answer.content, input.fragments, source, sourceLabel, stats)
 }
@@ -111,27 +113,20 @@ export async function extractArchiveStyle(model: ModelConfig, source: StyleSourc
 /** 解析模型返回的文风档案。按真实模型的常见写法放宽：要点可为数组，片段号可为数字字符串，超长内容截断，无效锚点丢弃。 */
 export function parseArchiveStyle(content: string, fragments: ReturnType<typeof styleExtractionInput>['fragments'],
   source: StyleSource, sourceLabel: string, stats: StyleStats): StyleProfile {
-  const invalid = () => new Error('模型返回的文风档案格式有误，请重新提取。')
   const clip = (value: string, max: number) => [...value].slice(0, max).join('').trim()
   const text = (value: unknown): string => Array.isArray(value) ? value.map(text).filter(Boolean).join('\n')
     : typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : ''
-  function field(value: unknown, max: number): string {
-    const result = text(value)
-    if (!result) throw invalid()
-    return clip(result, max)
-  }
-  const raw = content.trim()
-  let row: Record<string, any>
-  try { row = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) } catch { throw invalid() }
-  if (!row || typeof row !== 'object' || Array.isArray(row)) throw invalid()
-  const name = field(row.name, 30)
-  const description = field(row.description, 100)
-  const sectionRow: Record<string, unknown> = row.sections && typeof row.sections === 'object' ? row.sections : {}
+  const row = parseAiJsonObject<Record<string, unknown>>(content)
+  if (!row) throw new Error('没有读到完整的文风档案，请重新提取。')
+  const sectionRow = row.sections && typeof row.sections === 'object' ? row.sections as Record<string, unknown> : {}
   const sections = Object.fromEntries(Object.entries(STYLE_SECTIONS).map(([key, label]) =>
-    [key, field(sectionRow[key] ?? sectionRow[label], 600)])) as StyleProfile['sections']
+    [key, clip(text(sectionRow[key] ?? sectionRow[label]), 600)])) as StyleProfile['sections']
+  if (!Object.values(sections).some(Boolean)) throw new Error('返回的档案缺少文风分析，请重新提取。')
   const rules = (Array.isArray(row.writingRules) ? row.writingRules.map(text) : styleParagraphs(text(row.writingRules)))
     .map(rule => rule.replace(/^(?:[-*•]|\d+[.、)）])\s*/, '').trim()).filter(Boolean).slice(0, 8)
-  if (rules.length < 3) throw invalid()
+  if (!rules.length) throw new Error('返回的档案没有写作规则，请重新提取。')
+  const name = clip(text(row.name) || sourceLabel, 30)
+  const description = clip(text(row.description) || rules[0], 100)
   const writingRules = clip(rules.join('\n'), 1500)
   const seen = new Set<string>()
   const anchors = (Array.isArray(row.anchors) ? row.anchors : []).flatMap((anchor: Record<string, unknown> | null) => {
@@ -144,7 +139,7 @@ export function parseArchiveStyle(content: string, fragments: ReturnType<typeof 
     seen.add(key)
     return [{ fragment, paragraph, note: clip(note, 80), excerpt: [...match.text].slice(0, source === 'own' ? 150 : 60).join('') }]
   }).slice(0, 6)
-  if (!anchors.length) throw invalid()
+  if (!anchors.length) throw new Error('返回的档案没有可对应原文的示例段落，请选择至少三段风格明显的素材后重试。')
   const now = new Date().toISOString()
   return { id: crypto.randomUUID(), name, description, source, sourceLabel, stats, sections, writingRules, anchors, createdAt: now, updatedAt: now }
 }

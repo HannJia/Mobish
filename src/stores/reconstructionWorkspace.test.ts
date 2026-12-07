@@ -1,16 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useReconstructionWorkspaceStore } from './reconstructionWorkspace'
-import { createEmptyCreationDraft, type CandidateChange, type ChapterReview } from '@/types/reconstruction'
+import { createEmptyCreationDraft, type CandidateChange, type ChapterOutlineCandidate, type ChapterReview } from '@/types/reconstruction'
 import { createAiRun } from '@/services/reconstructionAiRun'
 import { saveReconstructionRun } from '@/services/db/reconstructionRuns'
 import { loadReconstructionWorkspace, saveReconstructionWorkspace, type ReconstructionWorkspaceSnapshot } from '@/services/db/reconstruction'
+import { useNovelStore } from './novel'
+import { characterStateFixture } from '@/test/characterStateFixture'
+import type { StoryAggregate } from '@/services/storyAggregate'
+import * as ai from '@/services/ai'
+import type { ModelConfig } from './config'
 
 vi.mock('@/services/db/reconstructionRuns', () => ({ saveReconstructionRun: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('@/services/db/reconstruction', async importOriginal => ({
   ...await importOriginal<typeof import('@/services/db/reconstruction')>(),
   loadReconstructionWorkspace: vi.fn(),
   saveReconstructionWorkspace: vi.fn(),
+}))
+vi.mock('@/services/storyAggregate', async importOriginal => ({
+  ...await importOriginal<typeof import('@/services/storyAggregate')>(),
+  readStoryAggregate: vi.fn(async (id: string) => ({ workspace: await loadReconstructionWorkspace(id) })),
+  saveStoryAggregate: vi.fn(async (aggregate: StoryAggregate) => {
+    await saveReconstructionWorkspace(aggregate.novel.id, aggregate.workspace)
+  }),
 }))
 
 describe('flushing reconstruction workspaces', () => {
@@ -26,6 +38,128 @@ describe('flushing reconstruction workspaces', () => {
     disk.clear()
     load.mockReset().mockImplementation(async id => structuredClone(disk.get(id) || empty()))
     save.mockReset().mockImplementation(async (id, snapshot) => { disk.set(id, structuredClone(snapshot)) })
+  })
+
+  it('saves chapter outlines and publishes persisted outline candidates', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const { novel } = characterStateFixture()
+    novel.chapterPlans = []
+    vi.spyOn(useNovelStore(), 'transactNovel').mockImplementation(async (_id, operation) => {
+      const { value, persist } = await operation(novel)
+      await persist?.()
+      return value
+    })
+    const outline = { plot: '寻找旧钥匙', keyEvents: ['发现线索'], endingState: '获得钥匙',
+      castCharacterIds: [], mustHappen: [], withheldReveals: [{ content: '钥匙的用途', untilChapterNumber: 3 }] }
+    const input = { chapterNumber: 1, title: '旧钥匙', outline, baseVersion: '' }
+    await store.saveChapterOutline(novel.id, input)
+    expect(novel.chapterPlans).toContainEqual(expect.objectContaining({ outline }))
+
+    const candidates: ChapterOutlineCandidate[] = [{ id: 'outline-candidate', chapterNumber: 2, title: '新的线索', outline,
+      baseVersion: '', source: 'ai', status: 'pending', createdAt: now }]
+    await store.saveChapterOutlineCandidates(novel.id, candidates)
+    expect(store.getChapterOutlineCandidates(novel.id)).toEqual(candidates)
+    expect(disk.get(novel.id)?.chapterOutlineCandidates).toEqual(candidates)
+  })
+
+  function mockOutlineNovel() {
+    const { novel } = characterStateFixture()
+    novel.chapterPlans = []
+    vi.spyOn(useNovelStore(), 'getNovel').mockReturnValue(novel)
+    vi.spyOn(useNovelStore(), 'transactNovel').mockImplementation(async (_id, operation) => {
+      const { value, persist } = await operation(novel)
+      await persist?.()
+      return value
+    })
+    return novel
+  }
+
+  const outlineModel = { maxTokens: 4096 } as ModelConfig
+  const outlineResponse = (title: string) => ({
+    content: JSON.stringify({ title, summary: '林岚从柜子里找到旧钥匙。', beats: ['发现钥匙'],
+      endingState: '柜门还没关。', viewpoint: '', cast: [] }), finishReason: 'stop',
+  })
+
+  it('saves each chapter outline candidate before notifying the caller', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const novel = mockOutlineNovel()
+    const request = vi.spyOn(ai, 'callAI')
+      .mockResolvedValueOnce(outlineResponse('旧钥匙'))
+      .mockResolvedValueOnce(outlineResponse('新钥匙'))
+    const onSaved = vi.fn().mockImplementationOnce((candidate: ChapterOutlineCandidate) => {
+      expect(store.getChapterOutlineCandidates(novel.id)).toEqual([candidate])
+      expect(disk.get(novel.id)?.chapterOutlineCandidates).toEqual([candidate])
+    })
+    try {
+      const saved = await store.generateChapterOutlineCandidates(novel.id, [1, 2], outlineModel, undefined, onSaved)
+      expect(saved.map(candidate => candidate.chapterNumber)).toEqual([1, 2])
+      expect(onSaved.mock.calls).toEqual([[saved[0]], [saved[1]]])
+      expect(saved[0]).toMatchObject({ title: '旧钥匙', source: 'ai', status: 'pending', baseVersion: '' })
+      expect(store.getChapterOutlineCandidates(novel.id)).toEqual(saved)
+      expect(disk.get(novel.id)?.chapterOutlineCandidates).toEqual(saved)
+      expect(novel.chapterPlans).toEqual([])
+    } finally { request.mockRestore() }
+  })
+
+  it('keeps the first candidate when the second request is aborted', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const novel = mockOutlineNovel()
+    const controller = new AbortController()
+    const onSaved = vi.fn()
+    let release!: () => void
+    const request = vi.spyOn(ai, 'callAI')
+      .mockResolvedValueOnce(outlineResponse('旧钥匙'))
+      .mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { release = resolve })
+        return outlineResponse('新钥匙')
+      })
+    try {
+      const pending = store.generateChapterOutlineCandidates(novel.id, [1, 2], outlineModel, controller.signal, onSaved)
+      const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+      controller.abort()
+      release()
+      await rejected
+      const saved = store.getChapterOutlineCandidates(novel.id)
+      expect(saved.map(candidate => candidate.chapterNumber)).toEqual([1])
+      expect(disk.get(novel.id)?.chapterOutlineCandidates).toEqual(saved)
+      expect(onSaved.mock.calls).toEqual([[saved[0]]])
+      expect(save).toHaveBeenCalledOnce()
+    } finally { request.mockRestore() }
+  })
+
+  it('propagates a model error after saving the earlier candidate', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const novel = mockOutlineNovel()
+    const error = new Error('模型挂了')
+    const request = vi.spyOn(ai, 'callAI')
+      .mockResolvedValueOnce(outlineResponse('旧钥匙'))
+      .mockRejectedValueOnce(error)
+    try {
+      await expect(store.generateChapterOutlineCandidates(novel.id, [1, 2], outlineModel)).rejects.toBe(error)
+      const saved = store.getChapterOutlineCandidates(novel.id)
+      expect(saved.map(candidate => candidate.chapterNumber)).toEqual([1])
+      expect(disk.get(novel.id)?.chapterOutlineCandidates).toEqual(saved)
+    } finally { request.mockRestore() }
+  })
+
+  it('uses a pending outline for an adjacent chapter as context', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const novel = mockOutlineNovel()
+    const existing: ChapterOutlineCandidate = {
+      id: 'existing-outline', chapterNumber: 1, title: '旧钥匙',
+      outline: { plot: '寻找旧钥匙', keyEvents: ['发现线索'], endingState: '获得钥匙',
+        castCharacterIds: [], mustHappen: [], withheldReveals: [] },
+      baseVersion: '', source: 'ai', status: 'pending', createdAt: now,
+    }
+    disk.set(novel.id, { ...empty(), chapterOutlineCandidates: [existing] })
+    await store.hydrateFromPersistence(novel.id)
+    const request = vi.spyOn(ai, 'callAI').mockResolvedValueOnce(outlineResponse('新钥匙'))
+    try {
+      await store.generateChapterOutlineCandidates(novel.id, [2], outlineModel)
+      const prompt = String(request.mock.calls[0][0].messages[1].content)
+      expect(prompt).toContain('【上一章章末落点】\n获得钥匙')
+    } finally { request.mockRestore() }
   })
 
   it('skips all reads and writes for unchanged hydrated books, then saves an in-place edit to one book', async () => {

@@ -1,6 +1,8 @@
 // 把另存为网页（.html / .htm）的资料转成带标题的 Markdown 文本。
 // 只读取正文：去掉脚本、样式、导航等；不加载任何图片、链接或外部资源（DOMParser 解析出的文档不会发请求）。
 
+import { decodeTextBytes } from './textBytes'
+
 const DROP = 'script,style,noscript,template,iframe,object,embed,svg,canvas,nav,header,footer,aside,form,button,select,input,textarea,link,meta'
 const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'BLOCKQUOTE', 'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD', 'ADDRESS', 'CENTER'])
 
@@ -9,8 +11,7 @@ export function decodeHtmlBytes(bytes: ArrayBuffer): string {
   const head = new TextDecoder('latin1').decode(bytes.slice(0, 4096)).toLowerCase()
   const declared = /charset\s*=\s*["']?\s*([a-z0-9_-]+)/.exec(head)?.[1]
   if (declared && /^(gbk|gb2312|gb18030|x-gbk)$/.test(declared)) return new TextDecoder('gb18030').decode(bytes)
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-  catch { return new TextDecoder('gb18030').decode(bytes) }
+  return decodeTextBytes(bytes)
 }
 
 const clean = (value: string) => value.replace(/[ \t 　]+/g, ' ').trim()

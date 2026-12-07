@@ -3,7 +3,7 @@
   <div class="breakdown-page">
     <div class="breakdown-workbench">
       <aside class="breakdown-history">
-        <header><h1>拆书</h1><RouterLink class="m-btn pri" to="/breakdown">新建</RouterLink></header>
+        <RouterLink class="history-nav" :class="{ selected: !route.params.jobId }" to="/breakdown"><V3Icon name="plus" size="s" />新建</RouterLink>
         <h2>拆书记录</h2>
         <p v-if="!store.jobs.length" class="m-muted">导入参考书，选一段或几章开始。</p>
         <RouterLink v-for="item in store.jobs" :key="item.id" :to="'/breakdown/' + item.id" class="history-item" :class="{ selected: item.id === job?.id }">
@@ -172,6 +172,7 @@
 </template>
 
 <script setup lang="ts">
+import V3Icon from '@/v3/components/V3Icon.vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Modal from '@/v3/components/V3Modal.vue'
@@ -520,18 +521,25 @@ async function confirmHandoff() {
 .own-book-link { margin-left: 10px; color: var(--zhu); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .own-book-link:hover { text-decoration: underline; }
 .breakdown-page { position: absolute; inset: 0; overflow: auto; background: var(--desk); color: var(--ink); }
-.breakdown-workbench { display: grid; grid-template-columns: 218px minmax(0, 1fr); max-width: 1460px; min-height: 100%; margin: 0 auto; }
-.breakdown-history { padding: 24px 16px; border-right: 1px solid var(--line); background: var(--panel); }
-.breakdown-history header, .result-heading, .actions, .budget, .coverage-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.breakdown-history header, .result-heading, .coverage-row { justify-content: space-between; }
-.breakdown-history h1, .page-title h2 { font: 650 27px/1.3 var(--f-serif); margin: 0; }
-.breakdown-history h2 { color: var(--ink-3); font-size: 13px; margin: 26px 0 8px; }
-.history-item { display: grid; gap: 5px; padding: 10px; margin-bottom: 4px; border: 1px solid transparent; border-radius: var(--r-s); color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-.history-item:hover, .history-item.selected { border-color: var(--line); background: var(--desk); }
-.history-item span { font-size: 12px; color: var(--ink-3); }
+.breakdown-workbench { display: grid; grid-template-columns: 220px minmax(0, 1fr); max-width: 1460px; min-height: 100%; margin: 0 auto; }
+/* 左栏和设置页导航同一套：9px 12px、圆角 7px，选中是纸色底加浅阴影；面包屑已写「拆书」，不再放大标题。 */
+.breakdown-history { display: flex; flex-direction: column; gap: 2px; padding: 22px 12px; border-right: 1px solid var(--line); background: var(--panel); }
+.history-nav, .history-item { padding: 9px 12px; border-radius: 7px; color: var(--ink-2); text-decoration: none; }
+.history-nav { display: flex; align-items: center; gap: 10px; font: 500 13.5px var(--f-ui); }
+.history-nav:hover, .history-item:hover { background: var(--hover); color: var(--ink); }
+.history-nav.selected, .history-item.selected { background: var(--paper); box-shadow: var(--shadow-1); color: var(--ink); font-weight: 600; }
+.result-heading, .actions, .budget, .coverage-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.result-heading, .coverage-row { justify-content: space-between; }
+.page-title h2 { font: 600 24px/1.3 var(--f-serif); margin: 0; }
+.breakdown-history h2 { margin: 18px 12px 4px; color: var(--ink-3); font: 500 12px var(--f-ui); letter-spacing: .02em; }
+.breakdown-history > p { margin: 0; padding: 0 12px; font-size: 12.5px; line-height: 1.7; }
+.history-item { display: grid; gap: 2px; }
+.history-item strong { font: 500 13.5px var(--f-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-item.selected strong { font-weight: 600; }
+.history-item span { font-size: 12px; color: var(--ink-3); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .breakdown-main { width: 100%; padding: 28px clamp(16px, 3vw, 42px) 50px; min-width: 0; }
 .page-title { margin-bottom: 18px; }
-.page-title p { color: var(--ink-3); margin: 6px 0; }
+.page-title p { color: var(--ink-3); margin: 4px 0 0; font: 400 13px/1.6 var(--f-ui); }
 .job-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .breakdown-panel { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--panel); margin-bottom: 14px; }
 .breakdown-panel h3, .result-heading h3 { font: 650 17px var(--f-serif); margin: 0 0 8px; }

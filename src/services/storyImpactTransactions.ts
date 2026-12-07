@@ -1,5 +1,5 @@
 import type { StoryAggregate } from './storyAggregate'
-import type { Novel } from '@/types/novel'
+import type { CharacterFieldSettings, Novel } from '@/types/novel'
 import type { StoryImpactChange, StoryImpactRef } from '@/types/storyImpact'
 import type { StoryImpactSnapshot } from './storyImpactAnalysis'
 import { CHARACTER_CANON_FIELDS, EVENT_CANON_FIELDS } from '@/types/entityProvenance'
@@ -10,6 +10,8 @@ import { appendPlanningVersion, createPlanningSnapshot } from './planningVersion
 import { invalidateSceneApprovals, syncCreationDraftPlanning } from './reconstructionCreation'
 import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { projectStoryTimeTimeline, projectStoryTimeOrigin } from './storyTime'
+import { remapStagesForVolumes } from './volumeStages'
+import { characterFieldSettings } from './characterFields'
 
 const key = (kind: StoryImpactRef['kind'], id: string) => JSON.stringify([kind, id])
 const fieldsFor = (edit: EntityDefinitionEdit): string[] => edit.action !== 'update' ? ['$exists']
@@ -78,7 +80,10 @@ export function editNovelContextWithImpact(aggregate: StoryAggregate, edit: Stor
   }
   const before = captureStoryImpact(novel, aggregate.workspace)
   const updates = JSON.parse(JSON.stringify(edit.updates)) as StoryContextEdit['updates']
-  if (updates.volumes) updates.volumes = updates.volumes.map(volume => ({ ...volume, versions: volume.versions || [] }))
+  if (updates.volumes) {
+    updates.volumes = updates.volumes.map(volume => ({ ...volume, versions: volume.versions || [] }))
+    remapStagesForVolumes(novel.volumes, updates.volumes)
+  }
   const fields = edit.fields.filter(field => Object.prototype.hasOwnProperty.call(updates, field)
     && JSON.stringify(novel[field]) !== JSON.stringify(updates[field]))
   if (!fields.length) return false
@@ -88,6 +93,26 @@ export function editNovelContextWithImpact(aggregate: StoryAggregate, edit: Stor
   if (!target) throw new Error('找不到作品设定影响对象，未保存。')
   const reviewChapterIds = invalidateWrittenChapterReviews(aggregate)
   appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields }], reviewChapterIds, now, id, after)
+  return true
+}
+
+/** 修改本书人物资料栏并清除已删除栏的内容，审校按实际输入变化失效。 */
+export function editCharacterFieldsWithImpact(aggregate: StoryAggregate, fields: CharacterFieldSettings, now: string, id: () => string): boolean {
+  const { novel, workspace } = aggregate
+  if (JSON.stringify(characterFieldSettings(novel.settings)) === JSON.stringify(fields)) return false
+
+  const before = captureStoryImpact(novel, workspace)
+  const customIds = new Set(fields.custom.map(field => field.id))
+  for (const character of novel.characters) {
+    if (!character.customFields) continue
+    for (const fieldId of Object.keys(character.customFields)) if (!customIds.has(fieldId)) delete character.customFields[fieldId]
+    if (!Object.keys(character.customFields).length) delete character.customFields
+  }
+  novel.settings = { ...novel.settings, characterFields: JSON.parse(JSON.stringify(fields)) }
+  novel.updatedAt = now
+  const after = captureStoryImpact(novel, workspace)
+  const target = after.refs.get(key('novel', novel.id))!
+  appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields: ['settings'] }], [], now, id, after, 'changed-inputs')
   return true
 }
 
@@ -105,7 +130,12 @@ export function editVolumeWithImpact(aggregate: StoryAggregate, volumeId: string
   if (!fields.length) return false
   const before = captureStoryImpact(aggregate.novel, aggregate.workspace)
   next.versions = appendPlanningVersion(current.versions, createPlanningSnapshot(current), '编辑前版本', now)
-  Object.assign(current, next)
+  if (fields.includes('estimatedChapters')) {
+    const previousVolumes = aggregate.novel.volumes
+    const nextVolumes = previousVolumes.map(volume => volume === current ? next : { ...volume })
+    remapStagesForVolumes(previousVolumes, nextVolumes)
+    aggregate.novel.volumes = nextVolumes
+  } else Object.assign(current, next)
   aggregate.novel.updatedAt = now
   invalidateVolumePlanning(aggregate, [volumeId], now)
   const after = captureStoryImpact(aggregate.novel, aggregate.workspace)
@@ -131,6 +161,7 @@ export function editVolumeCollectionWithImpact(aggregate: StoryAggregate, volume
     volume.versions = old ? (createPlanningSnapshot(old) === createPlanningSnapshot(volume)
       ? old.versions || [] : appendPlanningVersion(old.versions, createPlanningSnapshot(old), '编辑前版本', now)) : volume.versions || []
   }
+  remapStagesForVolumes(previousVolumes, nextVolumes)
   const fieldsForVolume = (volume: Novel['volumes'][number], old: Novel['volumes'][number]) => {
     const next = JSON.parse(createPlanningSnapshot(volume)), previous = JSON.parse(createPlanningSnapshot(old))
     return Object.keys({ ...previous, ...next }).filter(field => JSON.stringify(next[field]) !== JSON.stringify(previous[field]))

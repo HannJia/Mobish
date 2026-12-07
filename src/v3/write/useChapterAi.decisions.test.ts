@@ -122,4 +122,14 @@ describe('V3 author decision submission', () => {
     expect(session.content.value).toBe(original)
     expect(session.refreshRevision).toHaveBeenCalledOnce()
   })
+  it('AI 续写片段里段落间的多余空行在生成时合并，开头的换行保留为另起一段', async () => {
+    const { ai, session } = setup()
+    vi.spyOn(useConfigStore(), 'getModelForTask').mockReturnValue({ id: 'synthetic', contextWindow: 8000 } as ModelConfig)
+    replacement.mockResolvedValueOnce('\n\n他把信放回桌上。\n\n\n窗外起了风。')
+    const propose = vi.spyOn(useNovelStore(), 'proposeChapterRevision').mockResolvedValue(null)
+    session.refreshRevision = vi.fn().mockResolvedValue(undefined)
+    const original = session.content.value
+    await ai.generateSelection('continue', '', { start: 0, end: 2 })
+    expect(propose.mock.calls[0][2]).toBe(original.slice(0, 2) + '\n他把信放回桌上。\n\n窗外起了风。' + original.slice(2))
+  })
 })

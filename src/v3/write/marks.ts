@@ -6,6 +6,7 @@ import type { ChapterRevision } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import type { StyleHit } from '@/services/styleCheck'
 import type { EditorMark } from '../editor/PlainTextEditor.vue'
+import { plainFindingTitle } from '@/services/reconstructionFindings'
 
 export interface Anchor { start: number; end: number }
 
@@ -60,7 +61,7 @@ export function relocateFindings(content: string, findings: ReviewFinding[]): An
 /** 旧版本批注的稿面标记：统一淡色，提示“待重审”。 */
 export function staleFindingMarks(items: AnchoredFinding[]): EditorMark[] {
   return items.flatMap(({ finding: f, anchor }) => anchor
-    ? [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: 'mk-stale', title: f.title + ' · 正文已改，待重审' }]
+    ? [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: 'mk-stale', title: plainFindingTitle(f.title) + ' · 正文已改，待重审' }]
     : [])
 }
 
@@ -68,7 +69,7 @@ export function findingMarks(items: AnchoredFinding[]): EditorMark[] {
   return items.flatMap(({ finding: f, anchor }) => {
     if (!anchor) return []
     const done = f.status === 'accepted' ? 'mk-ok' : f.status === 'rejected' || f.status === 'intentional' ? 'mk-off' : ''
-    return [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: done || (f.type === 'foreshadowing' ? 'mk-fs' : SEVERITY_MARK[f.severity]), title: f.title }]
+    return [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: done || (f.type === 'foreshadowing' ? 'mk-fs' : SEVERITY_MARK[f.severity]), title: plainFindingTitle(f.title) }]
   })
 }
 

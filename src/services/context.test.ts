@@ -155,6 +155,36 @@ describe('写作上下文', () => {
     expect(chars.map(c => c.name)).toContain('苏瑶')
   })
 
+  it('资料栏：隐藏的栏不发给 AI，自定义栏按「栏名：内容」带上，栏目设置本身不进审校', () => {
+    const novel = createNovel(['林青'])
+    Object.assign(novel.characters[0], { gender: 'male', personality: '沉稳', powerLevel: '筑基初期', faction: '天衍宗', customFields: { job: '旧吏\n守夜人' } })
+    const line = () => buildWritingContext(novel, novel.chapters[0], 8000).outlineContext.split('\n').find(row => row.startsWith('• 林青'))
+    // 没设置过资料栏：和以前逐字相同，自定义内容没有栏也不发
+    expect(line()).toBe('• 林青（男，修士），性格：沉稳，阵营：天衍宗，实力：筑基初期')
+    novel.settings.characterFields = { order: ['aliases', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: ['powerLevel', 'identity'], custom: [{ id: 'job', label: '职业', multiline: true }] }
+    expect(line()).toBe('• 林青（男），性格：沉稳，阵营：天衍宗，职业：旧吏 守夜人')
+    expect(novel.characters[0].powerLevel).toBe('筑基初期')
+    const review = buildReviewContext(novel, novel.chapters[0], '林青入秘境。')
+    expect(review.characters).toContain('职业：旧吏 守夜人')
+    expect(review.characters).not.toContain('筑基初期')
+    expect(review.settings).not.toContain('characterFields')
+    novel.settings.characterFields.hidden = []
+    expect(line()).toBe('• 林青（男，修士），性格：沉稳，阵营：天衍宗，实力：筑基初期，职业：旧吏 守夜人')
+  })
+
+  it('检索索引里的人物记录同样不含隐藏的栏，带上自定义栏', () => {
+    const novel = createNovel(['林青'])
+    Object.assign(novel.characters[0], { powerLevel: '筑基初期', customFields: { job: '旧吏' } })
+    const record = () => buildSemanticRecords(novel).find(item => item.sourceType === 'character')!.content
+    expect(record()).toContain('筑基初期')
+    expect(record()).not.toContain('旧吏')
+    novel.settings.characterFields = { order: ['aliases', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: ['powerLevel'], custom: [{ id: 'job', label: '职业', multiline: false }] }
+    expect(record()).not.toContain('筑基初期')
+    expect(record()).toContain('职业：旧吏')
+  })
+
   it('构建上下文时按预算截断总大纲', () => {
     const novel = createNovel(['林青'])
     const ctx = buildWritingContext(novel, novel.chapters[0], 2000)
@@ -238,6 +268,26 @@ describe('写作上下文', () => {
     expect(ctx.outlineContext).toContain('收到匿名信')
     const timelineSection = ctx.outlineContext.split('【故事时间线')[1]?.split('【相关角色库')[0] || ''
     expect(timelineSection).not.toContain('收到匿名信')
+  })
+
+  it('写作上下文去掉标题里重复的章号，审校上下文原样保留（审校签名不能变）', () => {
+    const novel = createNovel(['林青'])
+    const summary = '林青在山门外收到师父的信。'
+    const first = { ...novel.chapters[0], title: '第1章 山门', content: '林青站在山门外。' }
+    first.summary = summary
+    first.summarySource = createChapterSourceBinding(first, summary, 'ai', '2026-01-01')
+    novel.chapters = [first, { ...novel.chapters[0], id: 'chapter-2', chapterIndex: 1, title: '第2章 秘境', content: '' }]
+    novel.chapterPlans = [{ ...novel.chapterPlans![0], title: '第 2 章：进入秘境', targetChapterStart: 1, targetChapterEnd: 1 }]
+
+    const writing = buildWritingContext(novel, novel.chapters[1])
+    expect(writing.previousSummary).toContain('【第1章 山门】' + summary)
+    expect(writing.chapterGuidance).toContain('/ 第2章] 进入秘境')
+    expect(writing.outlineContext).toContain('第1章「山门」')
+
+    const review = buildReviewContext(novel, novel.chapters[1], '正文')
+    expect(review.previousSummary).toContain('【第1章 第1章 山门】')
+    expect(review.chapterGuidance).toContain('章节：第2章 第2章 秘境')
+    expect(review.chapterGuidance).toContain('/ 第2章] 第 2 章：进入秘境')
   })
 
   it('审查上下文保留提供的完整正文，由审核服务分段并记录覆盖范围', () => {

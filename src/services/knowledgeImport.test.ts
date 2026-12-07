@@ -39,14 +39,18 @@ describe('bounded knowledge imports', () => {
     view.setUint32(central + 24, 0xffffffff, true)
     expect(() => validateKnowledgeZip(buffer)).toThrow('ZIP64')
   })
+  it('reads GBK text from a TXT file', async () => {
+    const gbkBytes = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4])
+    expect(await readKnowledgeFile(new File([gbkBytes], 'a.txt'))).toBe('中文')
+  })
   it('accepts files above the old limit through exactly 100 MB, without reading oversized files', async () => {
     expect(KNOWLEDGE_IMPORT_LIMITS.fileBytes).toBe(100 * 1024 * 1024)
-    const text = vi.fn().mockResolvedValue('已提取的资料文字')
+    const arrayBuffer = vi.fn().mockResolvedValue(new TextEncoder().encode('已提取的资料文字').buffer)
     for (const size of [26 * 1024 * 1024, 100 * 1024 * 1024]) {
-      expect(await readKnowledgeFile({ name: '资料.txt', size, text } as unknown as File)).toBe('已提取的资料文字')
+      expect(await readKnowledgeFile({ name: '资料.txt', size, arrayBuffer } as unknown as File)).toBe('已提取的资料文字')
     }
-    await expect(readKnowledgeFile({ name: '资料.txt', size: 100 * 1024 * 1024 + 1, text } as unknown as File)).rejects.toThrow('100 MB')
-    expect(text).toHaveBeenCalledTimes(2)
+    await expect(readKnowledgeFile({ name: '资料.txt', size: 100 * 1024 * 1024 + 1, arrayBuffer } as unknown as File)).rejects.toThrow('100 MB')
+    expect(arrayBuffer).toHaveBeenCalledTimes(2)
   })
   it('continues to read Word text after the XML dependency security update', async () => {
     const zip = new JSZip()

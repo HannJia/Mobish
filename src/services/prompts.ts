@@ -513,7 +513,7 @@ ${eventReferences || '暂无可引用事件ID；eventCausalityChanges填[]，先
     {"title":"事件标题","description":"简要描述","characters":["角色名"],"type":"主线|支线|伏笔|转折|战斗|其他","status":"planted|resolved","scope":"chapter|volume|global","evidence":"正文连续原句"}
   ],
   "characters": [
-    {"name":"角色名","identity":"身份","personality":"性格","powerLevel":"实力","faction":"阵营","description":"简介","evidence":"正文连续原句"}
+    {"name":"角色名","gender":"男|女|不明（正文没交代清楚就填不明，不要推测）","identity":"身份","personality":"性格","powerLevel":"实力","faction":"阵营","description":"简介","evidence":"正文连续原句"}
   ],
   "globalPlans": [
     {"id":"全书规划ID","status":"developing或resolved","hintCount":1,"note":"说明变化原因","evidence":"正文连续原句"}

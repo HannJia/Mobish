@@ -24,7 +24,7 @@ export function candidateFields(candidate: Pick<CandidateChange, 'type'>, value:
     { key:'explanation', label:'因果说明', kind:'multiline', required:true },
   ]
   if (candidate.type === 'knowledge') return [
-    { ...text('fact', '命题', true), readonly: Boolean(value.factId) },
+    { ...text('fact', '认知内容', true), readonly: Boolean(value.factId) },
     { key: 'state', label: '知情状态', kind: 'select', required: true, options: choices({ knows: '知道', suspects: '怀疑', does_not_know: '不知道', false_belief: '错误信念' }) },
     text('belief', '角色实际相信的内容（错误信念时必填）'), text('learnedFrom', '获知途径'),
   ]
@@ -38,6 +38,7 @@ export function candidateFields(candidate: Pick<CandidateChange, 'type'>, value:
   if (candidate.type === 'fact' && value.kind === 'character') return [
     text('name', '角色名', true), { key: 'aliases', label: '别名（每行一个）', kind: 'list' },
     text('identity', '身份'), text('personality', '性格'), text('powerLevel', '实力'), text('faction', '阵营'),
+    { key: 'gender', label: '性别', kind: 'select', options: choices({ male: '男', female: '女', '': '不明' }) },
     { key: 'description', label: '角色说明', kind: 'multiline' },
     { key: 'status', label: '角色状态', kind: 'select', options: characterStatus },
   ]
@@ -62,6 +63,10 @@ export function buildEditedCandidateValue(candidate: CandidateChange, draft: Rec
     const next = field.readonly ? original[field.key] : (draft[field.key] ?? original[field.key]).trim()
     if (field.required && !next) throw new Error('请填写' + field.label)
     if (field.kind === 'select' && next && !field.options?.some(option => option.value === next)) throw new Error(field.label + '无效，请重新选择。')
+    if (field.key === 'gender' && !next) {
+      delete value.gender
+      continue
+    }
     if (field.readonly || next === original[field.key]) continue
     if (field.kind === 'number') {
       const number = Number(next)

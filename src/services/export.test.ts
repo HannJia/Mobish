@@ -59,6 +59,7 @@ describe('reader-facing exports', () => {
     expect(await blobs[0].text()).not.toContain('尚未公开的简介')
     expect(await blobs[1].text()).not.toContain('尚未公开的简介')
     expect(await blobs[1].text()).toContain('窗外下起雨')
+    expect(await blobs[0].text()).toContain('第1章 开门\n\n　　窗外下起雨。\n')
     expect(await blobs[2].text()).toContain('结局剧透')
     expect(await blobs[2].text()).toContain('尚未公开的简介')
     live.chapters[0].chapterIndex = 3

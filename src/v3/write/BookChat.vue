@@ -159,6 +159,7 @@
 
 <script setup lang="ts">
 import { getCurrentChapterSummary } from '@/services/derivedSources'
+import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { computed, ref, nextTick, watch } from 'vue'
 import { useDialog, useMessage } from '@/v3/feedback'
 import { useAssistantChat } from '@/composables/useAssistantChat'
@@ -314,7 +315,7 @@ function crossChapterAnalysis() {
   if (!novel.value) return
   const chapSummaries = novel.value.chapters
     .filter(c => getCurrentChapterSummary(c))
-    .map(c => `第${c.chapterIndex + 1}章《${c.title}》: ${getCurrentChapterSummary(c).substring(0, 100)}`)
+    .map(c => `第${c.chapterIndex + 1}章《${chapterTitleForDisplay(c.title, c.chapterIndex, '未命名')}》: ${getCurrentChapterSummary(c).substring(0, 100)}`)
     .join('\n')
   inputText.value = `请分析以下章节之间的连贯性和可能的问题（节奏、角色表现不一致、剧情漏洞等），并给出具体修改建议：\n\n${chapSummaries || '（暂无章节总结，请先完成一些章节）'}`
   void sendMessage()

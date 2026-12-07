@@ -379,8 +379,15 @@ export function assertCurrentSchema(database: Database): void {
 
 // Keep the required V3 schema readable before adding optional storage.
 const KNOWLEDGE_METADATA = 'CREATE TABLE IF NOT EXISTS knowledge_entry_metadata (id TEXT PRIMARY KEY, visibility TEXT, merged_sources TEXT)'
-const VOLUME_METADATA = 'CREATE TABLE IF NOT EXISTS volume_planning_metadata (id TEXT PRIMARY KEY, novel_id TEXT, source_number INTEGER, beat_ids TEXT)'
+const VOLUME_METADATA = 'CREATE TABLE IF NOT EXISTS volume_planning_metadata (id TEXT PRIMARY KEY, novel_id TEXT, source_number INTEGER, beat_ids TEXT, stages TEXT)'
+const VOLUME_STAGES_COLUMN = 'ALTER TABLE volume_planning_metadata ADD COLUMN stages TEXT'
+const CHAPTER_OUTLINES = 'CREATE TABLE IF NOT EXISTS reconstruction_chapter_outlines (novel_id TEXT PRIMARY KEY, value TEXT NOT NULL)'
 const PANEL_CHARACTER_COLUMN = 'ALTER TABLE data_panels ADD COLUMN character_id TEXT'
+const CHARACTER_GENDER_COLUMN = 'ALTER TABLE characters ADD COLUMN gender TEXT'
+const CHARACTER_IMPORTANT_COLUMN = 'ALTER TABLE characters ADD COLUMN important INTEGER'
+const CHARACTER_CUSTOM_FIELDS_COLUMN = 'ALTER TABLE characters ADD COLUMN custom_fields TEXT'
+const CHARACTER_AVATAR_IMAGE_COLUMN = 'ALTER TABLE characters ADD COLUMN avatar_image TEXT'
+const CHARACTER_AVATAR_OFF_COLUMN = 'ALTER TABLE characters ADD COLUMN avatar_off INTEGER'
 
 export function initializeSchema(database: Database): boolean {
   const version = database.exec('PRAGMA user_version')[0]?.values[0]?.[0]
@@ -389,17 +396,38 @@ export function initializeSchema(database: Database): boolean {
     assertCurrentSchema(database)
     const hasKnowledge = tables.some(([name]) => name === 'knowledge_entry_metadata')
     const hasVolume = tables.some(([name]) => name === 'volume_planning_metadata')
+    const hasChapterOutlines = tables.some(([name]) => name === 'reconstruction_chapter_outlines')
     if (!hasKnowledge) database.exec(KNOWLEDGE_METADATA)
     if (!hasVolume) database.exec(VOLUME_METADATA)
+    const hasVolumeStages = database.exec('PRAGMA table_info(volume_planning_metadata)')[0]?.values.some(row => row[1] === 'stages')
+    if (!hasVolumeStages) database.exec(VOLUME_STAGES_COLUMN)
+    if (!hasChapterOutlines) database.exec(CHAPTER_OUTLINES)
     const hasPanelCharacter = database.exec('PRAGMA table_info(data_panels)')[0]?.values.some(row => row[1] === 'character_id')
     if (!hasPanelCharacter) database.exec(PANEL_CHARACTER_COLUMN)
-    return !hasKnowledge || !hasVolume || !hasPanelCharacter
+    const characterColumns = database.exec('PRAGMA table_info(characters)')[0].values
+    const hasCharacterGender = characterColumns.some(row => row[1] === 'gender')
+    const hasCharacterImportant = characterColumns.some(row => row[1] === 'important')
+    const hasCharacterCustomFields = characterColumns.some(row => row[1] === 'custom_fields')
+    const hasCharacterAvatarImage = characterColumns.some(row => row[1] === 'avatar_image')
+    const hasCharacterAvatarOff = characterColumns.some(row => row[1] === 'avatar_off')
+    if (!hasCharacterGender) database.exec(CHARACTER_GENDER_COLUMN)
+    if (!hasCharacterImportant) database.exec(CHARACTER_IMPORTANT_COLUMN)
+    if (!hasCharacterCustomFields) database.exec(CHARACTER_CUSTOM_FIELDS_COLUMN)
+    if (!hasCharacterAvatarImage) database.exec(CHARACTER_AVATAR_IMAGE_COLUMN)
+    if (!hasCharacterAvatarOff) database.exec(CHARACTER_AVATAR_OFF_COLUMN)
+    return !hasKnowledge || !hasVolume || !hasVolumeStages || !hasChapterOutlines || !hasPanelCharacter || !hasCharacterGender || !hasCharacterImportant || !hasCharacterCustomFields || !hasCharacterAvatarImage || !hasCharacterAvatarOff
   }
   if (version !== 0) throw new UnsupportedProjectSchemaError()
   database.exec(PROJECT_SCHEMA)
   database.exec(KNOWLEDGE_METADATA)
   database.exec(VOLUME_METADATA)
+  database.exec(CHAPTER_OUTLINES)
   database.exec(PANEL_CHARACTER_COLUMN)
+  database.exec(CHARACTER_GENDER_COLUMN)
+  database.exec(CHARACTER_IMPORTANT_COLUMN)
+  database.exec(CHARACTER_CUSTOM_FIELDS_COLUMN)
+  database.exec(CHARACTER_AVATAR_IMAGE_COLUMN)
+  database.exec(CHARACTER_AVATAR_OFF_COLUMN)
   assertCurrentSchema(database)
   return true
 }

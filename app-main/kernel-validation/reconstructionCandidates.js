@@ -105,6 +105,7 @@ function buildChapterAnalysisCandidates(novel, chapter, sourceVersionId, payload
     for (const [index, character] of (payload.characters || []).entries()) {
         if (!character.name)
             continue;
+        const gender = character.gender === '男' ? 'male' : character.gender === '女' ? 'female' : undefined;
         candidates.push(makeCandidate({
             id: candidateId('character', index),
             novel,
@@ -114,6 +115,7 @@ function buildChapterAnalysisCandidates(novel, chapter, sourceVersionId, payload
             proposedValue: JSON.stringify({
                 kind: 'character',
                 name: character.name,
+                gender,
                 identity: character.identity || '',
                 personality: character.personality || '',
                 powerLevel: character.powerLevel || '',

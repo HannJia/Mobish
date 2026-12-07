@@ -67,7 +67,7 @@ function makeFinding(input: {
     id: input.id,
     type: input.type || findingType(input.title + input.explanation),
     severity: input.severity,
-    title: input.title,
+    title: plainFindingTitle(input.title),
     explanation: input.explanation,
     chapterId: input.chapterId,
     sourceVersionId: input.sourceVersionId,
@@ -78,6 +78,15 @@ function makeFinding(input: {
     blocksFinalization: input.severity === 'blocker',
     status: 'open',
   }
+}
+
+/** 模型常把审校标题写成 Markdown（`**人物称呼不一致**`、`- 1. 标题`），显示和保存时只留文字。 */
+export function plainFindingTitle(title: string): string {
+  return stripEmphasis(title).replace(/^\s*(?:[-*+]\s+|#{1,6}\s+|\d+[.、)）]\s*)+/, '').trim() || '审查问题'
+}
+
+export function stripEmphasis(text: string): string {
+  return text.replace(/\*\*|__/g, '')
 }
 
 export function buildContinuityFindings(input: {

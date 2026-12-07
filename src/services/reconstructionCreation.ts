@@ -1,4 +1,4 @@
-import type { Novel } from '@/types/novel'
+import type { ChapterPlan, Novel } from '@/types/novel'
 import { contractCards, contractCardConfirmed, contractCardSignature, contractContent, materializeContractConfirmations, recordContractCardChanges } from './storyContract'
 import { styleDimensions } from '@/data/styles'
 import {
@@ -254,6 +254,11 @@ export function buildConfirmedSkeletonConstraint(draft: CreationDraft): string {
   ].join('\n')
 }
 
+export function chapterPlanSourceVersion(plan: ChapterPlan, volumeId: string | undefined): string {
+  return buildAnalysisSourceVersionId(JSON.stringify([plan.title, plan.objective, plan.summary, plan.beats,
+    plan.targetChapterStart, plan.targetChapterEnd, plan.relatedEventIds, volumeId]))
+}
+
 export function syncCreationDraftPlanning(draft: CreationDraft, novel: Novel, now: string): CreationDraft {
   const changedVolumes = new Set<string>()
   const volumes: VolumeOutline[] = (novel.volumes || []).map(volume => {
@@ -278,8 +283,7 @@ export function syncCreationDraftPlanning(draft: CreationDraft, novel: Novel, no
     const owner = chapter ? novel.volumes?.find(item => item.volumeIndex === chapter.volumeIndex)?.id
       : volumeForChapterPlan(ranges, plan) || (plan.targetChapterStart === 0 ? ranges[0]?.volumeId : undefined)
     const volumeId = owner ? 'volume:' + owner : undefined
-    const sourceVersion = buildAnalysisSourceVersionId(JSON.stringify([plan.title, plan.objective, plan.summary, plan.beats,
-      plan.targetChapterStart, plan.targetChapterEnd, plan.relatedEventIds, volumeId]))
+    const sourceVersion = chapterPlanSourceVersion(plan, volumeId)
     if (old?.sourceVersion === sourceVersion) {
       if (volumeId && changedVolumes.has(volumeId)) {
         changed.add(id)

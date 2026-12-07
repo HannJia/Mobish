@@ -2,6 +2,7 @@ import type { ModelConfig } from '@/stores/config'
 import { callAI, type ChatMessage } from './ai'
 import { breakdownRequestEstimate } from './bookBreakdownAnalysis'
 import { isStyleScene, type StyleLearningState, type StyleSample, type StyleScene } from '@/types/styleLearning'
+import { parseAiJsonObject } from '@/utils/aiJson'
 export { deleteSample } from './styleLearning'
 
 const OUTPUT_TOKENS = 2000
@@ -69,16 +70,16 @@ function object(value: unknown): value is Record<string, unknown> {
 export async function extractStyleProfile(model: ModelConfig, state: StyleLearningState,
   plan: ProfileExtractionPlan, now: string, signal: AbortSignal): Promise<StyleLearningState> {
   const result = await callAI({ model, messages: messagesFor(state, plan.samples), signal, taskName: '提炼文风档案',
-    noAutomaticRetry: true, disableThinking: true, maxTokens: OUTPUT_TOKENS })
+    noAutomaticRetry: true, disableThinking: true, maxTokens: Math.max(OUTPUT_TOKENS, model.maxTokens) })
   signal.throwIfAborted()
-  if (result.finishReason && result.finishReason !== 'stop') throw new Error('文风档案输出未完成，请检查模型输出上限。')
-  let value: unknown
-  try { value = JSON.parse(result.content) }
-  catch { throw new Error('模型没有返回有效的文风档案 JSON。') }
-  if (!object(value) || !Array.isArray(value.entries) || !Array.isArray(value.sceneLabels)) throw new Error('模型返回的文风档案结构无效。')
+  if (result.finishReason === 'length') throw new Error('文风档案没写完：模型输出达到上限。请在模型设置里调高「最大输出」，或减少本次素材后重新提取。')
+  if (result.finishReason && result.finishReason !== 'stop') throw new Error(`模型提前结束输出（原因：${result.finishReason}），请重试或换一个模型。`)
+  const value = parseAiJsonObject<Record<string, unknown>>(result.content)
+  if (!value) throw new Error('没有读到完整的文风档案，请重新提取。')
+  if (!Array.isArray(value.entries)) throw new Error('返回的文风档案结构无效，请重新提取。')
   const input = new Map(plan.samples.map(sample => [sample.id, sample]))
   const labels = new Map<string, StyleScene>()
-  for (const label of value.sceneLabels) {
+  for (const label of Array.isArray(value.sceneLabels) ? value.sceneLabels : []) {
     if (object(label) && typeof label.sampleId === 'string' && input.has(label.sampleId) && isStyleScene(label.scene)) labels.set(label.sampleId, label.scene)
   }
   const profile = [...state.profile]
@@ -94,6 +95,7 @@ export async function extractStyleProfile(model: ModelConfig, state: StyleLearni
     profile.push({ id: crypto.randomUUID(), scene: entry.scene as StyleScene | undefined, instruction, evidenceIds,
       status: 'pending', editedByAuthor: false, updatedAt: now })
   }
+  if (value.entries.length && profile.length === state.profile.length) throw new Error('返回的规则都缺少有效的样本依据，请重新选择样本后提取。')
   return { ...state, profile, samples: state.samples.map(sample => !sample.scene && labels.has(sample.id)
     ? { ...sample, scene: labels.get(sample.id) } : sample), effectiveChars: 0, profileUpdatedAt: now }
 }

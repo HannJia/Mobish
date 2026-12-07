@@ -58,6 +58,30 @@ function changeAt(value: unknown, path: string, replacement: unknown) {
 }
 
 describe('V2 reconstruction backup validation', () => {
+  it('accepts older workspaces without chapter outline collections', () => {
+    const { novel, workspace } = fixture()
+    expect(workspace).not.toHaveProperty('chapterOutlineCandidates')
+    expect(workspace).not.toHaveProperty('outlineOpeningChecks')
+    expect(() => validate([workspace], [novel])).not.toThrow()
+  })
+
+  it.each([
+    ['status', 'invalid'],
+    ['outline.withheldReveals.0.untilChapterNumber', 0],
+  ])('rejects invalid chapter outline candidate %s', (path, replacement) => {
+    const { novel, workspace } = fixture()
+    const candidate = { id: 'outline-candidate', chapterNumber: 1, title: '追查旧案',
+      outline: { plot: '寻找线索', keyEvents: ['发现旧案记录'], endingState: '获得线索',
+        castCharacterIds: [], mustHappen: [],
+        withheldReveals: [{ content: '失踪真相', untilChapterNumber: 3 }] },
+      baseVersion: 'outline-v1', source: 'ai', status: 'pending', createdAt: now }
+    const next = { ...workspace, chapterOutlineCandidates: [candidate],
+      outlineOpeningChecks: [{ chapterNumber: 2, fromPlanId: 'plan-1', createdAt: now }] }
+    expect(() => validate([next], [novel])).not.toThrow()
+    changeAt(candidate, path as string, replacement)
+    expect(() => validate([next], [novel])).toThrow((path as string).replace(/\.(\d+)/g, '[$1]'))
+  })
+
   it('accepts foreshadowing review findings in backups', () => {
     const { novel, workspace } = fixture()
     workspace.reviewFindings[0].type = 'foreshadowing'

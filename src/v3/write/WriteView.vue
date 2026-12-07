@@ -48,7 +48,7 @@
     <button type="button" class="m-ibtn" :class="{ 'view-on': focused }" title="专注（Esc 退出）" aria-label="切换专注模式" :aria-pressed="focused" @click="focused = !focused"><V3Icon name="expand" /></button>
   </Teleport>
   <Teleport defer to="#v3-status">
-    <router-link v-if="foreshadowAlerts.length && session.novel.value" class="status-it foreshadow-chip" :to="`/plan/${session.novel.value.id}`"
+    <router-link v-if="foreshadowAlerts.length && session.novel.value" class="status-it foreshadow-chip" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'overview' } }"
       :title="foreshadowAlerts.map(alert => `${alert.title}：${alert.text}`).join('；')">伏笔提醒 {{ foreshadowAlerts.length }}</router-link>
     <span class="status-it"><V3Icon name="type" size="s" />本章 <b class="m-num">{{ wordCount.toLocaleString() }}</b> 字</span>
     <div ref="typographyControl" class="write-type-control" @click.stop @keydown.esc.stop.prevent="typographyOpen = false">
@@ -72,6 +72,12 @@
           <span>手机阅读宽度（390px）</span>
           <input type="checkbox" :checked="mobilePreview" aria-label="手机阅读宽度预览" @change="setMobilePreview(($event.target as HTMLInputElement).checked)">
         </label>
+        <div class="write-type-tidy">
+          <button type="button" class="m-btn sm" :disabled="locked || busy || !session.content.value.trim()" @click="tidyChapterBlankLines"><V3Icon name="type" size="s" />清理本章多余空行</button>
+          <small>段落之间的单个空行去掉，连续空行合并成一个当作场景分隔。可以撤销；AI 生成的正文会自动这样整理。</small>
+          <button type="button" class="m-btn sm" :disabled="!session.content.value.trim()" @click="copyMobileChapter"><V3Icon name="copy" size="s" />复制本章 · 手机发布格式</button>
+          <small>段首空两格、段与段之间空一行，方便贴到网文平台；只改复制出去的文字，编辑器里的正文不变。导出 TXT 也按这个格式。</small>
+        </div>
       </section>
     </div>
     <button type="button" class="status-it write-type-trigger" data-guide="write.mobile" :class="{ on: mobilePreview }" :aria-pressed="mobilePreview"
@@ -102,12 +108,16 @@
           <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="toggleGroup(group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
           <template v-if="!closedGroups.has(group.key)">
             <template v-for="item in group.chapters" :key="item.id">
+              <div class="tree-row" @contextmenu.prevent="openTreeMenu($event, item.id)">
               <button type="button" class="tree-item" :class="{ on: item.id === session.chapter.value.id, pending: item.id === pendingChapterId }" :aria-current="item.id === chapterId ? 'page' : undefined"
                 :aria-busy="item.id === pendingChapterId || undefined" @click="openChapter(item.id)">
                 <span class="tree-number">{{ item.chapterIndex + 1 }}</span><span class="tree-dot" :class="item.id === chapterId ? currentChapterDot : chapterDot(item)" />
                 <span class="tree-label">{{ chapterTitleForDisplay(item.id === chapterId ? session.title.value : item.title, item.chapterIndex, '未命名') }}</span><small v-if="item.id === pendingChapterId" class="tree-pending" role="status">正在保存…</small>
                 <small v-else class="m-num">{{ (item.id === chapterId ? wordCount : item.wordCount).toLocaleString() }}</small>
               </button>
+              <button type="button" class="tree-del" :title="`删除第 ${item.chapterIndex + 1} 章`" :aria-label="`删除第 ${item.chapterIndex + 1} 章`" :disabled="busyExceptSave || deletingChapter"
+                @click="askDeleteChapter(item.id)"><V3Icon name="trash" size="s" /></button>
+              </div>
               <div v-if="item.id === chapterId && scenes.length" class="tree-scenes">
                 <button v-for="scene in scenes" :key="scene.id" type="button" :class="{ on: selectedSceneId === scene.id }" @click="openScene(scene.id)"><i class="m-dot outlined" />{{ scene.title }}</button>
               </div>
@@ -116,11 +126,15 @@
           </template>
         </section>
       </div>
+      <div v-if="treeMenu" ref="treeMenuEl" class="tree-menu" role="menu" :style="{ left: treeMenu.x + 'px', top: treeMenu.y + 'px' }">
+        <button type="button" role="menuitem" @click="openChapter(treeMenu.id); treeMenu = undefined"><V3Icon name="file" size="s" />打开</button>
+        <button type="button" role="menuitem" class="danger" :disabled="busyExceptSave || deletingChapter" @click="askDeleteChapter(treeMenu.id)"><V3Icon name="trash" size="s" />删除本章…</button>
+      </div>
       <div class="tree-foot">
         <div class="tree-progress"><span>{{ currentGroup?.label || '全书' }} · 定稿</span><span class="m-num">{{ groupFinalized }} / {{ currentGroup?.chapters.length || 0 }}</span></div>
         <div class="m-prog"><i :style="{ width: groupProgress + '%' }" /></div>
         <div class="tree-legend"><span><i class="tree-dot done" />定稿</span><span><i class="tree-dot work" />起草</span><span><i class="tree-dot revision" />待修订</span><span><i class="tree-dot stale" />需重审</span><span><i class="tree-dot empty" />待写</span></div>
-        <router-link class="m-link" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'workbench', plannerTab: 'plans' } }">章纲与规划 <V3Icon name="chevR" size="s" /></router-link>
+        <router-link class="m-link" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'outlines', planChapter: String(session.chapter.value.chapterIndex + 1) } }">章纲与规划 <V3Icon name="chevR" size="s" /></router-link>
       </div>
     </aside>
 
@@ -147,6 +161,7 @@
             <span v-if="scenes.length"><V3Icon name="layers" size="s" />{{ scenes.length }} 个计划场景</span>
             <span v-if="viewpointLabel"><V3Icon name="user" size="s" />{{ viewpointLabel }}</span>
             <span><V3Icon name="clock" size="s" />{{ storyTimeLabel }}</span>
+            <button type="button" class="outline-link" :class="{ none: !chapterHasOutline }" @click="showDesk('outline')"><V3Icon name="target" size="s" />本章细纲{{ chapterHasOutline ? '' : ' · 未写' }}</button>
             <button v-if="session.chapter.value.versions?.length" type="button" class="m-link" :disabled="versionBusy" @click="openVersionPanel">版本历史 {{ session.chapter.value.versions.length }}</button>
           </div>
           <button v-if="showMargins && marginSummary" type="button" class="paper-mnote" :title="marginOffCount ? '跳到当前屏幕外的批注或候选' : '定位到第一条批注或候选'" @click="revealMargin()">{{ marginSummary }}<span v-if="marginOffCount" class="paper-mnote-go" aria-hidden="true">{{ marginOff.below.length ? ' ↓' : ' ↑' }}</span></button>
@@ -168,7 +183,7 @@
           <button v-if="marginOff.above.length" type="button" class="margin-edge top" @click="revealMargin(marginOff.above[marginOff.above.length - 1])">↑ 上方还有 {{ marginOff.above.length }} 项</button>
           <button v-if="marginOff.below.length" type="button" class="margin-edge bottom" @click="revealMargin(marginOff.below[0])">↓ 下方还有 {{ marginOff.below.length }} 项</button>
           <div v-for="item in marginItems" :key="item.id" :ref="value => setMarginElement(item.id, value)" class="margin-item" :style="{ top: (marginPositions[item.id] || 0) + 'px', visibility: marginPositions[item.id] === undefined ? 'hidden' : undefined }">
-            <button v-if="item.finding" type="button" class="margin-note" :data-guide="firstMarginFindingId === item.id ? 'write.margin' : undefined" :class="[item.finding.severity, { foreshadowing: item.finding.type === 'foreshadowing', done: !['open', 'deferred'].includes(item.finding.status), stale: item.stale, on: selectedFindingId === item.finding.id }]" @click="onMarkClick(item.id); onboarding.markSeen('write.margin')"><b>{{ item.number }}</b>{{ item.finding.suggestedFix || item.finding.title }}<span>{{ findingTypeLabel[item.finding.type] }} · {{ item.stale ? '待重审' : severityLabel[item.finding.severity] }}</span></button>
+            <button v-if="item.finding" type="button" class="margin-note" :data-guide="firstMarginFindingId === item.id ? 'write.margin' : undefined" :class="[item.finding.severity, { foreshadowing: item.finding.type === 'foreshadowing', done: !['open', 'deferred'].includes(item.finding.status), stale: item.stale, on: selectedFindingId === item.finding.id }]" @click="onMarkClick(item.id); onboarding.markSeen('write.margin')"><b>{{ item.number }}</b>{{ stripEmphasis(item.finding.suggestedFix || '') || plainFindingTitle(item.finding.title) }}<span>{{ findingTypeLabel[item.finding.type] }} · {{ item.stale ? '待重审' : severityLabel[item.finding.severity] }}</span></button>
             <article v-else-if="item.candidate" class="margin-slip">
               <div class="slip-head"><span>{{ candidateTypeLabel[item.candidate.type] }}候选</span><span>未入典</span></div>
               <p class="slip-story">{{ previewCandidate(item.candidate).title }}</p><p class="slip-detail">{{ previewCandidate(item.candidate).detail }}</p>
@@ -194,7 +209,18 @@
         <button v-for="tab in tabs" :id="'desk-tab-' + tab.id" :key="tab.id" type="button" role="tab" :data-guide="tab.id === 'review' ? 'write.margin.desk' : tab.id === 'candidate' ? 'write.candidate.desk' : undefined" :aria-selected="activeTab === tab.id" :aria-controls="'desk-panel-' + tab.id" :tabindex="activeTab === tab.id ? 0 : -1" :class="{ on: activeTab === tab.id }" @click="activeTab = tab.id" @keydown="onTabKey">{{ tab.label }}<b v-if="tab.count">{{ tab.count }}</b></button>
       </div>
 
-      <section v-if="activeTab === 'review'" id="desk-panel-review" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-review">
+      <section v-if="activeTab === 'outline'" id="desk-panel-outline" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-outline">
+        <ChapterOutlinePanel :novel="session.novel.value" :chapter-number="session.chapter.value.chapterIndex + 1"
+          @person="id => { characterFocusId = id; activeTab = 'character' }" @go-chapter="openChapterNumber"
+          @board="router.push({ path: `/plan/${novelId}`, query: { view: 'overview', planChapter: String(session.chapter.value!.chapterIndex + 1) } })">
+          <template #footer><router-link class="m-link outline-board-link" :to="{ path: `/plan/${novelId}`, query: { view: 'outlines', planChapter: String(session.chapter.value.chapterIndex + 1) } }">在结构页看本{{ chapterInStage ? '阶段' : '卷' }}全部章 →</router-link></template>
+        </ChapterOutlinePanel>
+      </section>
+
+      <section v-else-if="activeTab === 'review' && reviewMode === 'content'" id="desk-panel-review" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-review">
+        <div class="review-seg"><span class="m-seg" role="group" aria-label="审校方式">
+          <button type="button" class="on" aria-pressed="true">内容审校</button><button type="button" aria-pressed="false" @click="reviewMode = 'style'">文风检查</button></span>
+          <small>人物、设定、前后文是否一致</small></div>
         <div v-if="chapterBackgroundTasks.length" class="background-checks">
           <strong>后台检查</strong>
           <div v-for="task in chapterBackgroundTasks" :key="task.id" class="background-task">
@@ -220,15 +246,15 @@
           :class="[finding.status, finding.severity, { on: selectedFindingId === finding.id, foreshadowing: finding.type === 'foreshadowing', previous: !isCurrentFinding(finding) }]"
           @click="onMarkClick('f:' + finding.id)" @keydown.enter.self.prevent="onMarkClick('f:' + finding.id)" @keydown.space.self.prevent="onMarkClick('f:' + finding.id)">
           <div class="finding-head"><span class="m-tag" :class="findingTagClass(finding.severity)">{{ severityLabel[finding.severity] }}</span><span class="finding-type">{{ findingTypeLabel[finding.type] }}</span><span class="finding-loc m-num">{{ anyFindingAnchor(finding) ? `字 ${anyFindingAnchor(finding)!.start}` : '本章' }}</span></div>
-          <strong class="finding-title">{{ finding.title }}</strong>
+          <strong class="finding-title">{{ plainFindingTitle(finding.title) }}</strong>
           <small v-if="!isCurrentFinding(finding) && isOpenFinding(finding)" class="finding-stale">
             {{ findingEvidence(finding) && !anyFindingAnchor(finding) ? '需复核 · 原文位置已变化' : '需复核' }}
           </small>
           <small v-else-if="!isCurrentFinding(finding)" class="finding-stale">上一版正文的记录</small>
           <p v-if="findingEvidence(finding)" class="finding-quote">“{{ findingEvidence(finding) }}”</p>
           <div v-if="selectedFindingId === finding.id" class="finding-detail">
-            <p>{{ finding.explanation }}</p>
-            <div v-if="finding.suggestedFix" class="finding-suggestion">{{ finding.suggestedFix }}</div>
+            <p>{{ stripEmphasis(finding.explanation) }}</p>
+            <div v-if="finding.suggestedFix" class="finding-suggestion">{{ stripEmphasis(finding.suggestedFix) }}</div>
           </div>
           <div class="finding-actions" v-if="isCurrentFinding(finding) && isOpenFinding(finding)">
             <button v-if="localFindingRange(session.content.value, finding)" class="m-btn xs pri" type="button" :disabled="busy || locked" @click.stop="openReviewReplacement(finding)">采纳修改</button>
@@ -237,12 +263,18 @@
             <button v-if="session.workflow.value?.reviewCurrent" class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'intentional')">有意设计</button>
             <button v-if="session.workflow.value?.reviewCurrent" class="m-btn xs" type="button" :disabled="busy" @click.stop="resolveFinding(finding, 'deferred')">延后</button>
           </div>
+          <div v-else-if="isOpenFinding(finding)" class="finding-actions stale-actions">
+            <button class="m-btn xs pri" type="button" :disabled="busy || !session.content.value.trim()" @click.stop="reviewChapter"><V3Icon name="refresh" size="s" />重审本章</button>
+            <small class="m-muted">正文改过了，这条是上一版的审校意见；重审后按当前正文更新。</small>
+          </div>
         </article>
         <pre v-if="ai.reviewReport.value" class="review-report">{{ ai.reviewReport.value }}</pre>
       </section>
 
       <section v-else-if="activeTab === 'candidate'" id="desk-panel-candidate" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-candidate">
         <div class="panel-title"><strong>待确认候选</strong></div>
+        <div v-if="revisionViews.length > 1" class="revision-bulk">正文修订候选 {{ revisionViews.length }} 条
+          <button type="button" class="m-btn xs" :disabled="busy" @click="askRejectAllRevisions">全部不用（{{ revisionViews.length }}）</button></div>
         <article v-for="item in revisionViews" :key="item.id" class="candidate revision-card" :data-candidate="'r:' + item.id">
           <div class="finding-head"><span class="m-tag jin">未入正文</span><strong>正文修订候选</strong><span v-if="parkedRevisions.has(item.id)" class="m-tag dai">已暂存</span></div>
           <p>{{ item.row.reason }}</p>
@@ -290,6 +322,7 @@
           :draft-content="session.content.value"
           :plan-text="planBeats.join('\n')"
           :canon-mutations="canonMutations"
+          :focus-id="characterFocusId"
         />
       </section>
 
@@ -297,14 +330,17 @@
         <div class="panel-title"><strong>本章剧情记忆</strong><router-link class="m-link" :to="`/codex/${novelId}`">典籍 <V3Icon name="chevR" size="s" /></router-link></div>
         <p class="context-note">汇总本章之前的伏笔、章纲要点、场景计划与本章笔记；人物状态、关系与数据请看「角色」页。</p>
         <section class="context-section"><h4>相关伏笔 · 本章之前</h4><div v-for="event in openPromises" :key="event.id" class="memory-promise"><i class="m-dot" /><span>{{ event.title }}</span><small>第{{ event.chapterIndex + 1 }}章</small></div><p v-if="!openPromises.length" class="m-muted m-tiny">没有可用的未兑现伏笔记录。</p></section>
-        <section class="context-section"><h4>章纲要点 · {{ planBeats.length }} 项计划</h4><div v-for="(beat, index) in planBeats" :key="index" class="memory-beat"><V3Icon name="target" size="s" /><span>{{ beat }}</span></div><p v-if="!planBeats.length" class="m-muted m-tiny">尚无本章可用章纲。</p><div class="memory-plan-links"><router-link class="m-link" :to="{ path: `/plan/${novelId}`, query: { view: 'workbench', plannerTab: 'plans' } }">核对与修改章纲</router-link><button v-if="!session.content.value.trim()" type="button" class="m-btn xs zhu-soft-btn" :disabled="advisor.analyzing.value" @click="requestChatDirections()">✦ 按章纲想两个开场</button></div></section>
+        <section class="context-section"><h4>章纲要点 · {{ planBeats.length }} 项计划</h4><div v-for="(beat, index) in planBeats" :key="index" class="memory-beat"><V3Icon name="target" size="s" /><span>{{ beat }}</span></div><p v-if="!planBeats.length" class="m-muted m-tiny">尚无本章可用章纲。</p><div class="memory-plan-links"><router-link class="m-link" :to="{ path: `/plan/${novelId}`, query: { view: 'outlines', planChapter: String(session.chapter.value!.chapterIndex + 1) } }">核对与修改章纲</router-link><button v-if="!session.content.value.trim()" type="button" class="m-btn xs zhu-soft-btn" :disabled="advisor.analyzing.value" @click="requestChatDirections()">✦ 按章纲想两个开场</button></div></section>
         <section v-if="scenes.length" class="context-section"><h4>本章场景计划</h4><article v-for="scene in scenes" :key="scene.id" class="memory-scene" :class="{ on: selectedSceneId === scene.id }"><strong>{{ scene.title }}</strong><p>{{ scene.purpose }}</p><small v-if="scene.outputState">预期结束：{{ scene.outputState }}</small></article></section>
         <section v-if="session.chapter.value.sceneNotes?.length" class="context-section"><h4>本章笔记 · {{ session.chapter.value.sceneNotes.length }} 条</h4><article v-for="note in session.chapter.value.sceneNotes" :key="note.id" class="memory-scene"><strong>{{ note.title }}</strong><p class="memory-note-body">{{ note.content }}</p></article></section>
         <ChapterTimePanel :novel="session.novel.value" :chapter="session.chapter.value" :busy="busy" :save-content="session.saveNow" @saved="session.markChanged" />
         <div class="context-isolation"><V3Icon name="lock" size="s" /><span>伏笔与剧情记忆只取本章之前已确认的记录。</span></div>
       </section>
 
-      <section v-else-if="activeTab === 'style'" id="desk-panel-style" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-style">
+      <section v-else-if="activeTab === 'review'" id="desk-panel-style" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-review">
+        <div class="review-seg"><span class="m-seg" role="group" aria-label="审校方式">
+          <button type="button" aria-pressed="false" @click="reviewMode = 'content'">内容审校</button><button type="button" class="on" aria-pressed="true">文风检查</button></span>
+          <small>找出不像本书文风的句子，可定位、改写</small></div>
         <StyleCheckPanel :novel-id="novelId" :chapter-id="chapterId" :content="session.stableContent.value" :model="styleCheckModel"
           :style-rules="session.novel.value?.writingStyle.sampleRules || ''" :replacements="styleReplacements" :selection="selection"
           :rewrite-disabled="busy || locked" @locate="range => editor?.revealRange(range.start, range.end)"
@@ -402,6 +438,7 @@ import { useConfigStore } from '@/stores/config'
 import BookChat from '@/v3/write/BookChat.vue'
 import CharacterDeskPanel from '@/v3/write/CharacterDeskPanel.vue'
 import WriteRecoveryNotice from './WriteRecoveryNotice.vue'
+import ChapterOutlinePanel from '@/v3/outline/ChapterOutlinePanel.vue'
 import { useChapterSession } from './useChapterSession'
 import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
@@ -417,6 +454,7 @@ import { useNovelStore } from '@/stores/novel'
 import { WORKFLOW_STEPS, chapterDot, deriveChapterPendingCanon, derivePreviousChapterPendingCanon } from '../selectors/chapterWorkflow'
 import { anchorFindings, candidateAnchor, locateQuote, relocateFindings, revisionPreview, type Anchor } from './marks'
 import { getApprovedPlanning } from '@/services/reconstructionPlanning'
+import { getChapterOutlineView } from '@/services/chapterOutline'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { withCurrentStoryEntities } from '@/services/effectiveStory'
 import type { EditorDraft } from '@/types/editorRecovery'
@@ -426,7 +464,9 @@ import type { SelectionRevisionMode } from '@/services/selectionRevision'
 import { copyText } from '@/utils/clipboard'
 import { placeSelectionToolbar } from './selectionToolbar'
 import { writeCommand } from '../shell'
-import { useMessage } from '../feedback'
+import { useDialog, useMessage } from '../feedback'
+import { chapterDeletionContent } from '@/v3/chapters/chapterDeletionText'
+import type { ChapterDeletionBaseline } from '@/services/chapterDeletionTransactions'
 import { MAX_STYLE_SAMPLE_LENGTH } from '@/services/sampleStyle'
 import SampleStyleDialog from './SampleStyleDialog.vue'
 import BookStyleDialog from '@/v3/style/BookStyleDialog.vue'
@@ -434,6 +474,8 @@ import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Field from '@/v3/components/form/V3Field.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
 import { canUseReviewFinding, localFindingRange } from '@/services/reviewFindingCarry'
+import { plainFindingTitle, stripEmphasis } from '@/services/reconstructionFindings'
+import { mobilePublishText, tidyBlankLines } from '@/services/proseBlankLines'
 import InsertTermPanel from './InsertTermPanel.vue'
 import QuickNotesDialog from '../components/QuickNotesDialog.vue'
 import { collectCodexTerms } from './codexTerms'
@@ -521,6 +563,17 @@ const termOpen = ref(false), termControl = ref<HTMLElement>()
 // 列出全书的专名（不按当前章截断），写到某人首次出场时也能插入。
 const codexTerms = computed(() => termOpen.value && session.novel.value ? collectCodexTerms(withCurrentStoryEntities(session.novel.value)) : [])
 // 面板里的搜索框被移除时焦点会丢到页面上，等面板关掉后再把焦点还给正文。
+async function copyMobileChapter() {
+  try { await copyText(mobilePublishText(session.content.value)) }
+  catch { message.error('复制失败，可以在章节页导出 TXT'); return }
+  message.success('已按手机发布格式复制本章正文')
+}
+function tidyChapterBlankLines() {
+  const result = tidyBlankLines(session.content.value)
+  if (!result.removed) { message.info('本章没有多余空行'); return }
+  editor.value?.replaceText(result.text)
+  message.success(`已去掉 ${result.removed} 个多余空行，按 Ctrl+Z 可撤销`)
+}
 async function insertTerm(text: string) {
   editor.value?.insertText(text)
   await closeTerm()
@@ -562,14 +615,18 @@ const completionOpen = ref(false), confirmationVersion = ref(''), completionDial
 const sealVisible = ref(false)
 let completionTrigger: HTMLElement | null = null
 let sealTimer: ReturnType<typeof setTimeout> | undefined
-type DeskTab = 'review' | 'candidate' | 'memory' | 'character' | 'chat' | 'style'
-const deskTabIds: DeskTab[] = ['chat', 'character', 'memory', 'candidate', 'review', 'style']
+type DeskTab = 'outline' | 'review' | 'candidate' | 'memory' | 'character' | 'chat'
+const deskTabIds: DeskTab[] = ['outline', 'chat', 'character', 'memory', 'candidate', 'review']
+/** 「文风」并进了「审校」：旧链接 ?tab=style 打开审校里的文风检查。 */
 function routeTab(): DeskTab | undefined {
   const tab = route.query.tab
   if (tab === 'advisor') return 'chat'
+  if (tab === 'style') return 'review'
   return typeof tab === 'string' && (deskTabIds as string[]).includes(tab) ? tab as DeskTab : undefined
 }
 const activeTab = ref<DeskTab>(routeTab() || 'chat')
+const reviewMode = ref<'content' | 'style'>(route.query.tab === 'style' ? 'style' : 'content')
+const characterFocusId = ref('')
 /** 暂存的正文修订候选：从页边收起，仍在“候选”标签中保留。仅本次打开有效。 */
 const parkedRevisions = ref(new Set<string>())
 /** 记住每份修订候选的生成要求，换一版时沿用。 */
@@ -584,7 +641,7 @@ const selection = ref({ start: 0, end: 0, text: '' })
 /** 文风体检的标注只在「文风」标签打开时叠加到稿纸上，避免与审校批注混在一起。 */
 const configStore = useConfigStore()
 const styleEditorMarks = ref<EditorMark[]>([])
-const editorMarks = computed(() => activeTab.value === 'style' && styleEditorMarks.value.length
+const editorMarks = computed(() => activeTab.value === 'review' && reviewMode.value === 'style' && styleEditorMarks.value.length
   ? [...ai.currentMarks.value, ...styleEditorMarks.value] : ai.currentMarks.value)
 const styleCheckModel = computed(() => configStore.getModelForTask('review') || configStore.getModelForTask('writing'))
 const styleLearning = useStyleLearningStore()
@@ -669,6 +726,11 @@ const currentChapterDot = computed(() => displayStatus.value === 'needs_revision
   : locked.value ? 'lock' : !session.saved.value ? 'work' : displayStatus.value === 'finalized' ? 'done'
     : session.latestReview.value && !session.workflow.value?.reviewCurrent ? 'stale' : session.chapter.value ? chapterDot(session.chapter.value) : 'empty')
 const wordCount = computed(() => session.content.value.replace(/\s/g, '').length)
+/** 本章划进了某个分卷阶段时，案头细纲底部的链接说「看本阶段」。 */
+const chapterInStage = computed(() => {
+  const index = session.chapter.value?.chapterIndex ?? -1
+  return session.novel.value?.volumes.some(volume => volume.stages?.some(stage => stage.targetChapterStart <= index && index <= stage.targetChapterEnd)) ?? false
+})
 const storyTimeLabel = computed(() => {
   const time = session.storyTime.value
   return time?.known ? `故事日 ${time.startDay}–${time.endDay}${time.label ? ' · ' + time.label : ''}` : '故事时间待确认'
@@ -677,11 +739,24 @@ const approvedPlanning = computed(() => session.novel.value && session.chapter.v
   ? getApprovedPlanning(workspace.getCreationDraft(novelId.value), session.chapter.value.chapterIndex, session.novel.value) : undefined)
 const scenes = computed(() => approvedPlanning.value?.chapters.flatMap(plan => plan.scenes) || [])
 const viewpointLabel = computed(() => [...new Set(scenes.value.map(scene => session.novel.value?.characters.find(character => character.id === scene.viewpointCharacterId)?.name).filter(Boolean))].join('、'))
-const planBeats = computed(() => {
-  if (approvedPlanning.value?.chapters.length) return approvedPlanning.value.chapters.flatMap(plan => [plan.objective, ...plan.requiredEvents]).filter(Boolean)
+/** 与 AI 起草、续写、审校读的是同一组章纲：已批准的结构化计划 + 未被它覆盖的本章计划（有细纲的按细纲）。 */
+const chapterHasOutline = computed(() => {
   const chapter = session.chapter.value
-  return chapter ? (session.novel.value?.chapterPlans || []).filter(plan => plan.status !== 'archived'
-    && plan.targetChapterStart <= chapter.chapterIndex && plan.targetChapterEnd >= chapter.chapterIndex).flatMap(plan => [plan.objective, ...plan.beats]).filter(Boolean) : []
+  return !!chapter && getChapterOutlineView(session.novel.value!, chapter.chapterIndex).plans
+    .some(plan => plan.targetChapterStart === plan.targetChapterEnd)
+})
+function openChapterNumber(number: number) {
+  const target = session.novel.value?.chapters.find(item => item.chapterIndex === number - 1)
+  if (target) void openChapter(target.id)
+}
+const planBeats = computed(() => {
+  const novel = session.novel.value, chapter = session.chapter.value
+  if (!novel || !chapter) return []
+  const approved = approvedPlanning.value?.chapters || []
+  const plans = getChapterOutlineView(novel, chapter.chapterIndex).plans
+    .filter(plan => plan.outline || !approved.some(item => item.id === 'chapter-plan:' + plan.id))
+  return [...approved.flatMap(plan => [plan.objective, ...plan.requiredEvents]),
+    ...plans.flatMap(plan => plan.outline ? plan.outline.keyEvents : [plan.objective, ...plan.beats])].filter(Boolean)
 })
 const canonMutations = computed(() => workspace.getCanonMutations(novelId.value))
 const chapterMutations = computed(() => canonMutations.value.filter(record => record.chapterId === chapterId.value))
@@ -838,12 +913,12 @@ const backgroundTaskLabel: Record<'pending' | 'running' | 'completed' | 'failed'
 }
 const tabs = computed(() => [
   // 按使用时机排列：写的时候用的对话、角色与记忆在前，写完后的候选与审校在后。
+  { id: 'outline' as const, label: '细纲', count: 0 },
   { id: 'chat' as const, label: '对话', count: 0 },
   { id: 'character' as const, label: '角色', count: 0 },
   { id: 'memory' as const, label: '记忆', count: 0 },
   { id: 'candidate' as const, label: '候选', count: pendingCandidates.value.length + revisionViews.value.length },
   { id: 'review' as const, label: '审校', count: openFindings.value.length },
-  { id: 'style' as const, label: '文风', count: 0 },
 ])
 function onTabKey(event: KeyboardEvent) {
   const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
@@ -904,8 +979,9 @@ function scrollFindingCard(id: string) {
 watch([() => route.query.tab, () => route.query.finding, chapterId, () => session.loading.value, () => session.findings.value, editor],
   applyRouteFocus, { flush: 'post', immediate: true })
 
-watch(() => session.chapter.value?.id, () => {
-  activeTab.value = routeTab() || 'review'
+watch(() => session.chapter.value?.id, (_id, previous) => {
+  activeTab.value = routeTab() || (previous ? activeTab.value : chapterHasOutline.value ? 'outline' : 'chat')
+  characterFocusId.value = ''
   parkedRevisions.value = new Set()
   editingCandidate.value = undefined
   causalityCandidateId.value = ''
@@ -918,7 +994,7 @@ watch(() => session.chapter.value?.id, () => {
   sealVisible.value = false
   marginPositions.value = {}
   clearChatPrefill()
-})
+}, { immediate: true })
 watch(() => session.findings.value, findings => {
   if (selectedFindingId.value && findings.some(item => item.id === selectedFindingId.value)) return
   selectedFindingId.value = findings.find(item => item.status === 'open')?.id || findings[0]?.id || ''
@@ -977,6 +1053,56 @@ async function openChapter(id: string) {
       await router.push(`/write/${novelId.value}/${id}`)
     }, true)
   } finally { if (pendingChapterId.value === id) pendingChapterId.value = '' }
+}
+/** 目录右键菜单和悬停的删除按钮：先把当前章存好，再按删除预览给出确认。 */
+const dialog = useDialog()
+const treeMenu = ref<{ id: string; x: number; y: number }>()
+const treeMenuEl = ref<HTMLElement>()
+const deletingChapter = ref(false)
+function openTreeMenu(event: MouseEvent, id: string) {
+  treeMenu.value = { id, x: event.clientX, y: event.clientY }
+  void nextTick(() => treeMenuEl.value?.querySelector('button')?.focus())
+}
+function closeTreeMenu(event: Event) {
+  if (event instanceof KeyboardEvent ? event.key === 'Escape' : !treeMenuEl.value?.contains(event.target as Node)) treeMenu.value = undefined
+}
+watch(() => !!treeMenu.value, open => {
+  for (const type of ['pointerdown', 'keydown'] as const) {
+    if (open) document.addEventListener(type, closeTreeMenu, true)
+    else document.removeEventListener(type, closeTreeMenu, true)
+  }
+})
+async function askDeleteChapter(id: string) {
+  treeMenu.value = undefined
+  if (busyExceptSave.value || deletingChapter.value) return
+  if (!session.saved.value && !await session.saveNow()) return
+  const chapter = novels.getNovel(novelId.value)!.chapters.find(item => item.id === id)!
+  const preview = novels.previewChapterDeletion(novelId.value, id)
+  if (preview.blockingReason) {
+    dialog.warning({ title: '暂时不能删除这一章', content: preview.blockingReason, positiveText: '知道了' })
+    return
+  }
+  const baseline = novels.captureChapterDeletionBaseline(novelId.value, id)
+  dialog.warning({ title: '删除章节', positiveText: '删除', negativeText: '取消',
+    content: chapterDeletionContent(preview, `第 ${chapter.chapterIndex + 1} 章 ${chapterTitleForDisplay(chapter.title, chapter.chapterIndex, '未命名')}`),
+    onPositiveClick: () => confirmDeleteChapter(id, baseline) })
+}
+/** 删掉的是正在写的这一章时，换到下一章（没有就上一章）；一章不剩就回章节管理。失败时返回 false，确认框留着可重试。 */
+async function confirmDeleteChapter(id: string, baseline: ChapterDeletionBaseline): Promise<boolean> {
+  const targetNovelId = novelId.value
+  const chapters = [...novels.getNovel(targetNovelId)!.chapters].sort((a, b) => a.chapterIndex - b.chapterIndex)
+  const at = chapters.findIndex(item => item.id === id)
+  const neighbour = chapters[at + 1] ?? chapters[at - 1]
+  deletingChapter.value = true
+  try {
+    if (!await novels.deleteChapter(targetNovelId, id, baseline)) { message.info('这一章已经不在了'); return true }
+  } catch (cause) {
+    message.error(errorText(cause, '章节删除保存失败'))
+    return false
+  } finally { deletingChapter.value = false }
+  message.success('章节已删除，正文移到了「已删除章节」')
+  if (id === chapterId.value) await router.replace(neighbour ? `/write/${targetNovelId}/${neighbour.id}` : `/chapters/${targetNovelId}`)
+  return true
 }
 function openVersionPanel() {
   selectedVersionId.value = versionOptions.value[0]?.id || ''
@@ -1164,7 +1290,7 @@ function showCandidate(id: string) {
   })
 }
 function onMarkClick(id: string) {
-  if (id.startsWith('style:')) { showDesk('style'); return }
+  if (id.startsWith('style:')) { reviewMode.value = 'style'; showDesk('review'); return }
   const recordId = id.slice(2)
   let anchor: Anchor | null | undefined
   if (id.startsWith('f:')) {
@@ -1265,6 +1391,16 @@ async function confirmEditAccept() {
       ai.statusText.value = '已采纳改后的文字，改动处的批注待重审。'
     }
   }, true)
+}
+/** 只处理确认框打开时列出的候选；确认期间新生成的候选不受影响。 */
+function askRejectAllRevisions() {
+  const ids = revisionViews.value.map(item => item.id)
+  dialog.warning({ title: '全部不用？', content: `本章 ${ids.length} 条正文修订候选都标为「不用」，正文不变。确认期间新生成的候选不受影响。`,
+    positiveText: '全部不用', negativeText: '取消',
+    onPositiveClick: () => runDecision(async () => {
+      for (const id of ids) { await session.rejectRevision(id); revisionInstructions.delete(id) }
+      message.success(`已标为不用：${ids.length} 条候选`)
+    }) })
 }
 async function rejectRevision(id: string) {
   await runDecision(async () => { await session.rejectRevision(id); revisionInstructions.delete(id) })
@@ -1385,6 +1521,9 @@ const previousPendingCanon = computed(() => {
 .write-type-pop { position: absolute; z-index: 120; left: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 86px)); max-height: calc(100vh - 64px); overflow: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow-3); white-space: normal; }
 .write-type-pop > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .write-type-pop > header strong { font-size: 13px; }
+.write-type-tidy { display: grid; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.write-type-tidy .m-btn { justify-self: start; }
+.write-type-tidy small { color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .write-type-field { display: grid; grid-template-columns: 1fr auto; gap: 7px 12px; padding: 8px 0; color: var(--ink-2); font-size: 12px; }
 .write-type-field output { color: var(--ink-3); font: 12px var(--f-num); }
 .write-type-field input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--zhu); }
@@ -1408,6 +1547,19 @@ const previousPendingCanon = computed(() => {
 .volume-head { display: flex; gap: 6px; align-items: center; width: 100%; padding: 6px 8px; color: var(--ink-3); font-size: 12px; text-align: left; border-radius: 6px; }
 .volume-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.volume-head small { margin-left: auto; font: 11px var(--f-num); color: var(--ink-3); }.volume-head:hover { background: var(--hover); }
 .tree-item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border-radius: 6px; text-align: left; color: var(--ink-2); font-size: 13px; }
+.outline-link { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--zhu-mid); border-radius: 11px; color: var(--zhu); background: var(--zhu-soft); font-size: 12px; }
+.outline-link:hover { border-color: var(--zhu); }
+.outline-link.none { color: var(--ink-3); border-color: var(--line-2); background: transparent; }
+.outline-board-link { display: inline-block; margin-top: 16px; font-size: 13px; }
+.review-seg { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.review-seg .m-seg { align-self: flex-start; }
+.review-seg small { color: var(--ink-3); font-size: 12px; }
+.revision-bulk { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; color: var(--ink-2); }
+.tree-row { position: relative; }.tree-row .tree-item { padding-right: 30px; }
+.tree-del { position: absolute; right: 4px; top: 50%; translate: 0 -50%; width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--ink-3); opacity: 0; }
+.tree-row:hover .tree-del, .tree-del:focus-visible { opacity: 1; }.tree-row:hover .tree-item small { visibility: hidden; }.tree-del:hover { background: var(--hover); color: var(--zhu); }.tree-del:disabled { opacity: 0; }
+.tree-menu { position: fixed; z-index: 30; min-width: 132px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); box-shadow: var(--shadow-2); display: grid; }
+.tree-menu button { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 5px; font-size: 13px; color: var(--ink-2); text-align: left; }.tree-menu button:hover, .tree-menu button:focus-visible { background: var(--hover); }.tree-menu .danger { color: var(--zhu); }
 .tree-item:hover { background: var(--hover); }.tree-item.on { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-1); font-weight: 600; }
 .tree-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--line-2); }.tree-dot.empty { background: transparent; border: 1px solid var(--ink-4); }
 .tree-dot.done { background: var(--qing); }.tree-dot.ok { background: var(--qing); box-shadow: inset 0 0 0 1px var(--paper); border: 1px solid var(--qing); }.tree-dot.work { background: var(--dai); }.tree-dot.lock { background: var(--ink-2); }.tree-dot.revision { background: var(--zhu-solid); }.tree-dot.stale { background: var(--zi); }
@@ -1491,6 +1643,8 @@ const previousPendingCanon = computed(() => {
 .finding-detail p { margin: 6px 0 8px; font-size: 13px; line-height: 1.6; }
 .finding-suggestion { margin: 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--dai-soft); color: var(--ink-2); font-size: 12px; line-height: 1.55; }
 .finding-actions { gap: 6px; margin-top: 9px; }
+.stale-actions { align-items: center; }
+.stale-actions small { flex-basis: 100%; font-size: 12px; line-height: 1.6; }
 .review-report { margin: 12px 0 0; }
 .desk-empty { padding: 28px 8px; }
 .candidate { border-left-color: var(--jin); }

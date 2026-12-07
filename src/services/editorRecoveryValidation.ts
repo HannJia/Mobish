@@ -1,4 +1,5 @@
 import type { EditorDraft, EditorDraftPayload } from '../types/editorRecovery'
+import { CUSTOM_FIELD_LIMIT, CUSTOM_FIELD_VALUE_MAX, isAvatarImage } from './characterFields'
 
 export const EDITOR_DRAFT_LIMITS = { payload: 1_000_000, baseline: 4_000_000, records: 10_000, active: 500, collection: 32_000_000 } as const
 const kinds = new Set(['character-form', 'character-scan', 'relationship-scan', 'event-form', 'event-causality', 'story-planner', 'chapter-form', 'scene-form', 'outline-form'])
@@ -50,6 +51,16 @@ function assertKindPayload(draft: EditorDraft): void {
     for (const key of ['name', 'aliasesText', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description', 'avatarId']) {
       if (typeof p[key] !== 'string') fail('人物表单字段 ' + key)
     }
+    if (p.gender !== undefined && p.gender !== '' && p.gender !== 'male' && p.gender !== 'female') fail('人物表单字段 gender')
+    if (p.important !== undefined && p.important !== '' && p.important !== 'yes' && p.important !== 'no') fail('人物表单字段 important')
+    if (p.customFields !== undefined) {
+      if (!record(p.customFields)) fail('人物自定义资料栏')
+      const fields = Object.entries(p.customFields)
+      if (fields.length > CUSTOM_FIELD_LIMIT || fields.some(([id, value]) => !id.length || id.length > 64
+        || typeof value !== 'string' || value.length > CUSTOM_FIELD_VALUE_MAX)) fail('人物自定义资料栏')
+    }
+    if (p.avatarMode !== undefined && !['auto', 'builtin', 'upload', 'none'].some(mode => mode === p.avatarMode)) fail('人物头像模式')
+    if (p.avatarImage !== undefined && p.avatarImage !== '' && !isAvatarImage(p.avatarImage)) fail('人物上传头像')
     if (!Array.isArray(p.relationships)) fail('人物关系表单')
     for (const row of p.relationships) {
       if (!record(row) || ['targetId', 'targetName', 'relation', 'dimension', 'dimensionName'].some(key => typeof row[key] !== 'string')) fail('人物关系表单行')

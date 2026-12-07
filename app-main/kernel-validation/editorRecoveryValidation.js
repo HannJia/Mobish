@@ -6,6 +6,7 @@ exports.assertEditorDraftId = assertEditorDraftId;
 exports.assertEditorPayload = assertEditorPayload;
 exports.assertEditorDraft = assertEditorDraft;
 exports.assertEditorDrafts = assertEditorDrafts;
+const characterFields_1 = require("./characterFields");
 exports.EDITOR_DRAFT_LIMITS = { payload: 1000000, baseline: 4000000, records: 10000, active: 500, collection: 32000000 };
 const kinds = new Set(['character-form', 'character-scan', 'relationship-scan', 'event-form', 'event-causality', 'story-planner', 'chapter-form', 'scene-form', 'outline-form']);
 const forbidden = /^(?:__proto__|prototype|constructor|api[_-]?key(?:encrypted)?|authorization|access[_-]?token|refresh[_-]?token|password|secret|model[_-]?(?:config|configuration)|credentials)$/i;
@@ -79,6 +80,22 @@ function assertKindPayload(draft) {
             if (typeof p[key] !== 'string')
                 fail('人物表单字段 ' + key);
         }
+        if (p.gender !== undefined && p.gender !== '' && p.gender !== 'male' && p.gender !== 'female')
+            fail('人物表单字段 gender');
+        if (p.important !== undefined && p.important !== '' && p.important !== 'yes' && p.important !== 'no')
+            fail('人物表单字段 important');
+        if (p.customFields !== undefined) {
+            if (!record(p.customFields))
+                fail('人物自定义资料栏');
+            const fields = Object.entries(p.customFields);
+            if (fields.length > characterFields_1.CUSTOM_FIELD_LIMIT || fields.some(([id, value]) => !id.length || id.length > 64
+                || typeof value !== 'string' || value.length > characterFields_1.CUSTOM_FIELD_VALUE_MAX))
+                fail('人物自定义资料栏');
+        }
+        if (p.avatarMode !== undefined && !['auto', 'builtin', 'upload', 'none'].some(mode => mode === p.avatarMode))
+            fail('人物头像模式');
+        if (p.avatarImage !== undefined && p.avatarImage !== '' && !(0, characterFields_1.isAvatarImage)(p.avatarImage))
+            fail('人物上传头像');
         if (!Array.isArray(p.relationships))
             fail('人物关系表单');
         for (const row of p.relationships) {

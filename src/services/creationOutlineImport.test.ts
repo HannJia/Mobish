@@ -1,5 +1,7 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
 import type { Novel } from '@/types/novel'
+import { readCreationOutlineFile } from './creationOutlineFile'
 import { buildCreationOutlineImport } from './creationOutlineImport'
 
 const now = '2026-10-31T00:00:00.000Z'
@@ -23,6 +25,12 @@ function makeNovel(overrides: Partial<Novel> = {}): Novel {
 }
 
 describe('buildCreationOutlineImport', () => {
+  it('reads a GBK Markdown outline', async () => {
+    const bytes = new Uint8Array([0x23, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0xb4, 0xf3, 0xb8, 0xd9])
+    const input = await readCreationOutlineFile(new File([bytes], 'outline.md'))
+    expect(input).toMatchObject({ source: 'file', format: 'md', originalText: '# 中文大纲', text: '# 中文大纲' })
+  })
+
   it('deduplicates character names and foreshadowing titles across whitespace and case', () => {
     const novel = makeNovel({
       characters: [{ id: 'character-1', name: '林 澈', aliases: [], identity: '作者设定', personality: '', powerLevel: '', faction: '', status: '活跃', firstAppearChapter: 0, description: '保留', relationships: [], events: [], avatarColor: '' }],

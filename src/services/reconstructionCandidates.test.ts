@@ -32,4 +32,16 @@ describe('chapter analysis candidate extraction', () => {
     })
     expect(revised[0].id).not.toBe(candidates[0].id)
   })
+
+  it.each([
+    ['女', 'female'], ['男', 'male'], ['不明', undefined], ['female', undefined], [undefined, undefined],
+  ] as const)('normalizes AI character gender %s', (gender, expected) => {
+    const chapter = { id: 'chapter-1', chapterIndex: 0, content: '林澈走进封存室。' } as Chapter
+    const [candidate] = buildChapterAnalysisCandidates({ id: 'novel-1' } as Novel, chapter, 'version-1', {
+      characters: [{ name: '林澈', gender }],
+    })
+    const value = JSON.parse(candidate.proposedValue)
+    if (expected === undefined) expect(value).not.toHaveProperty('gender')
+    else expect(value.gender).toBe(expected)
+  })
 })

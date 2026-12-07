@@ -6,6 +6,7 @@ import { normalizeStoredReviewCoverage } from '../chapterReviewAcceptance'
 import { usesProjectKernel, readKernelBackup } from '../projectKernelClient'
 import { saveKernelNovel, deleteKernelNovel } from '../projectKernelRepository'
 import { normalizeStoryClock, invalidateStoryTimeSources } from '../storyTime'
+import { assertCustomFieldValues, isAvatarImage } from '../characterFields'
 
 function normalizeImportance(value: unknown): 1 | 2 | 3 | 4 | 5 {
   return Math.min(5, Math.max(1, Number(value) || 3)) as 1 | 2 | 3 | 4 | 5
@@ -56,6 +57,12 @@ function parseLengthPolicy(value?: string): Novel['chapterLengthPolicy'] {
 
 function parseReviewCoverage(value?: string): Novel['chapters'][number]['contentReviewCoverage'] {
   try { return normalizeStoredReviewCoverage(JSON.parse(value || 'null')) } catch { return undefined }
+}
+
+function parseCustomFieldValues(value: string): Record<string, string> {
+  const fields: unknown = JSON.parse(value)
+  assertCustomFieldValues(fields)
+  return fields
 }
 
 function rowToNovel(row: NovelRow): Novel {
@@ -115,7 +122,7 @@ export function readAllNovelRows(): Novel[] {
 
   for (const novel of novels) {
     // 载入分卷
-    novel.volumes = queryAll<Record<string, any>>('SELECT v.*, m.source_number, m.beat_ids FROM volumes v LEFT JOIN volume_planning_metadata m ON m.id = v.id AND m.novel_id = v.novel_id WHERE v.novel_id = ? ORDER BY v.volume_index ASC', [novel.id]).map(r => ({
+    novel.volumes = queryAll<Record<string, any>>('SELECT v.*, m.source_number, m.beat_ids, m.stages FROM volumes v LEFT JOIN volume_planning_metadata m ON m.id = v.id AND m.novel_id = v.novel_id WHERE v.novel_id = ? ORDER BY v.volume_index ASC', [novel.id]).map(r => ({
       id: r.id,
       volumeIndex: r.volume_index,
       title: r.title,
@@ -127,6 +134,7 @@ export function readAllNovelRows(): Novel[] {
       estimatedWordCount: r.estimated_word_count,
       ...(r.source_number == null ? {} : { sourceVolumeNumber: r.source_number }),
       ...(r.beat_ids == null ? {} : { skeletonBeatIds: JSON.parse(r.beat_ids) }),
+      ...(r.stages ? { stages: JSON.parse(r.stages) } : {}),
       versions: JSON.parse(r.versions || '[]'),
     }))
 
@@ -176,6 +184,11 @@ export function readAllNovelRows(): Novel[] {
       avatarColor: r.avatar_color,
       provenance: r.provenance ? JSON.parse(r.provenance) : undefined,
       ...(r.avatar_id ? { avatarId: r.avatar_id } : {}),
+      ...(r.gender === 'male' || r.gender === 'female' ? { gender: r.gender } : {}),
+      ...(r.important === 1 || r.important === 0 ? { important: r.important === 1 } : {}),
+      ...(r.custom_fields ? { customFields: parseCustomFieldValues(r.custom_fields) } : {}),
+      ...(isAvatarImage(r.avatar_image) ? { avatarImage: r.avatar_image } : {}),
+      ...(r.avatar_off === 1 ? { avatarOff: true as const } : {}),
     }))
 
     // 载入对话
@@ -325,9 +338,11 @@ export function writeNovelRows(novel: Novel) {
     }
     for (const v of novel.volumes) {
       upsertRow('volumes', 'id, novel_id, volume_index, title, theme, summary, key_turning_points, character_changes, estimated_chapters, estimated_word_count, versions', [v.id, novel.id, v.volumeIndex, v.title, v.theme, v.summary, v.keyTurningPoints, v.characterChanges, v.estimatedChapters, v.estimatedWordCount, JSON.stringify(v.versions || [])])
-      if (v.sourceVolumeNumber !== undefined || v.skeletonBeatIds?.length) {
-        upsertRow('volume_planning_metadata', 'id, novel_id, source_number, beat_ids',
-          [v.id, novel.id, v.sourceVolumeNumber ?? null, v.skeletonBeatIds?.length ? JSON.stringify(v.skeletonBeatIds) : null])
+      if (v.sourceVolumeNumber !== undefined || v.skeletonBeatIds?.length || v.stages?.length) {
+        upsertRow('volume_planning_metadata', 'id, novel_id, source_number, beat_ids, stages',
+          [v.id, novel.id, v.sourceVolumeNumber ?? null,
+            v.skeletonBeatIds?.length ? JSON.stringify(v.skeletonBeatIds) : null,
+            v.stages?.length ? JSON.stringify(v.stages) : null])
       } else execute('DELETE FROM volume_planning_metadata WHERE id = ? AND novel_id = ?', [v.id, novel.id])
     }
 
@@ -352,7 +367,13 @@ export function writeNovelRows(novel: Novel) {
       execute('DELETE FROM characters WHERE id = ?', [id])
     }
     for (const c of novel.characters) {
-      upsertRow('characters', 'id, novel_id, name, aliases, identity, personality, power_level, faction, status, first_appear_chapter, description, relationships, events, avatar_color, avatar_id, provenance', [c.id, novel.id, c.name, JSON.stringify(c.aliases), c.identity, c.personality, c.powerLevel, c.faction, c.status, c.firstAppearChapter, c.description, JSON.stringify(c.relationships), JSON.stringify(c.events), c.avatarColor, c.avatarId || null, c.provenance ? JSON.stringify(c.provenance) : null])
+      upsertRow('characters', 'id, novel_id, name, aliases, identity, personality, power_level, faction, status, first_appear_chapter, description, relationships, events, avatar_color, avatar_id, provenance, gender, important, custom_fields, avatar_image, avatar_off', [
+        c.id, novel.id, c.name, JSON.stringify(c.aliases), c.identity, c.personality, c.powerLevel, c.faction,
+        c.status, c.firstAppearChapter, c.description, JSON.stringify(c.relationships), JSON.stringify(c.events),
+        c.avatarColor, c.avatarId || null, c.provenance ? JSON.stringify(c.provenance) : null,
+        c.gender ?? null, c.important === undefined ? null : Number(c.important),
+        c.customFields ? JSON.stringify(c.customFields) : null, c.avatarImage || null, c.avatarOff === true ? 1 : null,
+      ])
     }
 
     // 5. 对话：只写入有变化的行 + 删除已移除的
@@ -451,7 +472,7 @@ export async function deleteNovelFromDb(novelId: string) {
     for (const table of [
       'chapter_revisions', 'chat_messages', 'data_panel_changes', 'data_panels', 'story_arcs', 'story_events',
       'characters', 'chapters', 'volumes', 'volume_planning_metadata', 'semantic_index',
-      'reconstruction_impact_reports', 'reconstruction_story_memories', 'reconstruction_ai_runs', 'reconstruction_canon_mutations', 'reconstruction_chapter_reviews', 'reconstruction_review_findings', 'reconstruction_candidates', 'reconstruction_creation_drafts',
+      'reconstruction_chapter_outlines', 'reconstruction_impact_reports', 'reconstruction_story_memories', 'reconstruction_ai_runs', 'reconstruction_canon_mutations', 'reconstruction_chapter_reviews', 'reconstruction_review_findings', 'reconstruction_candidates', 'reconstruction_creation_drafts',
     ]) {
       execute(`DELETE FROM ${table} WHERE novel_id = ?`, [novelId])
     }
@@ -463,7 +484,7 @@ export function clearNovelRows() {
     for (const table of [
       'chapter_revisions', 'chat_messages', 'data_panel_changes', 'data_panels', 'story_arcs', 'story_events',
       'characters', 'chapters', 'volumes', 'volume_planning_metadata', 'semantic_index',
-      'reconstruction_impact_reports', 'reconstruction_story_memories', 'reconstruction_ai_runs', 'reconstruction_canon_mutations', 'reconstruction_chapter_reviews', 'reconstruction_review_findings', 'reconstruction_candidates', 'reconstruction_creation_drafts', 'novels',
+      'reconstruction_chapter_outlines', 'reconstruction_impact_reports', 'reconstruction_story_memories', 'reconstruction_ai_runs', 'reconstruction_canon_mutations', 'reconstruction_chapter_reviews', 'reconstruction_review_findings', 'reconstruction_candidates', 'reconstruction_creation_drafts', 'novels',
     ]) {
       execute(`DELETE FROM ${table}`)
     }

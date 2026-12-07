@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, reactive, ref } from 'vue'
+import { defineComponent, reactive, ref, watchEffect } from 'vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { applyEditorDraftCommand } from '@/services/editorRecovery'
 import type { EditorDraft, EditorDraftCommand } from '@/types/editorRecovery'
 import { useChapterSession } from './useChapterSession'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import * as reviewVersions from '@/services/reconstructionReviewVersion'
+import { buildV3DenseVisualFixture } from '@/test/v3DenseVisualFixture'
 
 const stores = vi.hoisted(() => ({ novels: {} as any, workspace: {} as any,
   style: { recordAuthoredText: vi.fn(), recordAcceptedEdit: vi.fn(), recordRejected: vi.fn() } }))
@@ -57,6 +59,38 @@ describe('V3 chapter session recovery lifecycle', () => {
   })
 
   afterEach(() => { wrapper.unmount(); disposePinia(pinia); vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('开章到装载完成只计算一次审校上下文版本', async () => {
+    wrapper.unmount()
+    const version = vi.spyOn(reviewVersions, 'buildReviewContextVersion')
+    const storyMemories = ref([])
+    stores.workspace.getStoryMemories = () => storyMemories.value
+    stores.workspace.hydrateFromPersistence.mockImplementationOnce(async () => {
+      await Promise.resolve()
+      storyMemories.value = []
+    })
+    wrapper = mount(defineComponent({
+      setup() {
+        session = useChapterSession({ novelId: ref('novel-1'), chapterId: ref('chapter-1') })
+        watchEffect(() => { void session.contextVersion.value })
+        return () => null
+      },
+    }))
+    await flushPromises()
+    expect(session.contextVersion.value).not.toBe('')
+    expect(version).toHaveBeenCalledTimes(1)
+  })
+
+  it('角色原地修改后用最新资料计算审校上下文版本', () => {
+    const novel = stores.novels.getNovel('novel-1')
+    const [character] = buildV3DenseVisualFixture().novel.characters
+    novel.characters = [{ ...character, name: '林澈', aliases: [], provenance: undefined }]
+    const before = session.contextVersion.value
+    novel.characters[0].name = '陈伯'
+    const after = session.contextVersion.value
+    expect(after).not.toBe(before)
+    expect(after).toBe(reviewVersions.buildReviewContextVersion(novel, chapter))
+  })
 
   it('载入未改动章节时不制造可恢复草稿或安排自动保存', async () => {
     await vi.advanceTimersByTimeAsync(6000)

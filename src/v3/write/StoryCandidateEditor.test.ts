@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import StoryCandidateEditor from '@/v3/write/StoryCandidateEditor.vue'
-import type { CandidateChange } from '@/types/reconstruction'
+import type { CandidateChange, KnowledgeEdge } from '@/types/reconstruction'
+import { characterStateFixture, knowledgeCandidate, stateTestTime as now } from '@/test/characterStateFixture'
+import { acceptCandidateChange } from '@/services/reconstructionReview'
+import { applyCandidateChangeToCanon } from '@/services/reconstructionCanon'
+import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 const candidate: CandidateChange = { id: 'event', type: 'fact', proposedValue: JSON.stringify({ title: '取得钥匙', description: '旧提案' }),
   evidence: [{ id: 'evidence', sourceType: 'chapter', sourceId: 'chapter', quote: '林澈拿到了钥匙。' }], status: 'proposed', createdAt: '', updatedAt: '' }
 beforeEach(() => setActivePinia(createPinia()))
@@ -36,6 +40,23 @@ describe('author candidate editor', () => {
     expect(wrapper.get<HTMLInputElement>('[aria-label="故事推进天数"]').element.value).toBe('2')
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('confirm')).toBeUndefined()
+    wrapper.unmount()
+  })
+  it('lets the author pick the same matter by chapter and quote, without internal ids', async () => {
+    const { novel } = characterStateFixture()
+    novel.characters.push({ ...novel.characters[1], id: 'person-2', firstAppearChapter: 1 })
+    const record = applyCandidateChangeToCanon(novel, acceptCandidateChange(knowledgeCandidate(novel, 0), now), now).record
+    useReconstructionWorkspaceStore().recordCanonMutation(novel.id, record)
+    const wrapper = mount(StoryCandidateEditor, { props: { candidate: knowledgeCandidate(novel, 1) } })
+    const subject = wrapper.get('select[aria-label="说的是谁（还没确认可留空）"]').findAll('option').map(option => option.text())
+    expect(subject).toEqual(['未指定', '林澈', '苏禾（第 1 章出场）', '苏禾（第 2 章出场）'])
+    const label = '城主仍然在世 · 第 1 章「林澈以为城主已经死了。」 · 待核对'
+    expect(wrapper.get('.same-wording button').text()).toBe('是同一件：' + label)
+    await wrapper.get('.same-wording button').trigger('click')
+    const target = wrapper.get('.proposition-choice label:nth-of-type(2) select')
+    expect((target.element as HTMLSelectElement).value).toBe((record.characterState!.after as KnowledgeEdge).factId)
+    expect(target.findAll('option').map(option => option.text())).toContain(label)
+    expect(wrapper.text()).not.toMatch(/命题|proposition:|character-state:|person-\d|\[/)
     wrapper.unmount()
   })
   it('shows malformed payload errors instead of a writable raw JSON field', () => {

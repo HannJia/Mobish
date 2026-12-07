@@ -292,7 +292,7 @@ export function createCharacterStateChange(novel: Novel, candidate: CandidateCha
       const mergeFrom = catalog.find(item => item.proposition.id === decision.mergeFromId)
       if (!target || decision.targetSignature !== target.signature) throw new Error('所选命题已变化或在该证据之前尚未成立，请重新核对')
       if (decision.action === 'merge' && (!mergeFrom || mergeFrom.signature !== decision.mergeFromSignature
-        || mergeFrom.canonicalId === target.canonicalId || !clean(decision.reason))) throw new Error('请明确选择两个不同命题并填写归并说明')
+        || mergeFrom.canonicalId === target.canonicalId || !clean(decision.reason))) throw new Error('请选择两件不同的事并填写说明')
       after.propositionDecision = { version: 1, id: 'proposition-decision:' + candidate.id, action: decision.action,
         fromIds: [factId, ...(mergeFrom && decision.action === 'merge' ? [mergeFrom.proposition.id] : [])], targetId: target.proposition.id,
         targetSignature: target.signature, mergeFromSignature: decision.action === 'merge' ? mergeFrom?.signature : undefined, confirmedBy: 'author',
@@ -328,6 +328,35 @@ export function createCharacterStateChange(novel: Novel, candidate: CandidateCha
     relation, description: clean(value.description), sinceChapter: chapter.chapterIndex, evidence }
   return { change: { kind: 'relationship', before: current.relationships.find(item => relationshipIdentity(item.characterId, item.targetCharacterId, item.dimension) === relationshipIdentity(character.id, target.id, dimension)), after },
     summary: character.name + ' → ' + target.name + '｜' + relationshipDimensionLabel(dimension) + '：' + relation }
+}
+
+/** 给作者看的认知补充说明，不带命题、主体等内部编号；提示词和审校仍用 describeCharacterState。 */
+export function knowledgeStateNotes(state: MemoryKnowledgeEdge): string[] {
+  return [
+    state.belief ? (state.state === 'false_belief' ? '误信：' + state.belief + '（不代表事实）' : '判断：' + state.belief) : '',
+    state.learnedFrom ? '获知途径：' + state.learnedFrom : '',
+    state.proposition && state.proposition.identityStatus !== 'explicit' ? '说的是谁、范围还没核对，先单独保留。' : '',
+    state.conflictGroupId?.startsWith('["text"') ? '这个人物另有一条文字相同的认知，还没确认是不是同一件事，请在候选核对里处理。'
+      : state.conflictGroupId ? '同一件事有互相矛盾的认知，请在候选核对里处理。' : '',
+    state.propositionDecision?.resolvedStateIds?.length ? '你用这一条替换了 ' + state.propositionDecision.resolvedStateIds.length + ' 条旧认知，原记录和证据保留。' : '',
+  ].filter(Boolean)
+}
+
+/** 作者选「是哪件事」时的选项文字：认知内容、出处章节和原文开头，同字的两条靠出处区分，不带内部编号。 */
+export function propositionLabel(novel: Novel, entry: PropositionCatalogEntry): string {
+  const { proposition } = entry, source = entry.evidence[0]
+  const chapter = novel.chapters.find(item => item.id === source?.sourceId)
+  const quote = source?.quote ? '「' + (source.quote.length > 16 ? source.quote.slice(0, 16) + '…' : source.quote) + '」' : ''
+  const people = [proposition.subjectId, proposition.objectId].filter(Boolean).map(id => novel.characters.find(item => item.id === id)?.name || '已删除角色')
+  return [proposition.text, (chapter ? '第 ' + (chapter.chapterIndex + 1) + ' 章' : '') + quote,
+    people.length ? '关于' + people.join('、') : '', proposition.identityStatus === 'explicit' ? '' : '待核对'].filter(Boolean).join(' · ')
+}
+/** 给作者看的一行状态说明（知情与关系历史用）。 */
+export function characterStateText(novel: Novel, change: CharacterStateChange): string {
+  if (change.kind !== 'knowledge') return describeCharacterState(novel, change)
+  const value = change.after as MemoryKnowledgeEdge
+  const name = novel.characters.find(item => item.id === value.characterId)?.name || '已删除角色'
+  return [name + '｜' + knowledgeStateLabels[value.state] + '：' + value.fact, ...knowledgeStateNotes(value)].join('；')
 }
 
 export function describeCharacterState(novel: Novel, change: CharacterStateChange): string {

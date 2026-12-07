@@ -71,4 +71,16 @@ describe('书架继续写作导航', () => {
     expect(router.currentRoute.value.fullPath).toBe(`/write/${novel.id}/${chapter.id}`)
     expect(wrapper.get('[data-test="writing-destination"]').text()).toBe('写作台')
   })
+
+  it('closes the move-to-trash confirmation at once while the save is still running (#69)', async () => {
+    const novels = useNovelStore()
+    const deleteNovel = vi.spyOn(novels, 'deleteNovel').mockReturnValue(new Promise<void>(() => {}))
+    await wrapper.get('.book .more').trigger('click')
+    await wrapper.findAll('.menu button').find(button => button.text() === '移入回收站')!.trigger('click')
+    const confirm = wrapper.get('[role="alertdialog"]')
+    await confirm.findAll('button').find(button => button.text() === '移入回收站')!.trigger('click')
+
+    expect(deleteNovel).toHaveBeenCalledWith(novels.activeNovels[0].id)
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+  })
 })

@@ -133,6 +133,27 @@ describe('reconstruction Canon mutation', () => {
     expect(result.record.candidateId).toBe('candidate-1')
   })
 
+  it('sets gender on a new character without recording it in provenance', () => {
+    const novel = makeNovel()
+    const result = applyCandidateChangeToCanon(novel, makeCandidate(novel, {
+      kind: 'character', name: '林澈', gender: 'female',
+    }), now)
+    expect(novel.characters[0].gender).toBe('female')
+    expect(result.record.entityChanges![0].changes.map(change => change.field)).not.toContain('gender')
+  })
+
+  it.each(['male', undefined] as const)('only fills a missing gender on an existing character (%s)', gender => {
+    const novel = makeNovel()
+    applyCandidateChangeToCanon(novel, makeCandidate(novel, { kind: 'character', name: '林澈', gender }), now)
+    const result = applyCandidateChangeToCanon(novel, makeCandidate(novel, {
+      kind: 'character', name: '林澈', gender: 'female',
+    }, 'fact', { id: 'gender-candidate' }), now)
+    expect(novel.characters).toHaveLength(1)
+    expect(novel.characters[0].gender).toBe(gender ?? 'female')
+    expect(result.changed).toBe(gender === undefined)
+    expect(result.record.entityChanges?.flatMap(revision => revision.changes.map(change => change.field)) ?? []).not.toContain('gender')
+  })
+
   it('writes an event candidate and is idempotent for a duplicate event', () => {
     const novel = makeNovel()
     const candidate = makeCandidate(novel, {

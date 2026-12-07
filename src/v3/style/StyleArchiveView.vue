@@ -186,8 +186,7 @@ const stats = computed(() => measureStyle(materials.value.map(item => ({ ...item
 const input = computed(() => styleExtractionInput(source.value, stats.value, materials.value))
 const canExtract = computed(() => !!model.value && input.value.sendChars <= STYLE_MATERIAL_LIMIT
   && input.value.fragments.reduce((count, fragment) => count + fragment.paragraphs.length, 0) >= 3)
-const canSave = computed(() => !!draft.value?.name.trim() && !!draft.value.description.trim() && !!draft.value.writingRules.trim()
-  && Object.values(draft.value.sections).every(section => !!section.trim()))
+const canSave = computed(() => !!draft.value?.name.trim() && !!draft.value.writingRules.trim())
 watch([trialText, () => draft.value?.writingRules], () => { trialResult.value = undefined })
 
 function release() {

@@ -5,6 +5,7 @@ import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import type { ChapterSourceBinding } from './derivedSources'
 import type { EntityProvenance } from './entityProvenance'
 import type { StoryTimeOrigin, StoryTimeRecord, StoryTimePointSource } from './storyTime'
+import type { StructuredChapterPlan } from './reconstruction'
 
 // 小说分类类型
 export interface Genre {
@@ -16,6 +17,18 @@ export interface Genre {
 interface SubGenre {
   label: string
   value: string
+}
+
+/** 人物资料的内置栏 */
+export type CharacterFieldKey = 'aliases' | 'identity' | 'personality' | 'powerLevel' | 'faction' | 'status' | 'description'
+export type HideableCharacterFieldKey = Exclude<CharacterFieldKey, 'status'>
+export interface CustomCharacterField { id: string; label: string; multiline: boolean }
+/** 本书人物资料栏：内置栏顺序（七栏齐全）、隐藏的内置栏、自定义栏和头像开关 */
+export interface CharacterFieldSettings {
+  order: CharacterFieldKey[]
+  hidden: HideableCharacterFieldKey[]
+  custom: CustomCharacterField[]
+  hideAvatars?: true
 }
 
 // 角色数据类型
@@ -34,6 +47,11 @@ export interface Character {
   events: string[]          // 关键事件
   avatarColor: string       // 头像卡片颜色
   avatarId?: string         // 内置头像的稳定 ID；省略或空值时按身份匹配
+  gender?: 'male' | 'female' // 性别：配头像用，也带给 AI；省略表示未填
+  important?: boolean        // 作者手动标的重要人物（配专属头像）/ 普通配角；省略时自动判断
+  customFields?: Record<string, string> // 自定义栏 ID 对应的非空内容
+  avatarImage?: string       // 上传头像的 data URL
+  avatarOff?: true           // 不使用头像
   provenance?: EntityProvenance
 }
 
@@ -115,6 +133,18 @@ export interface StoryArc {
 export type ChapterPlanHorizon = 'next' | 'near' | 'far'
 export type ChapterPlanStatus = 'planned' | 'active' | 'awaiting_review' | 'completed' | 'archived'
 
+export interface ChapterOutlineReveal { content: string; untilChapterNumber: number }
+
+export interface ChapterOutline {
+  plot: string
+  keyEvents: string[]
+  endingState: string
+  viewpointCharacterId?: string
+  castCharacterIds: string[]
+  mustHappen: string[]
+  withheldReveals: ChapterOutlineReveal[]
+}
+
 export interface ChapterPlan {
   id: string
   horizon: ChapterPlanHorizon
@@ -128,6 +158,8 @@ export interface ChapterPlan {
   relatedEventIds: string[]
   status: ChapterPlanStatus
   source: 'user' | 'ai'
+  outline?: ChapterOutline
+  chapterId?: string
   versions?: PlanningVersion[]
   createdAt: string
   updatedAt: string
@@ -393,6 +425,15 @@ export interface NovelSettings {
   }
   // 其他设定
   otherSettings: string
+  characterFields?: CharacterFieldSettings
+}
+
+export interface VolumeStage {
+  id: string
+  title: string
+  targetChapterStart: number // 全书章号，从 0 开始，闭区间
+  targetChapterEnd: number
+  endChange: string
 }
 
 // 分卷数据类型
@@ -408,6 +449,7 @@ export interface Volume {
   estimatedWordCount: number // 预估字数（万字）
   sourceVolumeNumber?: number // 原文卷号（从 1 开始）
   skeletonBeatIds?: string[]
+  stages?: VolumeStage[] // 缺省或空数组表示未分阶段，按起始章升序
   versions?: PlanningVersion[]
 }
 
@@ -483,6 +525,14 @@ export interface ChapterRevision {
   selection?: ChapterSelectionRevision
 }
 
+export type ArchivedPlanStatus = { id: string; status: ChapterPlan['status'] }
+export type ArchivedDraftPlanStatus = { id: string; status: StructuredChapterPlan['status'] }
+export type ArchivedChapter = Chapter & {
+  archivedAt: string
+  archivedPlans?: ArchivedPlanStatus[]
+  archivedDraftPlans?: ArchivedDraftPlanStatus[]
+}
+
 // 小说数据类型
 export interface Novel {
   id: string
@@ -505,7 +555,7 @@ export interface Novel {
   synopsis: string          // 小说简介
   volumes: Volume[]         // 分卷列表
   chapters: Chapter[]       // 章节列表
-  archivedChapters?: Array<Chapter & { archivedAt: string }> // 删除后的原文和历史；不参与当前故事上下文
+  archivedChapters?: ArchivedChapter[] // 删除后的原文和历史；不参与当前故事上下文
   characters: Character[]   // 角色库
   chatHistory: DialogueMessage[] // 书内助手对话，不含创建前的灵感讨论
   inspirationHistory?: DialogueMessage[] // 创建时确认保留的灵感存档，不受助手历史上限影响

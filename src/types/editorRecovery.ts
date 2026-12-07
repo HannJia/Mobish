@@ -34,7 +34,7 @@ export type EditorDraftCommand = {
   operationId: string
 } & ({ action: 'save'; draft: EditorDraftIdentity & { payload: EditorDraftPayload } } | { action: 'discard' })
 
-export interface CharacterEditorPayload extends EditorDraftPayload {
+export type CharacterEditorPayload = EditorDraftPayload & {
   name: string
   aliasesText: string
   identity: string
@@ -44,5 +44,10 @@ export interface CharacterEditorPayload extends EditorDraftPayload {
   status: string
   description: string
   avatarId: string
+  gender?: '' | 'male' | 'female'
+  important?: '' | 'yes' | 'no'
+  customFields?: Record<string, string>
+  avatarMode?: 'auto' | 'builtin' | 'upload' | 'none'
+  avatarImage?: string
   relationships: Array<{ targetId: string; targetName: string; relation: string; dimension: string; dimensionName: string }>
 }

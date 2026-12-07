@@ -1,7 +1,9 @@
 import type { ChatCompletionResult, ChatMessage } from '@/services/ai'
 import type { BreakdownBlock, BreakdownPart, BreakdownSource } from './bookBreakdownSource'
+import { parseAiJsonObject } from '@/utils/aiJson'
 
-export const BREAKDOWN_OUTPUT_TOKENS = 1400
+/** 四张卡写满约两千多 token，留足余量，免得结果被截断。 */
+export const BREAKDOWN_OUTPUT_TOKENS = 2400
 /** 拆书请求走流式：60 秒没有新输出才停止，不限总时长。 */
 export const BREAKDOWN_IDLE_TIMEOUT_MS = 60_000
 export type BreakdownStatus = 'ready' | 'running' | 'paused' | 'budget' | 'failed' | 'complete'
@@ -106,10 +108,14 @@ function resolveEvidence(source: BreakdownSource, part: BreakdownPart, blockId: 
   return { start, end: start + quote.length, quote, paragraph: block.paragraph, sectionKey: part.sectionKey }
 }
 
-export function parseBreakdownCards(content: string, evidenceFor: (blockId: string, quote: string) => BreakdownEvidence | undefined): BreakdownCard[] {
-  const raw = content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
-  let items: unknown
-  try { items = (JSON.parse(raw) as { cards?: unknown })?.cards } catch { throw new Error('模型的拆书结果未能解析，可重试当前单元。') }
+export function parseBreakdownCards(content: string, evidenceFor: (blockId: string, quote: string) => BreakdownEvidence | undefined,
+  truncated = false): BreakdownCard[] {
+  // 模型常在 JSON 前后多说话、带思考段或代码块，取出其中的 JSON 对象再读。
+  const parsed = parseAiJsonObject<{ cards?: unknown }>(content)
+  if (!parsed) throw new Error(truncated
+    ? '模型输出到达长度上限被截断，拆书结果不完整，可重试当前单元。'
+    : '模型的拆书结果未能解析，可重试当前单元。')
+  const items = parsed.cards
   if (!Array.isArray(items) || items.length > 4) throw new Error('模型的拆书卡结构不完整，可重试当前单元。')
   return items.map(item => {
     const fields = ['title', 'observation', 'interpretation', 'application'] as const
@@ -134,7 +140,7 @@ export function parseBreakdownCards(content: string, evidenceFor: (blockId: stri
 }
 
 export function parseBreakdownPart(result: ChatCompletionResult, source: BreakdownSource, part: BreakdownPart) {
-  return parseBreakdownCards(result.content, (id, quote) => resolveEvidence(source, part, id, quote))
+  return parseBreakdownCards(result.content, (id, quote) => resolveEvidence(source, part, id, quote), result.finishReason === 'length')
 }
 
 export function breakdownReportInput(job: BreakdownJob, source: BreakdownSource, tokenLimit: number) {

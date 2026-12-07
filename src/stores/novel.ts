@@ -3,7 +3,7 @@ import { canUseReviewFinding, carryReviewFindings, localFindingRange } from '@/s
 import { storyDecisionSourceVersion } from '@/services/storyDecisions'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
-import type { Novel, Chapter, Volume, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock } from '@/types/novel'
+import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock } from '@/types/novel'
 import { genres } from '@/data/genres'
 import { loadAllNovelsFromDb, saveNovelToDb, deleteNovelFromDb } from '@/services/db/novels'
 import { createRevisionPersistence, type PreparedPersistence } from './revisionPersistence'
@@ -30,15 +30,19 @@ import { createStoryClock, invalidateStoryTimeSources, type StoryTimeConfirmatio
 import { confirmDataChapterTime, confirmStoryTimeRelative } from '@/services/dataPanelTransactions'
 import type { StoryImpactChange, StoryImpactKind } from '@/types/storyImpact'
 import { captureStoryImpact } from '@/services/storyImpactAnalysis'
-import { appendStoryImpactReport, captureStoryContextBaseline, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
+import { appendStoryImpactReport, captureStoryContextBaseline, editCharacterFieldsWithImpact, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
   editVolumeWithImpact, editVolumeCollectionWithImpact, invalidateWrittenChapterReviews,
   type StoryContextField } from '@/services/storyImpactTransactions'
 import { applyStoryArcEdit, type StoryArcEdit, type ArcEditImpact } from '@/services/storyArcEditing'
 import { storyProposalSourceIsCurrent } from '@/services/storyProposalSource'
+import { characterFieldsAiKey, newBookCharacterFields } from '@/services/characterFields'
 import { storyStateProposalTargetAllowed } from '@/services/storyPlanning'
 import { applyChapterPlanEdit, type ChapterPlanEdit, type ChapterPlanInput } from '@/services/storyPlanTransactions'
 import { captureChapterDeletionBaseline as captureDeletionBaseline, assertChapterDeletionBaseline, deleteChaptersWithImpact,
-  type ChapterDeletionBaseline } from '@/services/chapterDeletionTransactions'
+  previewChapterDeletion as computeDeletionPreview, type ChapterDeletionBaseline, type ChapterDeletionPreview,
+  captureChapterRestoreBaseline as captureRestoreBaseline, assertChapterRestoreBaseline, restoreArchivedChapterWithImpact,
+  previewChapterRestore as computeRestorePreview, type ChapterRestoreBaseline, type ChapterRestorePreview } from '@/services/chapterDeletionTransactions'
+import { remapStagesForVolumes, saveVolumeStages as commitVolumeStages } from '@/services/volumeStages'
 import { deleteImportJobsForNovel } from '@/services/manuscriptImportStorage'
 import { deleteFullImportJobsForNovel } from '@/services/manuscriptFullImportStorage'
 import { useManuscriptImportStore } from './manuscriptImport'
@@ -67,6 +71,10 @@ export function createNovelDraft(form: CreateWizardForm, now = new Date().toISOS
     throw new Error('创建时的故事起点格式无效。')
   }
   const originLabel = origin?.label?.trim()
+  const settings: NovelSettings = blank ? defaultSettings() : JSON.parse(JSON.stringify(form.settings))
+  // 人物资料栏按题材给默认：都市日常这类题材不显示「实力」
+  const characterFields = newBookCharacterFields(genre, subGenre)
+  if (characterFields && !settings.characterFields) settings.characterFields = characterFields
   return {
     id,
     title: form.workingTitle?.trim() || '未命名小说',
@@ -80,7 +88,7 @@ export function createNovelDraft(form: CreateWizardForm, now = new Date().toISOS
     currentWordCount: 0,
     writingStyle: blank ? defaultWritingStyle() : JSON.parse(JSON.stringify(form.writingStyle)),
     writingMode: form.writingMode === 'ai' ? 'ai' : 'manual',
-    settings: blank ? defaultSettings() : JSON.parse(JSON.stringify(form.settings)),
+    settings,
     outline: '',
     volumes: [],
     synopsis: '',
@@ -217,7 +225,7 @@ export const useNovelStore = defineStore('novel', () => {
   const isInitialized = ref(false)
   const deletingChapters = new Set<string>()
   function assertChapterEditAvailable(novelId: string) {
-    if (deletingChapters.has(novelId)) throw new Error('章节删除正在保存，请等待完成后再编辑章节。')
+    if (deletingChapters.has(novelId)) throw new Error('章节删除或恢复正在保存，请等待完成后再编辑章节。')
   }
 
   const persistence = createRevisionPersistence(novels, isInitialized, async snapshot => {
@@ -307,6 +315,21 @@ export const useNovelStore = defineStore('novel', () => {
   }
 
   /** 设置内置封面；传空字符串恢复按类型自动匹配。封面只影响显示，不触发影响分析或审核失效。 */
+  /** 本书人物资料栏。隐藏、改名或删掉已有内容的栏会改变发给 AI 的人物资料，走故事事务，审校按实际变化失效；
+   *  只调顺序、开关头像、加栏或改还没人填的栏不影响 AI，直接保存（全书重算审校输入长书要好几秒）。 */
+  async function setCharacterFields(novelId: string, fields: CharacterFieldSettings) {
+    const captured = JSON.parse(JSON.stringify(fields)) as CharacterFieldSettings
+    const novel = getNovel(novelId)
+    if (!novel) throw new Error('作品不存在，请重新打开。')
+    if (characterFieldsAiKey(novel.settings, novel.characters) === characterFieldsAiKey({ characterFields: captured }, novel.characters)) {
+      novel.settings = { ...novel.settings, characterFields: captured }
+      touchNovel(novel, new Date().toISOString())
+      return true
+    }
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate =>
+      editCharacterFieldsWithImpact(aggregate, captured, new Date().toISOString(), generateId), changed => !changed)
+  }
+
   function setCover(id: string, coverId: string) {
     const novel = getNovel(id)
     if (!novel || typeof coverId !== 'string' || coverId.length > 64) return
@@ -661,7 +684,9 @@ export const useNovelStore = defineStore('novel', () => {
   function setVolumes(id: string, volumes: Volume[]) {
     const novel = novels.value.find(n => n.id === id)
     if (novel) {
-      novel.volumes = volumes.map(volume => ({ ...volume, versions: volume.versions || [] }))
+      const next = volumes.map(volume => ({ ...volume, versions: volume.versions || [] }))
+      remapStagesForVolumes(novel.volumes, next)
+      novel.volumes = next
       touchNovel(novel, new Date().toISOString())
     }
   }
@@ -674,7 +699,7 @@ export const useNovelStore = defineStore('novel', () => {
   }
 
   // 更新分卷
-  function updateVolume(novelId: string, volumeId: string, updates: Partial<Volume>) {
+  function updateVolume(novelId: string, volumeId: string, updates: Partial<Omit<Volume, 'stages'>>) {
     const novel = novels.value.find(n => n.id === novelId)
     if (!novel) return
     const volume = novel.volumes?.find(v => v.id === volumeId)
@@ -686,7 +711,11 @@ export const useNovelStore = defineStore('novel', () => {
     if (before !== after) {
       volume.versions = appendPlanningVersion(volume.versions, before, '编辑前版本', now)
     }
-    Object.assign(volume, updates)
+    if (next.estimatedChapters !== volume.estimatedChapters) {
+      const volumes = novel.volumes.map(item => item === volume ? { ...volume, ...updates } : { ...item })
+      remapStagesForVolumes(novel.volumes, volumes)
+      novel.volumes = volumes
+    } else Object.assign(volume, updates)
     touchNovel(novel, now)
   }
 
@@ -716,9 +745,9 @@ export const useNovelStore = defineStore('novel', () => {
     if (!novel || !novel.volumes) return
     const index = novel.volumes.findIndex(v => v.id === volumeId)
     if (index !== -1) {
-      novel.volumes.splice(index, 1)
-      // 重新排序
-      novel.volumes.forEach((v, i) => v.volumeIndex = i)
+      const volumes = novel.volumes.filter((_, i) => i !== index).map((volume, volumeIndex) => ({ ...volume, volumeIndex }))
+      remapStagesForVolumes(novel.volumes, volumes)
+      novel.volumes = volumes
       touchNovel(novel, new Date().toISOString())
     }
   }
@@ -735,6 +764,12 @@ export const useNovelStore = defineStore('novel', () => {
     const novel = getNovel(novelId)
     if (!novel) throw new Error('作品已不存在，请重新打开。')
     return captureDeletionBaseline(novel, chapterId, deletionWorkspaceBaseline(novelId))
+  }
+
+  /** 删除确认框用：只计算删除后会发生什么，不改任何数据。 */
+  function previewChapterDeletion(novelId: string, chapterId?: string): ChapterDeletionPreview {
+    return computeDeletionPreview(getNovel(novelId)!, useReconstructionWorkspaceStore().snapshotForPersistence(novelId), chapterId,
+      useKnowledgeStore().knowledgeBases)
   }
 
   async function commitChapterDeletion(novelId: string, chapterId: string | undefined, opening?: ChapterDeletionBaseline): Promise<boolean> {
@@ -760,6 +795,44 @@ export const useNovelStore = defineStore('novel', () => {
         if (!live) throw new Error('作品已不存在。')
         assertChapterDeletionBaseline(live, chapterId, baseline)
         if (deletionWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，删除未保存。')
+      })
+    } finally {
+      if (ownsGuard) deletingChapters.delete(novelId)
+    }
+  }
+
+  /** 恢复的快照比删除多记细纲候选和开篇检查：恢复会把它们的章号后移。 */
+  function restoreWorkspaceBaseline(novelId: string): string {
+    const workspace = useReconstructionWorkspaceStore()
+    return deletionWorkspaceBaseline(novelId) + JSON.stringify([workspace.getChapterOutlineCandidates(novelId), workspace.getOutlineOpeningChecks(novelId)])
+  }
+
+  /** 恢复确认框用：打开时记快照，确认时核对。 */
+  function captureChapterRestoreBaseline(novelId: string, archivedId: string): ChapterRestoreBaseline {
+    return captureRestoreBaseline(getNovel(novelId)!, archivedId, restoreWorkspaceBaseline(novelId))
+  }
+
+  function previewChapterRestore(novelId: string, archivedId: string): ChapterRestorePreview {
+    return computeRestorePreview(getNovel(novelId)!, useReconstructionWorkspaceStore().snapshotForPersistence(novelId), archivedId,
+      useKnowledgeStore().knowledgeBases)
+  }
+
+  /** 把「已删除章节」里的一章插回原位置；后面的章和细纲后移。保存失败时抛出，作品保持原样。 */
+  async function restoreArchivedChapter(novelId: string, archivedId: string, opening: ChapterRestoreBaseline): Promise<boolean> {
+    const baseline = { ...opening }
+    let ownsGuard = false
+    try {
+      return await useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
+        if (!aggregate.novel.archivedChapters?.some(chapter => chapter.id === archivedId)) return false
+        if (restoreWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，请重新打开恢复确认。')
+        const changed = restoreArchivedChapterWithImpact(aggregate, archivedId, baseline, new Date().toISOString(), generateId, useKnowledgeStore().knowledgeBases)
+        if (changed) {
+          deletingChapters.add(novelId); ownsGuard = true
+        }
+        return changed
+      }, changed => !changed, () => {
+        assertChapterRestoreBaseline(getNovel(novelId)!, archivedId, baseline)
+        if (restoreWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，恢复未保存。')
       })
     } finally {
       if (ownsGuard) deletingChapters.delete(novelId)
@@ -849,6 +922,13 @@ export const useNovelStore = defineStore('novel', () => {
       assertPlanningEditBaseline(aggregate.novel, expected)
       return editVolumeCollectionWithImpact(aggregate, captured, expected.volumes, new Date().toISOString(), generateId)
     }, changed => !changed)
+  }
+
+  async function saveVolumeStages(novelId: string, volumeId: string, stages: VolumeStage[]) {
+    const expectedVolumesJson = JSON.stringify(getNovel(novelId)!.volumes)
+    const captured = stages.map(stage => ({ ...stage }))
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate =>
+      commitVolumeStages(aggregate, volumeId, captured, expectedVolumesJson, new Date().toISOString()), changed => !changed)
   }
 
   async function updateVolumeWithImpact(novelId: string, volumeId: string, updates: Partial<Volume>, baseline = capturePlanningEditBaseline(novelId, volumeId)) {
@@ -1416,6 +1496,7 @@ export const useNovelStore = defineStore('novel', () => {
     updateStyleBinding,
     setWritingMode,
     setCover,
+    setCharacterFields,
     setChapterLengthPolicy,
     saveChapterLengthPolicy,
     setStatus,
@@ -1430,6 +1511,7 @@ export const useNovelStore = defineStore('novel', () => {
     getChapterRevisions,
     setVolumes,
     setVolumesWithImpact,
+    saveVolumeStages,
     setChapterPlanConfirmed,
     updateVolume,
     updateVolumeWithImpact,
@@ -1438,7 +1520,11 @@ export const useNovelStore = defineStore('novel', () => {
     deleteVolumeWithImpact,
     deleteChapter,
     captureChapterDeletionBaseline,
+    previewChapterDeletion,
     clearChapters,
+    captureChapterRestoreBaseline,
+    previewChapterRestore,
+    restoreArchivedChapter,
     addCharacter,
     updateCharacter,
     saveEntityDefinition,

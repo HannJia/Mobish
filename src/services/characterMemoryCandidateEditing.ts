@@ -6,12 +6,14 @@ import { assertRelationshipDimension, relationshipDimensionOptions } from './cha
 export function memoryCandidateFields(candidate: CandidateChange, value: Record<string, unknown>, characters: Character[]): CandidateField[] {
   const fields = candidateFields(candidate, value)
   if (candidate.type === 'knowledge') {
-    const options = characters.map(character => ({ value: character.id, label: character.name + ' [' + character.id + ']' }))
+    // 同名人物用出场章区分，不显示内部编号。
+    const options = characters.map(character => ({ value: character.id, label: character.name
+      + (characters.some(other => other !== character && other.name === character.name) ? '（第 ' + (character.firstAppearChapter + 1) + ' 章出场）' : '') }))
     return fields.map(field => field.key === 'fact' ? { ...field, readonly: false } : field.key === 'state'
       ? { ...field, options: field.options?.map(option => option.value === 'does_not_know' ? { ...option, label: '明确不知情' } : option) } : field).concat([
-      { key: 'subjectId', label: '命题主体（留空表示指代未确认）', kind: 'select', options },
-      { key: 'objectId', label: '命题对象（可选）', kind: 'select', options },
-      { key: 'scope', label: '条件、时间或适用范围（不明确可留空，独立保留）', kind: 'multiline' },
+      { key: 'subjectId', label: '说的是谁（还没确认可留空）', kind: 'select', options },
+      { key: 'objectId', label: '涉及谁（可选）', kind: 'select', options },
+      { key: 'scope', label: '条件、时间或适用范围（不明确可留空，先单独保留）', kind: 'multiline' },
     ])
   }
   if (candidate.type === 'relationship') return [...fields, { key: 'dimension', label: '关系维度', kind: 'select', required: true, options: [

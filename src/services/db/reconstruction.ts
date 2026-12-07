@@ -35,6 +35,8 @@ export function readReconstructionWorkspaceRows(novelId: string): Reconstruction
     .map(row => { const memory = parseValue<StoryMemoryRecord>(row.value); assertStoryMemoryRecord(memory, novelId); return memory })
   const impactReports = queryAll<ValueRow>('SELECT value FROM reconstruction_impact_reports WHERE novel_id = ? ORDER BY rowid ASC', [novelId])
     .map(row => { const report = parseValue<StoryImpactReport>(row.value); assertStoryImpactReport(report, novelId); return report })
+  const outlineRow = queryAll<ValueRow>('SELECT value FROM reconstruction_chapter_outlines WHERE novel_id = ?', [novelId])[0]
+  const outlines = outlineRow ? parseValue<Required<Pick<ReconstructionWorkspaceSnapshot, 'chapterOutlineCandidates' | 'outlineOpeningChecks'>>>(outlineRow.value) : undefined
   const draft = queryAll<ValueRow>('SELECT value FROM reconstruction_creation_drafts WHERE novel_id = ? ORDER BY rowid DESC', [novelId])[0]
   const candidates = queryAll<ValueRow>('SELECT value FROM reconstruction_candidates WHERE novel_id = ? ORDER BY rowid ASC', [novelId])
     .map(row => parseValue<CandidateChange>(row.value)).filter((value): value is CandidateChange => !!value)
@@ -51,6 +53,8 @@ export function readReconstructionWorkspaceRows(novelId: string): Reconstruction
     editorDrafts,
     storyMemories,
     ...(impactReports.length ? { impactReports } : {}),
+    ...(outlines?.chapterOutlineCandidates.length ? { chapterOutlineCandidates: outlines.chapterOutlineCandidates } : {}),
+    ...(outlines?.outlineOpeningChecks.length ? { outlineOpeningChecks: outlines.outlineOpeningChecks } : {}),
     creationDraft: draft ? parseValue<CreationDraft>(draft.value) : undefined,
     candidates,
     reviewFindings,
@@ -82,6 +86,14 @@ export function writeReconstructionWorkspaceRows(novelId: string, snapshot: Reco
       assertStoryImpactReport(report, novelId)
       execute('INSERT INTO reconstruction_impact_reports (id, novel_id, created_at, value) VALUES (?, ?, ?, ?)', [
         report.id, novelId, report.createdAt, JSON.stringify(report),
+      ])
+    }
+    execute('DELETE FROM reconstruction_chapter_outlines WHERE novel_id = ?', [novelId])
+    const chapterOutlineCandidates = snapshot.chapterOutlineCandidates || []
+    const outlineOpeningChecks = snapshot.outlineOpeningChecks || []
+    if (chapterOutlineCandidates.length || outlineOpeningChecks.length) {
+      execute('INSERT INTO reconstruction_chapter_outlines (novel_id, value) VALUES (?, ?)', [
+        novelId, JSON.stringify({ chapterOutlineCandidates, outlineOpeningChecks }),
       ])
     }
     execute('DELETE FROM reconstruction_creation_drafts WHERE novel_id = ?', [novelId])
@@ -138,6 +150,7 @@ export async function deleteReconstructionWorkspace(novelId: string): Promise<vo
     execute('DELETE FROM reconstruction_editor_drafts WHERE novel_id = ?', [novelId])
     execute('DELETE FROM reconstruction_story_memories WHERE novel_id = ?', [novelId])
     execute('DELETE FROM reconstruction_impact_reports WHERE novel_id = ?', [novelId])
+    execute('DELETE FROM reconstruction_chapter_outlines WHERE novel_id = ?', [novelId])
     execute('DELETE FROM reconstruction_creation_drafts WHERE novel_id = ?', [novelId])
     execute('DELETE FROM reconstruction_candidates WHERE novel_id = ?', [novelId])
     execute('DELETE FROM reconstruction_review_findings WHERE novel_id = ?', [novelId])

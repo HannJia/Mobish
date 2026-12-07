@@ -24,15 +24,16 @@
 
     <details v-if="novel?.archivedChapters?.length" class="paper-panel archived-chapters" aria-label="已删除章节">
       <summary>已删除章节（{{ novel.archivedChapters.length }}）</summary>
-      <p>保留删除时的正文和审校报告，供你查看；不计入当前作品字数。</p>
+      <p>保留删除时的正文和审校报告，不计入当前作品字数；可以恢复到原来的位置。</p>
       <div class="archived-chapter-links">
         <button v-for="chapter in novel.archivedChapters" :key="chapter.id" type="button" class="m-btn sm"
           :class="{ pri: selectedArchivedChapterId === chapter.id }" :aria-pressed="selectedArchivedChapterId === chapter.id"
           @click="selectedArchivedChapterId = chapter.id">{{ chapter.title || '未命名章节' }}</button>
       </div>
       <article v-if="selectedArchivedChapter">
-        <h3>{{ selectedArchivedChapter.title }}</h3>
-        <p>删除时为第 {{ selectedArchivedChapter.chapterIndex + 1 }} 章 · {{ selectedArchivedChapter.wordCount }} 字</p>
+        <div class="archived-head"><div><h3>{{ selectedArchivedChapter.title }}</h3>
+          <p>删除时为第 {{ selectedArchivedChapter.chapterIndex + 1 }} 章 · {{ selectedArchivedChapter.wordCount }} 字</p></div>
+          <button type="button" class="m-btn sm" :disabled="deletionSaving" :aria-busy="deletionSaving" @click="askChapterRestore(selectedArchivedChapter.id)"><V3Icon name="refresh" size="s" />恢复这一章</button></div>
         <pre>{{ selectedArchivedChapter.content }}</pre>
         <details v-if="selectedArchivedChapter.contentReview"><summary>删除时的审校报告（历史记录）</summary>
           <pre>{{ selectedArchivedChapter.contentReview }}</pre>
@@ -218,6 +219,7 @@ import { errorText } from '@/services/userFacingError'
 import { ref, computed, onMounted, nextTick, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from '@/v3/feedback'
+import { chapterDeletionContent, chapterRestoreContent } from './chapterDeletionText'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
@@ -232,7 +234,7 @@ import AutonomousDraftPanel from '@/components/AutonomousDraftPanel.vue'
 import { requestCoveredContentReview } from '@/services/chapterReview'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import type { ChapterReviewSubmission } from '@/services/chapterReviewTransactions'
-import type { ChapterDeletionBaseline } from '@/services/chapterDeletionTransactions'
+import type { ChapterDeletionBaseline, ChapterRestoreBaseline } from '@/services/chapterDeletionTransactions'
 import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { chapterBackgroundQueue } from '@/services/aiTaskQueue'
@@ -732,6 +734,36 @@ async function confirmChapterDeletion(chapterId?: string): Promise<boolean> {
   } finally { deletionSaving.value = false }
 }
 
+// 恢复和删除一样：打开确认框时记快照，确认时按快照恢复；保存失败时返回 false，确认框留着可以重试。
+function askChapterRestore(archivedId: string) {
+  if (deletionSaving.value) return
+  const preview = novelStore.previewChapterRestore(novelId.value, archivedId)
+  if (preview.blockingReason) {
+    dialog.warning({ title: '暂时不能恢复这一章', content: preview.blockingReason, positiveText: '知道了' })
+    return
+  }
+  const baseline: ChapterRestoreBaseline = novelStore.captureChapterRestoreBaseline(novelId.value, archivedId)
+  dialog.warning({
+    title: '恢复章节', content: chapterRestoreContent(preview), positiveText: '恢复', negativeText: '取消',
+    onPositiveClick: () => confirmChapterRestore(baseline, preview.chapter.number),
+  })
+}
+
+async function confirmChapterRestore(baseline: ChapterRestoreBaseline, number: number): Promise<boolean> {
+  if (deletionSaving.value || baseline.novelId !== novelId.value) return false
+  deletionSaving.value = true
+  try {
+    if (await novelStore.restoreArchivedChapter(baseline.novelId, baseline.archivedId, baseline)) {
+      selectedArchivedChapterId.value = ''
+      message.success(`已恢复为第 ${number} 章`)
+    } else message.info('这一章已经不在「已删除章节」里了')
+    return true
+  } catch (error) {
+    message.error(errorText(error, '章节恢复保存失败'))
+    return false
+  } finally { deletionSaving.value = false }
+}
+
 function removeChapter(chapterId: string) { return confirmChapterDeletion(chapterId) }
 function clearAllChapters() { return confirmChapterDeletion() }
 
@@ -739,13 +771,16 @@ function clearAllChapters() { return confirmChapterDeletion() }
 // 保存失败时返回 false，对话框保持打开，可以直接重试。
 function askChapterDeletion(chapterId?: string) {
   if (deletionSaving.value) return
+  const preview = novelStore.previewChapterDeletion(novelId.value, chapterId)
+  if (preview.blockingReason) {
+    dialog.warning({ title: chapterId ? '暂时不能删除这一章' : '暂时不能清空章节', content: preview.blockingReason, positiveText: '知道了' })
+    return
+  }
   captureDeletionDialog(true, chapterId)
-  const chapter = chapterId ? novel.value?.chapters.find(item => item.id === chapterId) : undefined
+  const chapter = chapterId ? novel.value!.chapters.find(item => item.id === chapterId)! : undefined
   dialog.warning({
     title: chapterId ? '删除章节' : '清空全部章节',
-    content: chapterId
-      ? `删除「${chapter ? chapterTitleForDisplay(chapter.title, chapter.chapterIndex) : '此章节'}」？正文会移至已删除章节保留，相关来源需要重新核对。`
-      : `清空全部 ${novel.value?.chapters.length ?? 0} 个章节？正文将移至已删除章节，相关来源需要重新核对。`,
+    content: chapterDeletionContent(preview, chapter ? `第 ${chapter.chapterIndex + 1} 章 ${chapterTitleForDisplay(chapter.title, chapter.chapterIndex, '未命名')}` : ''),
     positiveText: chapterId ? '删除' : '清空',
     negativeText: '取消',
     onPositiveClick: () => chapterId ? removeChapter(chapterId) : clearAllChapters(),
@@ -1196,5 +1231,7 @@ async function batchReviewChapters() {
 }
 .archived-chapters { margin-bottom: 16px; padding: 16px; }
 .archived-chapter-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.archived-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.archived-head .m-btn { flex: none; }
 .archived-chapters pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 60vh; overflow: auto; }
 </style>

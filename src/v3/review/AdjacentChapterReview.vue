@@ -14,8 +14,8 @@
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="reviewedVersion === pairVersion && !findings.length" role="status">本次读取的章尾和章首未发现可证实的衔接矛盾。</p>
     <article v-for="finding in findings" :key="finding.id" class="continuity-finding">
-      <h3>{{ finding.title }}</h3>
-      <p>{{ finding.explanation }}</p>
+      <h3>{{ plainFindingTitle(finding.title) }}</h3>
+      <p>{{ stripEmphasis(finding.explanation) }}</p>
       <div class="source-pair">
         <div v-for="(source, index) in finding.evidence" :key="source.id">
           <b>{{ index === 0 ? '前章结尾' : '后章开头' }}</b>
@@ -38,6 +38,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { Chapter, Novel } from '@/types/novel'
 import type { ReviewFinding } from '@/types/reconstruction'
+import { plainFindingTitle, stripEmphasis } from '@/services/reconstructionFindings'
 import type { ModelConfig } from '@/stores/config'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { adjacentChapterPairs, adjacentSourcesCurrent, isAdjacentFinding, reviewAdjacentChapters } from '@/services/chapterContinuity'

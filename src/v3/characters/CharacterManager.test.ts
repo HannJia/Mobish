@@ -20,6 +20,7 @@ const { route, notify, push } = vi.hoisted(() => ({
 }))
 vi.mock('vue-router', () => ({ useRoute: () => reactive(route), useRouter: () => ({ push }) }))
 vi.mock('@/services/ai', () => ({ callAI: vi.fn() }))
+vi.mock('@/utils/squareAvatar', () => ({ squareAvatar: vi.fn(async () => 'data:image/webp;base64,AAAA') }))
 vi.mock('@/v3/feedback', async original => ({ ...await original<object>(), useMessage: () => notify, useDialog: () => ({ warning: vi.fn() }) }))
 const paint = { clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
   fillText: vi.fn(), arc: vi.fn(), fill: vi.fn(), fillRect: vi.fn(), measureText: () => ({ width: 50 }) }
@@ -112,6 +113,24 @@ describe('character relationship workflow', () => {
     expect(projected).toContain('阵营：宿敌')
     expect(projected).not.toMatch(/｜信任：(?:信任|怀疑)/)
     expect(wrapper.text()).toContain('关系待核对')
+    wrapper.unmount()
+  })
+  it('shows confirmed knowledge as a full-width card in author words, without internal ids', async () => {
+    const { book, store, a, wrapper } = await setup()
+    const chapter = store.addChapter(book.id, { title: '旧信', content: '甲怀疑乙藏着那封信。' })!
+    const candidate = buildChapterAnalysisCandidates(book, chapter, buildAnalysisSourceVersionId(chapter.content), {
+      knowledgeChanges: [{ characterId: a.id, fact: '乙藏着那封信', state: 'suspects', learnedFrom: '看见乙收起信封', evidence: chapter.content }] })[0]
+    candidate.status = 'accepted'
+    useReconstructionWorkspaceStore().recordCanonMutation(book.id, applyCandidateChangeToCanon(book, candidate, '2026-10-30T00:00:00.000Z').record)
+    ;(wrapper.vm as any).selectChar(a); await flushPromises()
+    const section = wrapper.get('[aria-label="人物认知事实卡"]')
+    expect(section.classes()).toContain('detail-field--block')
+    const card = section.get('.memory-fact-card')
+    expect(card.get('.knowledge-pill').text()).toBe('怀疑')
+    expect(card.get('.memory-fact-line strong').text()).toBe('乙藏着那封信')
+    expect(card.text()).toContain('获知途径：看见乙收起信封')
+    expect(card.text()).toContain('甲怀疑乙藏着那封信。')
+    expect(card.text()).not.toMatch(/命题ID|主体ID|对象ID|当前等价身份|proposition:/)
     wrapper.unmount()
   })
   it('queues evidence-bound scan candidates without turning AI output into author definitions', async () => {
@@ -228,6 +247,91 @@ describe('character relationship workflow', () => {
     expect(vm.showAddModal).toBe(true)
     expect(vm.saveError).toBe('模拟保存失败')
     expect(vm.savingEdit).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('explains the automatic avatar and saves gender and importance without invalidating reviews', async () => {
+    const { store, book, a, wrapper } = await setup()
+    const vm = wrapper.vm as any
+    vm.editChar(a)
+    await flushPromises()
+    expect(wrapper.get('.avatar-why').text()).toContain('看不出性别')
+    expect(wrapper.get('.avatar-hint').text()).toContain('性别')
+    await wrapper.get('[aria-label="性别"]').findAll('button')[1].trigger('click')
+    await wrapper.get('[aria-label="算不算重要人物"]').findAll('button')[1].trigger('click')
+    expect(wrapper.get('.avatar-why').text()).toContain('现代 · 女')
+    expect(wrapper.get('.avatar-why').text()).toContain('你标为重要人物')
+    expect(wrapper.find('.avatar-hint').exists()).toBe(false)
+    const revisions = store.getNovel(book.id)!.characters.find(item => item.id === a.id)!.provenance?.revisions.length
+    await vm.saveChar()
+    const saved = store.getNovel(book.id)!.characters.find(item => item.id === a.id)!
+    expect(saved).toMatchObject({ gender: 'female', important: true, identity: '工人' })
+    expect(saved.provenance?.revisions.length).toBe(revisions)
+    wrapper.unmount()
+  })
+
+  it('saves an uploaded picture and custom field values, then turns the picture off, without author revisions', async () => {
+    const { store, book, a, wrapper } = await setup()
+    const vm = wrapper.vm as any
+    const current = () => store.getNovel(book.id)!.characters.find(item => item.id === a.id)!
+    await store.setCharacterFields(book.id, { order: ['aliases', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: [], custom: [{ id: 'job', label: '职业', multiline: false }] })
+    vm.editChar(current())
+    await flushPromises()
+    expect(wrapper.get('.char-fields').html()).toContain('label="职业"')
+    const modes = () => wrapper.get('[aria-label="头像"]').findAll('button')
+    expect(modes().map(item => item.text())).toEqual(['自动匹配', '内置水墨', '上传图片', '不使用'])
+    await modes()[2].trigger('click')
+    expect(wrapper.get('.avatar-blank').text()).toBe('还没选图')
+    const file = wrapper.get('.avatar-file')
+    Object.defineProperty(file.element, 'files', { configurable: true, value: [new Blob(['x'])] })
+    await file.trigger('change')
+    await flushPromises()
+    expect(vm.form.avatarImage).toBe('data:image/webp;base64,AAAA')
+    vm.form.customFields.job = '  书吏 '
+    const revisions = current().provenance?.revisions.length
+    await vm.saveChar()
+    expect(current()).toMatchObject({ avatarImage: 'data:image/webp;base64,AAAA', customFields: { job: '书吏' } })
+    expect(current().avatarId).toBeUndefined()
+    expect(current().provenance?.revisions.length).toBe(revisions)
+
+    vm.editChar(current())
+    await flushPromises()
+    expect(vm.form.avatarMode).toBe('upload')
+    await modes()[3].trigger('click')
+    expect(wrapper.get('.avatar-blank').text()).toBe('不显示头像')
+    await vm.saveChar()
+    expect(current().avatarOff).toBe(true)
+    expect(current()).not.toHaveProperty('avatarImage', expect.anything())
+    vm.selectChar(current())
+    await flushPromises()
+    expect(wrapper.get('.character-detail').text()).toContain('书吏')
+    expect(wrapper.get('.character-detail').find('character-avatar-stub').exists()).toBe(false)
+    expect(wrapper.findAll('.char-card').find(card => card.text().includes('甲'))!.find('character-avatar-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('follows the 资料栏: hidden fields and avatars leave the list, detail and form', async () => {
+    const { store, book, a, wrapper, button } = await setup()
+    const vm = wrapper.vm as any
+    await store.setCharacterFields(book.id, { order: ['identity', 'aliases', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: ['identity', 'description'], custom: [], hideAvatars: true })
+    await flushPromises()
+    expect(wrapper.find('.char-identity').exists()).toBe(false)
+    expect(wrapper.find('.char-grid character-avatar-stub').exists()).toBe(false)
+    vm.selectChar(a)
+    await flushPromises()
+    expect(wrapper.findAll('.character-detail .detail-field label').slice(0, 6).map(label => label.text())).toEqual(['性别', '别称', '性格', '实力', '阵营', '状态'])
+    vm.editChar(a)
+    await flushPromises()
+    const form = wrapper.get('.char-fields').html()
+    expect(form).not.toContain('label="身份"')
+    expect(form).toContain('label="别称（逗号分隔）"')
+    expect(wrapper.get('.avatar-preview').text()).toContain('本书已在「资料栏」里关掉人物头像')
+    expect(vm.form.identity).toBe('工人')
+    vm.showAddModal = false
+    await button('资料栏').trigger('click')
+    expect(wrapper.find('character-fields-panel-stub').exists()).toBe(true)
     wrapper.unmount()
   })
 

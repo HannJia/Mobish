@@ -14,8 +14,8 @@ const validationModules = [
   'reconstructionBackupValidation', 'selectionRevision', 'selectionRevisionMetadata', 'projectBackupValidation',
   'entityProvenanceValidation', 'entityProvenanceTypes', 'storyTimeTypes', 'knowledgeSummaryCoverage', 'storyMemory',
   'storyImpactValidation', 'reconstructionCandidates', 'creationDraft', 'characterMemoryIdentity',
-  'characterMemoryValidation', 'planningRecovery', 'planningRecoveryValidation', 'editorRecoveryValidation',
-  'creationEntryInput', 'storyContract', 'aiJson',
+  'characterMemoryValidation', 'characterFields', 'planningRecovery', 'planningRecoveryValidation', 'editorRecoveryValidation',
+  'creationEntryInput', 'storyContract', 'aiJson', 'volumeStages', 'volumeParsing',
 ]
 for (const name of validationModules) {
   const input = name === 'entityProvenanceTypes' ? path.join('types', 'entityProvenance.ts')

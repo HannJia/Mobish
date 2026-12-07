@@ -20,6 +20,7 @@ describe('character memory history view', () => {
     await wrapper.get('select[aria-label="回看章节"]').setValue(novel.chapters[0].id)
     expect(wrapper.find('ul').text()).toContain('错误信念')
     expect(wrapper.find('ul').text()).not.toContain('获知途径')
+    expect(wrapper.text()).not.toMatch(/命题ID|主体ID|对象ID|当前等价身份|proposition:/)
     expect(wrapper.text()).not.toContain('书信')
     expect(wrapper.get('blockquote').text()).toBe('林澈以为城主已经死了。')
     expect(wrapper.find('a').text()).toBe('打开来源章节')

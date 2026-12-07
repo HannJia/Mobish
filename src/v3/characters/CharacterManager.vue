@@ -7,12 +7,14 @@
         <p class="page-subtitle">编辑人物设定本身；想看某一章时人物知道什么、处于什么状态，去典籍的“人物状态”。</p>
       </div>
       <div class="header-actions">
+        <button type="button" class="m-btn" :aria-expanded="showFieldsPanel" @click="showFieldsPanel = !showFieldsPanel"><V3Icon name="sliders" size="s" />资料栏</button>
         <button type="button" class="m-btn zhu" :disabled="savingEdit" @click="startNewCharacter"><V3Icon name="plus" size="s" />手动添加</button>
         <button type="button" class="m-btn" :aria-busy="scanning" :disabled="scanning || relationshipScanning || characterScanSaving || !!characterScanResult" @click="aiScanCharacters">AI 扫描角色</button>
         <button v-if="scanning || relationshipScanning" type="button" class="m-btn" @click="cancelAnalysis">停止</button>
         <button type="button" class="m-btn" :aria-busy="relationshipScanning" :disabled="characters.length < 2 || scanning" @click="showRelationshipScan = true">补全关系</button>
       </div>
     </div>
+    <CharacterFieldsPanel v-if="showFieldsPanel && novel" :novel="novel" @close="showFieldsPanel = false" />
 
     <EditorRecoveryPicker :drafts="recoverableDrafts" :busy="recoveryBusy || savingEdit || scanning || relationshipScanning"
       :conflict="recoveryConflict" @restore="restoreEditorInput" @discard="discardEditorInput" />
@@ -86,24 +88,24 @@
         class="char-card paper-panel"
         tabindex="0"
         role="button"
-        :aria-label="`${char.name}，${char.identity || '未知身份'}`"
+        :aria-label="visible('identity') ? `${char.name}，${char.identity || '未知身份'}` : char.name"
         @click="selectChar(char)"
         @keydown.enter="selectChar(char)"
         @keydown.space.prevent="selectChar(char)"
-        :class="{ 'char-card--selected': selectedId === char.id }"
+        :class="{ 'char-card--selected': selectedId === char.id, 'char-card--plain': !showAvatars }"
       >
-        <CharacterAvatar :character="char" :size="96" :era="inferredEra" />
+        <CharacterAvatar v-if="showAvatars && avatars.get(char.id)?.avatar" :character="char" :avatar="avatars.get(char.id)!.avatar" :size="96" />
         <div class="char-info">
           <h3 class="char-name">{{ char.name }}</h3>
-          <span class="char-identity">{{ char.identity || '未知身份' }}</span>
+          <span v-if="visible('identity')" class="char-identity">{{ char.identity || '未知身份' }}</span>
           <span class="char-status" :class="`status-${char.status}`">{{ char.status }}</span>
         </div>
-        <div class="char-tags" v-if="char.faction || char.powerLevel">
-          <span class="char-tag" v-if="char.faction">{{ char.faction }}</span>
-          <span class="char-tag" v-if="char.powerLevel">{{ char.powerLevel }}</span>
+        <div class="char-tags" v-if="visible('faction') && char.faction || visible('powerLevel') && char.powerLevel">
+          <span class="char-tag" v-if="visible('faction') && char.faction">{{ char.faction }}</span>
+          <span class="char-tag" v-if="visible('powerLevel') && char.powerLevel">{{ char.powerLevel }}</span>
         </div>
         <span v-if="entityIssueIds.has(char.id)" class="entity-source-alert">资料待核对</span>
-        <p v-if="char.description" class="char-description">{{ char.description }}</p>
+        <p v-if="visible('description') && char.description" class="char-description">{{ char.description }}</p>
       </div>
     </div>
 
@@ -139,35 +141,11 @@
         <template v-if="selectedChar">
           <div class="detail-panel">
             <p v-if="entityIssueIds.has(selectedChar.id)" class="entity-source-alert" role="alert">部分字段的来源已变化，核对前 AI 不使用这些字段。</p>
-            <CharacterAvatar :character="selectedChar" :size="88" :era="inferredEra" style="margin: 0 auto 12px;" />
+            <CharacterAvatar v-if="showAvatars && avatars.get(selectedChar.id)?.avatar" :character="selectedChar" :avatar="avatars.get(selectedChar.id)!.avatar" :size="88" style="margin: 0 auto 12px;" />
 
-            <div class="detail-field">
-              <label>别称</label>
-              <p>{{ selectedChar.aliases.join('、') || '无' }}</p>
-            </div>
-            <div class="detail-field">
-              <label>身份</label>
-              <p>{{ selectedChar.identity || '未设定' }}</p>
-            </div>
-            <div class="detail-field">
-              <label>性格</label>
-              <p>{{ selectedChar.personality || '未设定' }}</p>
-            </div>
-            <div class="detail-field">
-              <label>实力</label>
-              <p>{{ selectedChar.powerLevel || '未设定' }}</p>
-            </div>
-            <div class="detail-field">
-              <label>阵营</label>
-              <p>{{ selectedChar.faction || '未设定' }}</p>
-            </div>
-            <div class="detail-field">
-              <label>状态</label>
-              <p>{{ selectedChar.status }}</p>
-            </div>
-            <div class="detail-field" v-if="selectedChar.description">
-              <label>详细描述</label>
-              <p>{{ selectedChar.description }}</p>
+            <div v-for="row in detailRows" :key="row.key" class="detail-field">
+              <label>{{ row.label }}</label>
+              <p :class="{ multi: row.multi }">{{ row.value }}</p>
             </div>
             <div class="detail-field" v-if="selectedRelations.length > 0 && !characterHistoryLoading && !characterHistoryError">
               <label>人物关系</label>
@@ -194,11 +172,16 @@
               <p v-else>暂无已确认变化，请在章节分析中核对并确认角色候选。</p>
             </div>
 
-            <section class="detail-field" aria-label="人物认知事实卡">
+            <section class="detail-field detail-field--block" aria-label="人物认知事实卡">
               <label>人物认知 · 所选章节结束时</label>
               <p>角色知道、怀疑、明确不知情和误信均为角色态度，不自动代表客观事实。相似文字不自动归并。</p>
               <article v-for="state in selectedKnowledge" :key="state.id" class="memory-fact-card">
-                <strong>{{ describeCharacterState(novel!, { kind: 'knowledge', after: state }) }}</strong>
+                <div class="memory-fact-line">
+                  <span class="knowledge-pill" :class="state.state">{{ knowledgeStateLabels[state.state] }}</span>
+                  <strong>{{ state.fact }}</strong>
+                  <small class="m-num">第 {{ state.knownSinceChapter + 1 }} 章起</small>
+                </div>
+                <p v-for="note in knowledgeStateNotes(state)" :key="note" class="memory-fact-note">{{ note }}</p>
                 <blockquote v-for="ref in state.evidence" :key="ref.id">{{ ref.quote }}</blockquote>
                 <button v-for="ref in state.evidence" :key="'source-' + ref.id" type="button" class="m-link" @click="openSourceChapter(ref.sourceId)">查看来源章节</button>
               </article>
@@ -235,37 +218,81 @@
         <div class="char-form-field">
         <V3Field label="姓名 *"><V3Input v-model:value="form.name" placeholder="角色姓名" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <!-- 内置栏按本书「资料栏」的顺序排，隐藏的栏不显示（内容保留）；性别跟在身份后面，自定义栏排最后 -->
+        <template v-for="key in fieldSettings.order" :key="key">
+        <div v-if="key === 'aliases' && visible(key)" class="char-form-field">
         <V3Field label="别称（逗号分隔）"><V3Input v-model:value="form.aliasesText" placeholder="如：林少侠, 小林" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'identity' && visible(key)" class="char-form-field">
         <V3Field label="身份"><V3Input v-model:value="form.identity" placeholder="如：天衍宗外门弟子" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'personality' && visible(key)" class="char-form-field">
         <V3Field label="性格"><V3Input v-model:value="form.personality" placeholder="如：沉稳内敛，心思缜密" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'powerLevel' && visible(key)" class="char-form-field">
         <V3Field label="实力"><V3Input v-model:value="form.powerLevel" placeholder="如：炼气一层" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'faction' && visible(key)" class="char-form-field">
         <V3Field label="阵营"><V3Input v-model:value="form.faction" placeholder="如：天衍宗" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'status'" class="char-form-field">
         <V3Field label="状态"><V3Select v-model:value="form.status" :options="statusOptions" /></V3Field>
         </div>
-        <div class="char-form-field">
+        <div v-else-if="key === 'description' && visible(key)" class="char-form-field wide">
         <V3Field label="描述"><V3Input v-model:value="form.description" type="textarea" :rows="3" placeholder="角色详细描述" /></V3Field>
+        </div>
+        <div v-if="key === 'identity'" class="char-form-field">
+        <div class="m-field"><span class="m-field-l">性别<small class="field-note">配头像用，也会告诉 AI</small></span>
+          <div class="m-seg" role="group" aria-label="性别">
+            <button v-for="option in genderOptions" :key="option.value" type="button" :class="{ on: form.gender === option.value }"
+              :aria-pressed="form.gender === option.value" @click="form.gender = option.value">{{ option.label }}</button>
+          </div></div>
+        </div>
+        </template>
+        <div v-for="field in fieldSettings.custom" :key="field.id" class="char-form-field" :class="{ wide: field.multiline }">
+        <V3Field :label="field.label"><V3Input :value="form.customFields[field.id] ?? ''" :type="field.multiline ? 'textarea' : 'text'" :rows="3"
+          :maxlength="CUSTOM_FIELD_VALUE_MAX" @update:value="value => form.customFields[field.id] = value" /></V3Field>
         </div>
         </div>
           <div class="avatar-preview">
             <div class="avatar-preview-box">
-              <CharacterAvatar :character="formCharacter" :size="96" :era="inferredEra" />
-              <div v-if="selectedAvatar" class="avatar-preview-label">{{ selectedAvatar.label }}</div>
+              <CharacterAvatar v-if="formPreview" :character="formCharacter" :avatar="formPreview" :size="96" />
+              <span v-else class="avatar-blank">{{ form.avatarMode === 'none' ? '不显示头像' : '还没选图' }}</span>
+              <div class="avatar-preview-label">{{ formPreview?.label || (form.avatarMode === 'none' ? '只留名字' : '上传图片') }}</div>
             </div>
-            <button type="button" class="m-btn sm" @click="form.avatarId = ''">自动匹配</button>
+            <div class="m-seg" role="group" aria-label="头像">
+              <button v-for="option in avatarModeOptions" :key="option.value" type="button" :class="{ on: form.avatarMode === option.value }"
+                :aria-pressed="form.avatarMode === option.value" @click="setAvatarMode(option.value)">{{ option.label }}</button>
+            </div>
+            <p v-if="avatarsHidden" class="avatar-hint">本书已在「资料栏」里关掉人物头像，这里选的头像要重新打开后才显示。</p>
           </div>
         </div>
-        <div class="avatar-picker"><h3>内置水墨头像</h3><p class="avatar-help">按时代、性别与身份挑选，保存后应用到角色。</p>
+        <div class="avatar-picker">
+          <section v-if="form.avatarMode === 'auto'" class="avatar-auto" aria-label="自动匹配的头像">
+            <h3>自动匹配</h3>
+            <p class="avatar-help">重要人物按性别、年纪、身份配专属头像，同一本书里尽量不和别人重复；其余配角用通用头像，只分男女。改了身份或性别，头像会跟着换；想固定某一张，选「内置水墨」。</p>
+            <p class="avatar-why"><b>这次的判断</b><span>{{ formMatch.why }}</span><span>选了「{{ formMatch.avatar?.label }}」</span></p>
+            <p v-if="formMatch.hint" class="avatar-hint">{{ formMatch.hint }}</p>
+            <div class="avatar-rank"><span>算不算重要人物</span>
+              <div class="m-seg" role="group" aria-label="算不算重要人物">
+                <button v-for="option in importanceOptions" :key="option.value" type="button" :class="{ on: form.important === option.value }"
+                  :aria-pressed="form.important === option.value" @click="form.important = option.value">{{ option.label }}</button>
+              </div></div>
+          </section>
+          <section v-else-if="form.avatarMode === 'upload'" class="avatar-upload" aria-label="上传头像">
+            <h3>上传图片</h3>
+            <p class="avatar-help">从本机选一张图，自动裁成方形、压成小图后保存，随作品备份和云同步。</p>
+            <label class="avatar-drop">
+              <input type="file" accept="image/jpeg,image/png,image/webp" class="avatar-file" @change="onAvatarFile" />
+              <V3Icon name="image" /><span>{{ form.avatarImage ? '换一张图' : '选择图片' }}</span><small>支持 JPG、PNG、WebP</small>
+            </label>
+          </section>
+          <section v-else-if="form.avatarMode === 'none'" class="avatar-upload" aria-label="不使用头像">
+            <h3>不使用头像</h3>
+            <p class="avatar-help">这个人物不显示图，列表和详情里只留名字。想让全书人物都不显示头像，在人物资料页右上角「资料栏」里关掉「本书人物显示头像」。</p>
+          </section>
+          <template v-else>
+          <h3>内置水墨头像</h3><p class="avatar-help">按时代、性别与身份挑选，保存后固定用这一张。</p>
           <div class="avatar-filters">
             <div v-for="group in avatarFilterGroups" :key="group.label" class="m-seg" role="group" :aria-label="group.label">
               <button v-for="option in group.options" :key="option.value" type="button" :class="{ on: group.model.value === option.value }"
@@ -284,15 +311,16 @@
               :aria-pressed="form.avatarId === av.id"
               @click="form.avatarId = av.id"
             >
-              <CharacterAvatar :character="{ id: 'tile', name: av.label, identity: av.role, avatarId: av.id, avatarColor: 'var(--dai)' }" :size="64" :era="av.era" /><span class="avatar-tile-label">{{ av.label }}</span>
+              <CharacterAvatar :character="{ name: av.label, avatarColor: 'var(--dai)' }" :avatar="av" :size="64" /><span class="avatar-tile-label">{{ av.label }}</span>
             </button>
           </div>
           <div class="avatar-count">显示 {{ filteredAvatars.length }} / {{ characterAvatars.length }} 个头像</div>
+          </template>
         </div>
         <p v-if="editingId" class="entity-source-note">保存当前表单中填写的字段后，会作为作者全局设定写入并覆盖角色对应设定。</p>
         <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
         <section class="char-relationships"><label>基础人物关系</label><p>作为故事的基础设定。章节中确认的变化按发生位置覆盖这些关系；移除基础关系不会删除章节变化历史。</p>
-        <p>保存设定后，全书 {{ novel?.chapters.filter(chapter => chapter.content.trim()).length || 0 }} 个已写章节的旧审校将失效，需要重新审校。</p>
+        <p>保存设定后，全书 {{ novel?.chapters.filter(chapter => chapter.content.trim()).length || 0 }} 个已写章节的旧审校将失效，需要重新审校；只改头像或「算不算重要人物」不影响审校；性别和自定义栏会发给 AI，改了以后，涉及这个人物的章节要重新审校。</p>
         <div v-for="(relation, index) in form.relationships" :key="index" class="relationship-form-row">
           <V3Select v-model:value="relation.targetId" :options="relationTargetOptions" placeholder="关联角色" aria-label="关联角色" />
           <V3Select v-model:value="relation.dimension" :options="dimensionOptions" placeholder="关系维度" aria-label="关系维度" />
@@ -352,11 +380,15 @@ import { callAI } from '@/services/ai'
 import { parseAiJsonArray } from '@/utils/aiJson'
 import type { Character } from '@/types/novel'
 import CharacterAvatar from '@/components/CharacterAvatar.vue'
+import CharacterFieldsPanel from './CharacterFieldsPanel.vue'
+import { CHARACTER_FIELDS, CUSTOM_FIELD_VALUE_MAX, characterFieldSettings } from '@/services/characterFields'
+import { squareAvatar } from '@/utils/squareAvatar'
+import type { CharacterFieldKey, HideableCharacterFieldKey } from '@/types/novel'
 import EntitySourceHistory from '@/components/EntitySourceHistory.vue'
 import StoryImpactHistory from '@/components/StoryImpactHistory.vue'
 import { projectCanonicalEntities } from '@/services/entityProvenance'
 import { getRelationshipProjection } from '@/services/relationshipProjection'
-import { describeCharacterState, getCharacterStateSnapshot } from '@/services/reconstructionCharacterState'
+import { getCharacterStateSnapshot, knowledgeStateLabels, knowledgeStateNotes } from '@/services/reconstructionCharacterState'
 import { assertRelationshipDimension, relationshipDimension, relationshipDimensionOptions } from '@/services/characterMemoryIdentity'
 import { requestRelationshipCandidates } from '@/services/relationshipExtraction'
 import type { CandidateChange } from '@/types/reconstruction'
@@ -364,7 +396,7 @@ import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates } from '@/
 import { captureCharacterScanBaseline, characterScanChapters } from '@/services/characterScanTransactions'
 import { assertStructuredOutputComplete } from '@/services/aiDiagnostics'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
-import { characterAvatars, resolveCharacterAvatar, inferAvatarEra } from '@/data/characterAvatars'
+import { characterAvatars, genericAvatars, matchBookAvatars, novelAvatarEra, type AvatarMatch } from '@/data/characterAvatars'
 import type { CharacterAvatarEra, CharacterAvatarGender } from '@/data/characterAvatars'
 import charactersArt from '@/assets/v3/empty/characters.webp'
 
@@ -399,6 +431,12 @@ const novel = computed(() => novelStore.getNovel(novelId.value))
 watch(novelId, () => { void loadCharacterHistory() }, { immediate: true })
 const characters = computed(() => novel.value?.characters || [])
 const entityIssueIds = computed(() => new Set(novel.value ? projectCanonicalEntities(novel.value).issues.filter(issue => issue.entityType === 'character').map(issue => issue.entityId) : []))
+
+// 本书「资料栏」：内置栏的顺序和隐藏、自定义栏、头像开关
+const showFieldsPanel = ref(false)
+const fieldSettings = computed(() => characterFieldSettings(novel.value?.settings))
+const visible = (key: CharacterFieldKey) => !fieldSettings.value.hidden.includes(key as HideableCharacterFieldKey)
+const showAvatars = computed(() => !fieldSettings.value.hideAvatars)
 
 const searchText = ref('')
 const statusFilter = ref<string | null>(null)
@@ -491,7 +529,17 @@ const form = ref({
   description: '',
   relationships: [] as Array<Character['relationships'][number] & { dimension: string; dimensionName?: string }>,
   avatarId: '' as string,
+  gender: '' as '' | 'male' | 'female',
+  important: '' as '' | 'yes' | 'no',
+  avatarMode: 'auto' as AvatarMode,
+  avatarImage: '',
+  customFields: {} as Record<string, string>,
 })
+type AvatarMode = NonNullable<CharacterEditorPayload['avatarMode']>
+const avatarModeOptions = [{ label: '自动匹配', value: 'auto' }, { label: '内置水墨', value: 'builtin' }, { label: '上传图片', value: 'upload' }, { label: '不使用', value: 'none' }] as const
+const genderLabels = { male: '男', female: '女' }
+const genderOptions = [{ label: '男', value: 'male' }, { label: '女', value: 'female' }, { label: '不填', value: '' }] as const
+const importanceOptions = [{ label: '自动判断', value: '' }, { label: '重要人物', value: 'yes' }, { label: '普通配角', value: 'no' }] as const
 
 function captureCharacterForm(): CharacterEditorPayload {
   return { ...form.value, relationships: form.value.relationships.map(row => ({
@@ -563,7 +611,9 @@ function restoreEditorInput(draft: EditorDraft) {
     if (draft.kind === 'character-form') {
       resetForm()
       const payload = JSON.parse(JSON.stringify(draft.payload)) as CharacterEditorPayload
-      form.value = { ...payload, status: payload.status as Character['status'] }
+      // 旧草稿没有性别、重要人物、头像方式和自定义栏，按「不填」「自动判断」、选过内置头像算「内置水墨」显示
+      form.value = { ...payload, status: payload.status as Character['status'], gender: payload.gender ?? '', important: payload.important ?? '',
+        avatarMode: payload.avatarMode ?? (payload.avatarId ? 'builtin' : 'auto'), avatarImage: payload.avatarImage ?? '', customFields: payload.customFields ?? {} }
       editingId.value = draft.targetId || ''
       editBaseline.value = draft.openedBaseline
       formSession.value = session
@@ -607,19 +657,43 @@ async function discardCurrentScan(kind: 'character' | 'relationship') {
   } catch (error) { msg.error(errorText(error, String(error))) }
 }
 
+// 编辑弹窗里正在填的人物：自动头像按它和整本书一起算，不用等保存
 const formCharacter = computed(() => ({
   id: editingId.value || 'preview',
   name: form.value.name || '预览',
   identity: form.value.identity,
-  avatarId: form.value.avatarId || undefined,
+  description: form.value.description,
+  aliases: form.value.aliasesText.split(/[,，、]/).map(name => name.trim()).filter(Boolean),
+  firstAppearChapter: characters.value.find(character => character.id === editingId.value)?.firstAppearChapter,
+  avatarId: form.value.avatarMode === 'builtin' ? form.value.avatarId || undefined : undefined,
+  avatarImage: form.value.avatarMode === 'upload' ? form.value.avatarImage || undefined : undefined,
+  avatarOff: form.value.avatarMode === 'none' || undefined,
   avatarColor: 'var(--dai)',
+  gender: form.value.gender || undefined,
+  important: form.value.important ? form.value.important === 'yes' : undefined,
 }))
 
-const inferredEra = computed<CharacterAvatarEra>(() => {
-  if (!novel.value) return 'ancient'
-  const worldText = [novel.value.genre, novel.value.subGenre, novel.value.genreLabel, novel.value.settings?.worldBuilding?.worldType].filter(Boolean).join(' ')
-  return inferAvatarEra(worldText)
-})
+const inferredEra = computed<CharacterAvatarEra>(() => novel.value ? novelAvatarEra(novel.value) : 'ancient')
+// 整本书一起配头像：重要人物尽量不撞脸，其余配角用通用头像
+const avatars = computed(() => novel.value ? matchBookAvatars(novel.value, inferredEra.value) : new Map<string, AvatarMatch>())
+const formMatch = computed(() => matchBookAvatars(novel.value!, inferredEra.value, formCharacter.value).get(formCharacter.value.id)!)
+// 选了「上传图片」还没选图时不显示自动配的那张
+const formPreview = computed(() => form.value.avatarMode === 'upload' && !form.value.avatarImage ? undefined : formMatch.value.avatar)
+const avatarsHidden = computed(() => !showAvatars.value)
+function setAvatarMode(mode: AvatarMode) {
+  // 从自动匹配换到内置水墨时，先选中自动配的那张，直接保存也不会变脸
+  const current = formMatch.value.avatar
+  if (mode === 'builtin' && !form.value.avatarId && characterAvatars.some(avatar => avatar.id === current?.id)) form.value.avatarId = current!.id
+  form.value.avatarMode = mode
+}
+async function onAvatarFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try { form.value.avatarImage = await squareAvatar(file) }
+  catch { msg.error('这张图打不开，换一张 JPG、PNG 或 WebP 试试') }
+}
 
 const filteredAvatars = computed(() => {
   let list = characterAvatars
@@ -629,11 +703,6 @@ const filteredAvatars = computed(() => {
   else if (avatarFilterCategory.value === 'profession') list = list.filter(av => !['heroine', 'protagonist', 'villain', 'support'].includes(av.category))
   else if (avatarFilterCategory.value) list = list.filter(av => av.category === avatarFilterCategory.value)
   return list
-})
-
-const selectedAvatar = computed(() => {
-  if (!form.value.avatarId) return null
-  return characterAvatars.find(av => av.id === form.value.avatarId) || null
 })
 
 const filteredChars = computed(() => {
@@ -652,6 +721,27 @@ const filteredChars = computed(() => {
 })
 
 const selectedChar = computed(() => characters.value.find(c => c.id === selectedId.value))
+// 详情：内置栏按资料栏的顺序，隐藏的不显示；性别跟在身份后面；自定义栏有内容才显示
+const detailRows = computed(() => {
+  const char = selectedChar.value
+  if (!char) return []
+  const rows: Array<{ key: string; label: string; value: string; multi?: boolean }> = []
+  for (const key of fieldSettings.value.order) {
+    const label = CHARACTER_FIELDS.find(field => field.key === key)!.label
+    if (visible(key)) {
+      if (key === 'aliases') rows.push({ key, label, value: char.aliases.join('、') || '无' })
+      else if (key === 'status') rows.push({ key, label, value: char.status })
+      else if (key === 'description') { if (char.description) rows.push({ key, label: '详细描述', value: char.description }) }
+      else rows.push({ key, label, value: char[key] || '未设定' })
+    }
+    if (key === 'identity') rows.push({ key: 'gender', label: '性别', value: char.gender ? genderLabels[char.gender] : '未填' })
+  }
+  for (const field of fieldSettings.value.custom) {
+    const value = char.customFields?.[field.id]
+    if (value) rows.push({ key: field.id, label: field.label, value, multi: field.multiline })
+  }
+  return rows
+})
 const relationTargetOptions = computed(() => characters.value.filter(char => char.id !== editingId.value).map(char => ({ label: char.name, value: char.id })))
 const selectedRelations = computed(() => relationshipProjection.value.edges.filter(edge => edge.source.id === selectedId.value || edge.target.id === selectedId.value))
 const dimensionOptions = [...relationshipDimensionOptions, { value: 'custom', label: '自定义维度' }]
@@ -673,6 +763,9 @@ watch([() => route.query?.character, characters], () => {
 function openSourceChapter(chapterId: string) {
   router.push(`/write/${novelId.value}/${chapterId}`)
 }
+
+// 表单打开期间后台先算好全书现在的审校依据，点保存时只剩改后的一遍
+watch(showAddModal, open => { if (open) void reconstructionWorkspace.prepareStoryReview(novelId.value) })
 
 function editChar(char: Character) {
   formSession.value = null
@@ -696,6 +789,11 @@ function editChar(char: Character) {
       return { ...relation, dimension: dimension.startsWith('custom:') ? 'custom' : dimension, dimensionName: dimension.startsWith('custom:') ? dimension.slice(7) : '' }
     }),
     avatarId: char.avatarId || '',
+    gender: char.gender || '',
+    important: char.important === undefined ? '' : char.important ? 'yes' : 'no',
+    avatarMode: char.avatarOff ? 'none' : char.avatarImage ? 'upload' : char.avatarId ? 'builtin' : 'auto',
+    avatarImage: char.avatarImage || '',
+    customFields: { ...char.customFields },
   }
   formSession.value = editorRecovery.begin({ novelId: novelId.value, kind: 'character-form', scope: 'character:' + char.id,
     targetId: char.id, openedBaseline: editBaseline.value })
@@ -773,7 +871,8 @@ function resetForm() {
   editingId.value = ''
   editBaseline.value = ''
   saveError.value = ''
-  form.value = { name: '', aliasesText: '', identity: '', personality: '', powerLevel: '', faction: '', status: '活跃', description: '', relationships: [], avatarId: '' }
+  form.value = { name: '', aliasesText: '', identity: '', personality: '', powerLevel: '', faction: '', status: '活跃', description: '', relationships: [],
+    avatarId: '', gender: '', important: '', avatarMode: 'auto', avatarImage: '', customFields: {} }
   avatarFilterEra.value = ''
   avatarFilterGender.value = ''
   avatarFilterCategory.value = ''
@@ -826,6 +925,7 @@ ${chapTexts}
     "name": "角色名",
     "chapterId": "来源章节ID",
     "evidence": "该章展示内容中的原文连续引文",
+    "gender": "男|女|不明（正文没交代清楚就填不明）",
     "identity": "身份",
     "personality": "性格",
     "powerLevel": "实力",
@@ -1051,12 +1151,12 @@ function drawRelationshipGraph() {
     const char = chars[i]
     const p = positions[i]
     const nodeRadius = i === focusIndex ? 52 : 40
-    const avatar = resolveCharacterAvatar(char, { era: inferredEra.value })
+    const avatar = showAvatars.value ? avatars.value.get(char.id)?.avatar : undefined
     if (avatar) {
       const img = atlasImages.value.get(avatar.src)
       if (img && img.complete && img.naturalWidth > 0) {
-        const tileW = img.naturalWidth / 4
-        const tileH = img.naturalHeight / 4
+        const tileW = img.naturalWidth / (avatar.grid || 4)
+        const tileH = img.naturalHeight / (avatar.grid || 4)
         const sx = avatar.col * tileW
         const sy = avatar.row * tileH
         ctx.save()
@@ -1105,7 +1205,7 @@ function drawRelationshipGraph() {
     ctx.fillStyle = textColor
     ctx.fillText(name, p.x, p.y + nodeRadius + 26)
     ctx.font = '12px sans-serif'
-    const identity = fitGraphText(char.identity || '', 156, text => ctx.measureText(text).width)
+    const identity = fitGraphText(visible('identity') ? char.identity || '' : '', 156, text => ctx.measureText(text).width)
     ctx.fillStyle = surface
     ctx.fillRect(p.x - 84, p.y + nodeRadius + 30, 168, 21)
     ctx.fillStyle = textColor
@@ -1127,7 +1227,8 @@ function loadAtlasImage(src: string) {
 }
 
 function preloadAllAtlases() {
-  const srcs = new Set(characterAvatars.map(av => av.src))
+  // 内置图集、通用头像，加上作者上传的图
+  const srcs = new Set([...characterAvatars, ...genericAvatars, ...[...avatars.value.values()].flatMap(match => match.avatar ? [match.avatar] : [])].map(av => av.src))
   srcs.forEach(src => loadAtlasImage(src))
 }
 
@@ -1165,7 +1266,7 @@ watch(filteredChars, () => {
 }, { deep: true })
 watch(relationshipEdges, () => { if (viewMode.value === 'graph') nextTick(drawRelationshipGraph) }, { deep: true })
 watch(() => themeStore.currentTheme, () => { if (viewMode.value === 'graph') nextTick(drawRelationshipGraph) })
-watch(inferredEra, () => { if (viewMode.value === 'graph') nextTick(drawRelationshipGraph) })
+watch([inferredEra, showAvatars, avatars], () => { if (viewMode.value === 'graph') { preloadAllAtlases(); nextTick(drawRelationshipGraph) } })
 watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelationshipGraph) })
 </script>
 
@@ -1387,6 +1488,7 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .filter-bar { flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .char-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .char-card { display: flex; position: relative; flex-direction: column; align-items: flex-start; min-width: 0; min-height: 260px; padding: 20px; gap: 10px; }
+.char-card--plain { min-height: 0; }
 .char-card :deep(.character-avatar), .character-detail :deep(.character-avatar) { border-radius: 50%; border: 2px solid var(--ink-3); }
 .char-info { margin: 0; gap: 6px; }
 .char-name { font-size: 22px; }
@@ -1400,6 +1502,19 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .character-detail-heading button { border: 0; background: none; color: var(--ink-2); font-size: 26px; cursor: pointer; }
 .character-detail .detail-field { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
 .character-detail .detail-field p { overflow-wrap: anywhere; }
+/* 人物认知是一组卡片，标题放上面、卡片占满整宽，不挤进左边 64px 的标签列 */
+.character-detail .detail-field--block { display: block; }
+.character-detail .detail-field--block > p { margin-bottom: 10px; }
+.memory-fact-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.memory-fact-line strong { color: var(--ink); font-weight: 600; }
+.memory-fact-line small { color: var(--ink-4); font-size: 12px; }
+.memory-fact-card .memory-fact-note { font-size: 12.5px; color: var(--ink-3); }
+.memory-fact-card blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--line-2); color: var(--ink-2); font-size: 13px; white-space: pre-wrap; }
+.memory-fact-card .m-link { justify-self: start; }
+.knowledge-pill { flex: none; padding: 1px 6px; border-radius: 4px; font-size: 12px; background: var(--panel-2); color: var(--ink-3); }
+.knowledge-pill.knows { background: var(--qing-soft); color: var(--qing); }
+.knowledge-pill.suspects { background: var(--jin-soft); color: var(--jin); }
+.knowledge-pill.false_belief { background: var(--zi-soft); color: var(--zi); }
 .character-detail .detail-actions { margin-top: auto; padding-top: 16px; }
 @media (max-width: 1350px) { .character-workbench.with-detail .char-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1100px) { .character-workbench.with-detail { grid-template-columns: minmax(0, 1fr); } .character-detail { position: static; max-height: none; } .char-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1408,12 +1523,30 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .char-form { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(0, 1.2fr); gap: 28px; }
 .char-profile { min-width: 0; display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 20px; }
 .char-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.char-form-field:last-child { grid-column: 1 / -1; }
+.char-form-field.wide { grid-column: 1 / -1; }
 .avatar-preview { justify-content: center; padding: 16px; border-bottom: 1px solid var(--line); }
 .avatar-preview-box { gap: 8px; }
 .avatar-picker { min-width: 0; }
 .avatar-picker h3 { font: 600 15px var(--f-serif); margin: 0; }
 .avatar-help { color: var(--ink-3); font-size: 13px; margin: 0; }
+/* 自动匹配：这次怎么判断的、怎样配得更准、算不算重要人物 */
+.avatar-auto { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.avatar-why { display: grid; gap: 4px; margin: 0; padding: 10px 12px; border-radius: var(--r-m); background: var(--panel-2); font-size: 13px; color: var(--ink-2); line-height: 1.6; }
+.avatar-why b { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+.avatar-hint { margin: 0; font-size: 12px; color: var(--jin); line-height: 1.6; }
+.avatar-rank { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-3); }
+.field-note { margin-left: 6px; font-weight: 400; color: var(--ink-4); }
+.detail-field p.multi { white-space: pre-line; }
+/* 头像四选一：不使用 / 还没选图时的虚线空位，上传区 */
+.avatar-preview { flex-direction: column; }
+.avatar-preview .m-seg { flex-wrap: wrap; justify-content: center; }
+.avatar-preview .avatar-hint { text-align: center; }
+.avatar-blank { display: grid; place-items: center; width: 96px; height: 96px; border: 1.5px dashed var(--line-2); border-radius: 14px; color: var(--ink-4); font-size: 12px; text-align: center; }
+.avatar-upload { display: flex; flex-direction: column; gap: 10px; }
+.avatar-drop { position: relative; display: grid; place-items: center; align-content: center; gap: 4px; min-height: 150px; border: 1px dashed var(--line-2); border-radius: var(--r-m); background: var(--panel); color: var(--ink-2); font-size: 13px; cursor: pointer; }
+.avatar-drop:hover, .avatar-drop:focus-within { border-color: var(--ink-3); color: var(--ink); }
+.avatar-drop small { color: var(--ink-4); font-size: 12px; }
+.avatar-file { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .avatar-filters { flex-direction: column; align-items: flex-start; }
 .avatar-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); max-height: 390px; gap: 8px; }
 .avatar-tile { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 8px 3px; }

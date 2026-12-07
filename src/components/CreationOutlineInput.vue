@@ -1,7 +1,7 @@
 <template>
   <section class="outline-import" aria-label="已有大纲文件或粘贴">
     <h3>已有大纲</h3>
-    <p>选择本地 UTF-8 TXT、Markdown（.md / .markdown）或 DOCX，文件最多 10 MB，文字最多 50 万字符。DOCX 只读取其中的文字。文件在本机读取，不会上传。</p>
+    <p>选择本地 TXT、Markdown（.md / .markdown）或 DOCX，文件最多 10 MB，文字最多 50 万字符。DOCX 只读取其中的文字。文件在本机读取，不会上传。</p>
     <label>选择大纲文件<input type="file" accept=".txt,.md,.markdown,.docx" :disabled="disabled" @change="chooseFile" /></label>
     <p v-if="reading" role="status">正在读取文件；你仍可编辑，迟到结果不会替换新输入。</p>
     <p v-if="modelValue?.source === 'file'">来源：{{ modelValue.fileName }} · {{ modelValue.format?.toUpperCase() }} · {{ modelValue.fileBytes }} 字节</p>

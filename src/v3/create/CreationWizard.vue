@@ -574,6 +574,7 @@
     <div class="wizard-footer" id="wizard-footer">
       <button v-if="currentStep > 0" type="button" class="m-btn lg" @click="currentStep--">上一步</button>
       <div class="footer-spacer"></div>
+      <p v-if="proceedIssue" class="footer-issue" role="status">{{ proceedIssue }}<button v-if="currentStep > 0 && proceedIssue.includes('第一步')" type="button" class="m-btn sm ghost" @click="currentStep = 0">回到第一步</button></p>
       <button
         v-if="currentStep < steps.length - 1"
         id="wizard-next-btn"
@@ -990,6 +991,19 @@ const selectedGenre = computed(() =>
 )
 const currentStyleSummary = computed(() => styleDimensions.map(dimension => dimension.options.find(option => option.value === (form.writingStyle as unknown as Record<string, string>)[dimension.key])?.label).filter(Boolean).slice(0, 4).join('、'))
 
+/** 「下一步」不可用的原因（自选设定）；能继续时为空。 */
+const proceedIssue = computed(() => {
+  if (setupMethod.value !== 'custom' || canProceed.value) return ''
+  const genre = genres.find(item => item.value === form.genre)
+  const ask = currentStep.value > 0 ? '请在第一步' : '请'
+  if (!genre) return ask + '选择小说大类'
+  if (!genre.children.some(item => item.value === form.subGenre)) return `${ask}选择「${genre.label}」的子类`
+  if (!(form.targetWordCountMin >= 1 && form.targetWordCountMax >= form.targetWordCountMin && form.targetWordCountMax <= 999)) {
+    return ask + '把目标字数填在 1–999 万字之间，最小值不大于最大值'
+  }
+  return '起始故事日需在 0 到 1 亿之间，不确定可以清空'
+})
+
 // 是否可以进入下一步
 const canProceed = computed(() => {
   const genre = genres.find(item => item.value === form.genre)
@@ -1224,24 +1238,24 @@ function parseImportedSettings() {
 }
 
 function applyImportedData(data: Record<string, any>) {
-  if (typeof data.genre === 'string') form.genre = data.genre
-  else if (typeof data.genreLabel === 'string') {
-    const genre = findGenreByLabel(data.genreLabel)
-    if (genre) form.genre = genre.value
-  }
-
-  if (typeof data.subGenre === 'string') form.subGenre = data.subGenre
-  else if (typeof data.subGenreLabel === 'string' && form.genre) {
-    const sub = findSubGenreByLabel(form.genre, data.subGenreLabel) || getFallbackSubGenre(form.genre, data)
-    if (sub) form.subGenre = sub.value
-  } else if (form.genre) {
-    const sub = getFallbackSubGenre(form.genre, data)
-    if (sub) form.subGenre = sub.value
+  // 其他 AI 常把中文类名直接写进 genre / subGenre（提示词要的是 genreLabel），两种写法都按名称或取值识别；
+  // 认不出的大类不改表单，免得填进一个不存在的类型，让「下一步」一直不可用。
+  const labels = (...values: unknown[]) => values.filter((value): value is string => typeof value === 'string' && !!value.trim())
+  const genre = labels(data.genre, data.genreLabel).map(findGenreByLabel).find(Boolean)
+  if (genre) {
+    form.genre = genre.value
+    const sub = labels(data.subGenre, data.subGenreLabel).map(label => findSubGenreByLabel(genre.value, label)).find(Boolean)
+      || getFallbackSubGenre(genre.value, data)
+    form.subGenre = sub?.value || ''
   }
 
   form.tags = inferThemeTags(data)
-  if (typeof data.targetWordCountMin === 'number') form.targetWordCountMin = data.targetWordCountMin
-  if (typeof data.targetWordCountMax === 'number') form.targetWordCountMax = data.targetWordCountMax
+  // 单位是万字；超出 1–999 或最小值大于最大值时保留表单原值。
+  const min = data.targetWordCountMin, max = data.targetWordCountMax
+  if ([min, max].every(value => Number.isInteger(value) && value >= 1 && value <= 999) && min <= max) {
+    form.targetWordCountMin = min
+    form.targetWordCountMax = max
+  }
 
   mergeObject(form.writingStyle as Record<string, any>, data.writingStyle)
 
@@ -1644,6 +1658,7 @@ async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
   .form-section { padding: 16px 20px; }
   .wizard-footer .m-btn { flex: 1 1 100%; }
 }
+.footer-issue { display: flex; align-items: center; gap: 8px; margin: 0 12px 0 0; color: var(--zhu); font-size: 13px; }
 .step-line {
   transition: width 0.4s ease;
   border-radius: 100px;

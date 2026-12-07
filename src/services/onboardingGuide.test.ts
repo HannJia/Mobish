@@ -45,7 +45,7 @@ describe('onboarding guide definitions', () => {
     expect(Object.fromEntries(beacons.map(([id, beacon]) => [id, beacon.label]))).toEqual({
       'write.mode': '模式说明', 'write.type': '排版与手机预览', 'shelf.backup': '记得备份',
       'write.selection': '可改写', 'write.margin': '看朱批', 'write.candidate': '看候选', 'write.finalize': '定稿核对',
-      'plan.chapters': '改章纲', 'plan.arcs': '看弧线',
+      'plan.chapters': '规划工作台', 'plan.arcs': '看弧线',
       'codex.chapter': '按章回看', 'codex.source': '查来源',
       'kb.create': '新建资料库', 'kb.import': '导入原文', 'kb.bind': '绑定本书',
       'breakdown.source': '选原文', 'breakdown.budget': '设预算', 'breakdown.quote': '核对原句',

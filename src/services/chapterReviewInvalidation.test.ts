@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
 import type { ChapterReview, ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildReviewContextVersion } from './reconstructionReviewVersion'
-import { withStoryReviewInvalidation, withStoryReviewInvalidationAsync, invalidateChapterReviews } from './chapterReviewInvalidation'
+import { withStoryReviewInvalidation, withStoryReviewInvalidationAsync, invalidateChapterReviews, prepareStoryReviewIdentities, resetReviewIdentityCache, reviewIdentityWarmup } from './chapterReviewInvalidation'
 import { registerChapterReviewInvalidation, retainCompletedCandidateSource } from './chapterReviewInvalidationRequests'
 import { projectChapterReview } from './chapterReviewProjection'
 
@@ -23,20 +23,119 @@ function review(chapterId: string, sourceVersionId: string): ChapterReview {
 }
 
 describe('chapter review invalidation coordinator', () => {
-  beforeEach(() => setActivePinia(createPinia()))
+  beforeEach(() => { setActivePinia(createPinia()); resetReviewIdentityCache() })
 
-  it('projects each written chapter only once per pass and skips the second pass when no review input changed', () => {
+  it('skips both passes when no review input changed (a new picture or save time included) and projects each written chapter once per pass otherwise', () => {
     const { novel } = characterStateFixture()
     novel.chapters.forEach((chapter, index) => { chapter.content = '第' + (index + 1) + '章已写正文' })
     const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
     const written = novel.chapters.length
     vi.mocked(projectChapterReview).mockClear()
     withStoryReviewInvalidation({ novel, workspace }, [], () => 'unchanged')
-    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written)
+    // 只换头像、改「算不算重要人物」、保存时间变了，都不进审校，不用算全书
+    withStoryReviewInvalidation({ novel, workspace }, [], () => {
+      Object.assign(novel.characters[0], { avatarImage: 'data:image/webp;base64,AAAA', avatarId: undefined, avatarOff: undefined, important: true, avatarColor: '#000' })
+      novel.updatedAt = '2030-01-01T00:00:00.000Z'
+    })
+    expect(vi.mocked(projectChapterReview)).not.toHaveBeenCalled()
 
     vi.mocked(projectChapterReview).mockClear()
     withStoryReviewInvalidation({ novel, workspace }, [], () => { novel.chapters[0].content = '改过的正文' })
     expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written * 2)
+
+    resetReviewIdentityCache()
+    vi.mocked(projectChapterReview).mockClear()
+    withStoryReviewInvalidation({ novel, workspace }, [], () => { novel.chapters[0].content = '再改一次' })
+    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written * 2)
+  })
+
+  it('warms the settled identities after an async transaction and never serves them once an input moves', async () => {
+    const { novel: base } = characterStateFixture()
+    base.chapters.forEach((chapter, index) => { chapter.content = '第' + (index + 1) + '章已写正文'; chapter.status = 'finalized'; chapter.contentReviewSignature = 'old' })
+    const make = () => ({ novel: JSON.parse(JSON.stringify(base)) as typeof base,
+      workspace: { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] } as ReconstructionWorkspaceSnapshot })
+    const steps = [
+      (aggregate: ReturnType<typeof make>) => { aggregate.novel.chapters[0].content = '改过的正文' },
+      (aggregate: ReturnType<typeof make>) => { aggregate.novel.chapters[1].content = '第二章改过' },
+    ]
+    const cold = make()
+    const expected = steps.map(step => {
+      resetReviewIdentityCache()
+      const result = withStoryReviewInvalidation(cold, [], () => step(cold))
+      return { ids: result.reviewChapterIds, chapters: JSON.stringify(cold.novel.chapters) }
+    })
+
+    resetReviewIdentityCache()
+    const warm = make()
+    const written = warm.novel.chapters.length
+    const first = await withStoryReviewInvalidationAsync(warm, [], () => steps[0](warm))
+    expect(first.reviewChapterIds).toEqual(expected[0].ids)
+    await reviewIdentityWarmup()
+    vi.mocked(projectChapterReview).mockClear()
+    const second = withStoryReviewInvalidation(warm, [], () => steps[1](warm))
+    // 事务前那一遍取自后台预热，只算事务后一遍
+    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written)
+    expect(second.reviewChapterIds).toEqual(expected[1].ids)
+    expect(JSON.stringify(warm.novel.chapters)).toBe(expected[1].chapters)
+
+    // 事务之外改了正文，缓存的键对不上，事务前那一遍重新算
+    warm.novel.chapters[2].content = '事务外改过'
+    vi.mocked(projectChapterReview).mockClear()
+    withStoryReviewInvalidation(warm, [], () => { warm.novel.chapters[1].content = '第二章再改' })
+    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(written * 2)
+  })
+
+  it('computes the current identities ahead of a save, so the save only projects the changed book', async () => {
+    const { novel } = characterStateFixture()
+    novel.chapters.forEach((chapter, index) => { chapter.content = '第' + (index + 1) + '章已写正文' })
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
+    prepareStoryReviewIdentities({ novel, workspace }, [])
+    await reviewIdentityWarmup()
+    vi.mocked(projectChapterReview).mockClear()
+    withStoryReviewInvalidation({ novel, workspace }, [], () => { novel.characters[0].personality = '多疑' })
+    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(novel.chapters.length)
+  })
+
+  it('lets a warm-up for the same starting book finish instead of starting over', async () => {
+    const { novel } = characterStateFixture()
+    const template = novel.chapters[0]
+    while (novel.chapters.length < 10) novel.chapters.push({ ...template, id: 'extra-' + novel.chapters.length, chapterIndex: novel.chapters.length })
+    novel.chapters.forEach((chapter, index) => { chapter.content = '第' + (index + 1) + '章已写正文' })
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
+    let tick = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => (tick += 30))
+    try {
+      vi.mocked(projectChapterReview).mockClear()
+      // 打开表单后马上保存：预算才算了一章，保存接着等它算完，不从头再算
+      prepareStoryReviewIdentities({ novel, workspace }, [])
+      await withStoryReviewInvalidationAsync({ novel, workspace }, [], () => { novel.characters[0].personality = '多疑' })
+      expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(novel.chapters.length * 2)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('stops the warm-up when the next transaction starts', async () => {
+    const { novel } = characterStateFixture()
+    // 写过正文的章节达到 8 章才会分批让出主线程，这里补足到 10 章。
+    const template = novel.chapters[0]
+    while (novel.chapters.length < 10) novel.chapters.push({ ...template, id: 'extra-' + novel.chapters.length, chapterIndex: novel.chapters.length })
+    novel.chapters.forEach((chapter, index) => { chapter.content = '第' + (index + 1) + '章已写正文'; chapter.status = 'finalized'; chapter.contentReviewSignature = 'old' })
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
+    let tick = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => (tick += 30))
+    try {
+      await withStoryReviewInvalidationAsync({ novel, workspace }, [], () => { novel.chapters[0].content = '改过的正文' })
+      vi.mocked(projectChapterReview).mockClear()
+      withStoryReviewInvalidation({ novel, workspace }, [], () => { novel.chapters[1].content = '第二章改过' })
+      const ownPass = vi.mocked(projectChapterReview).mock.calls.length
+      await reviewIdentityWarmup()
+      // 预热只算了一章就让出；下一次事务开始后它不再继续，事务前、事务后两遍都由事务自己算
+      expect(ownPass).toBe(novel.chapters.length * 2)
+      expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(novel.chapters.length * 2)
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it.each(['timer', 'message'] as const)('keeps async review results identical with the %s scheduler', async scheduler => {

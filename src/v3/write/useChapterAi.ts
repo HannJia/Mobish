@@ -9,6 +9,7 @@ import { useChapterAnalysis } from '@/composables/useChapterAnalysis'
 import { requestSelectionReplacement } from '@/services/selectionAssistant'
 import { buildSelectionRevision, captureSelectionSnapshot, type SelectionRevisionMode } from '@/services/selectionRevision'
 import { cleanInvisibleChars } from '@/services/invisibleChars'
+import { tidyBlankLines, tidyGeneratedFragment } from '@/services/proseBlankLines'
 import { buildWritingContext, buildChapterFactCard, augmentWritingContextWithVectorMemory } from '@/services/context'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import { requestCoveredContentReview } from '@/services/chapterReview'
@@ -137,7 +138,7 @@ export function useChapterAi(options: ChapterAiOptions) {
       ensureCurrent(baseContent, baseContext)
       if (!session.saved.value) await session.saveNow()
       const cleaned = cleanInvisibleChars(replacement)
-      const proposed = buildSelectionRevision(snapshot, cleaned.text, { novelId: novel.id, chapterId: chapter.id, content: session.content.value, contextVersion: session.contextVersion.value })
+      const proposed = buildSelectionRevision(snapshot, tidyGeneratedFragment(cleaned.text), { novelId: novel.id, chapterId: chapter.id, content: session.content.value, contextVersion: session.contextVersion.value })
       await novels.proposeChapterRevision(novel.id, chapter.id, proposed, 'ai', '选区候选：' + mode,
         { selection: { mode, startOffset: snapshot.startOffset, endOffset: snapshot.endOffset, contextVersion: baseContext }, expectedBaseContent: baseContent })
       await session.refreshRevision()
@@ -247,7 +248,7 @@ export function useChapterAi(options: ChapterAiOptions) {
             writingContext.chapterGuidance, '', buildChapterFactCard(latestNovel, { ...latestChapter, content: session.content.value }, writingContext),
             undefined, undefined, useStyleLearningStore().personalStyleFor(latestNovel, session.content.value.slice(-1200)))
           const cleaned = cleanInvisibleChars(continuation)
-          const addition = cleaned.text.trim()
+          const addition = tidyBlankLines(cleaned.text).text
           if (addition) {
             await novels.proposeChapterRevision(latestNovel.id, latestChapter.id, session.content.value + '\n' + addition, 'ai', '整章候选：章节结尾补全',
               { expectedBaseContent: session.content.value })

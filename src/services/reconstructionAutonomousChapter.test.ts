@@ -1,3 +1,4 @@
+import { tidyBlankLines } from './proseBlankLines'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Novel } from '@/types/novel'
 import type { ModelConfig } from '@/stores/config'
@@ -109,6 +110,8 @@ beforeEach(async () => {
 describe('isolated autonomous chapter drafts', () => {
   const finalParagraph = '渡口的灯亮了。'
   const overlongContent = `${'甲'.repeat(2500)}\n\n${finalParagraph}\n`
+  // 生成的正文会先合并多余空行（见 proseBlankLines），保存的是整理后的文本
+  const storedOverlong = tidyBlankLines(overlongContent).text
 
   it('reports empty charged output with safe diagnostics and stops before review', async () => {
     const novel = makeNovel(), runtime = makeRuntime(novel).runtime
@@ -172,8 +175,8 @@ describe('isolated autonomous chapter drafts', () => {
     mocks.callAI.mockResolvedValueOnce({ content: overlongContent, finishReason: 'stop' })
     const result = await execute(novel, runtime)
     expect(mocks.callAI).toHaveBeenCalledOnce()
-    expect(result).toMatchObject({ status: 'completed', chapterDrafts: [{ content: overlongContent, stage: 'analyzed', history: [] }] })
-    expect(mocks.requestCoveredContentReview).toHaveBeenCalledWith(expect.objectContaining({ source: overlongContent }))
+    expect(result).toMatchObject({ status: 'completed', chapterDrafts: [{ content: storedOverlong, stage: 'analyzed', history: [] }] })
+    expect(mocks.requestCoveredContentReview).toHaveBeenCalledWith(expect.objectContaining({ source: storedOverlong }))
   })
   it('keeps a candidate for every non-stop writing finish reason without reviewing it', async () => {
     for (const finishReason of ['length', 'content_filter', 'tool_error', 'unknown']) {
@@ -181,7 +184,7 @@ describe('isolated autonomous chapter drafts', () => {
       mocks.callAI.mockResolvedValueOnce({ content: overlongContent, finishReason })
       const result = await execute(novel, runtime)
       expect(result.status).toBe('needs_author')
-      expect(result.chapterDrafts?.[0]).toMatchObject({ stage: 'generated', content: overlongContent, status: 'pending', generationFinishReason: finishReason })
+      expect(result.chapterDrafts?.[0]).toMatchObject({ stage: 'generated', content: storedOverlong, status: 'pending', generationFinishReason: finishReason })
       expect(mocks.requestCoveredContentReview).not.toHaveBeenCalled()
       const resumed = await execute(novel, runtime, result)
       expect(resumed.status).toBe('needs_author')
@@ -192,7 +195,7 @@ describe('isolated autonomous chapter drafts', () => {
       mocks.requestCoveredContentReview.mockClear()
     }
   })
-  it('keeps exact generated content and review in the run without changing the formal manuscript', async () => {
+  it('keeps the generated content (blank lines tidied) and review in the run without changing the formal manuscript', async () => {
     const novel = makeNovel(), before = JSON.stringify(novel), { runtime, saved, structuredReviews } = makeRuntime(novel)
     const content = String.fromCharCode(10) + '这是生成的正文。' + String.fromCharCode(10)
     mocks.callAI.mockImplementationOnce(async ({ stream, onChunk }) => {
@@ -205,11 +208,11 @@ describe('isolated autonomous chapter drafts', () => {
     const result = await execute(novel, runtime)
     expect(result.status).toBe('completed')
     expect(mocks.callAI).toHaveBeenCalledOnce()
-    expect(result.chapterDrafts?.[0]).toMatchObject({ content, status: 'pending', stage: 'analyzed', report: '审核通过', review: { status: 'ready_to_finalize' } })
+    expect(result.chapterDrafts?.[0]).toMatchObject({ content: '这是生成的正文。', status: 'pending', stage: 'analyzed', report: '审核通过', review: { status: 'ready_to_finalize' } })
     expect(JSON.stringify(novel)).toBe(before)
     expect(saved).toEqual([]); expect(structuredReviews).toEqual([])
     const extraction = runtime.extractCandidates.mock.calls as unknown as Array<[{ novel: Novel }]>
-    expect(extraction[0][0].novel.chapters[0].content).toBe(content)
+    expect(extraction[0][0].novel.chapters[0].content).toBe('这是生成的正文。')
   })
   it('resumes failed review using the durable draft without generating again', async () => {
     const novel = makeNovel(), { runtime } = makeRuntime(novel)

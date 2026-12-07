@@ -2,6 +2,7 @@ import type { ChatCompletionResult, ChatMessage } from './ai'
 import type { Chapter, Character, Novel } from '@/types/novel'
 import type { CandidateChange } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
+import { chapterLabel } from '@/v3/write/chapterNumber'
 import type {
   BookOutlinePart, FullImportItem, ImportCharacterFact, ImportDraft, ImportDraftTarget,
   ImportEvidence, ImportFacts, OutlinePart, SettingPath, VolumeOutlinePart,
@@ -45,7 +46,7 @@ export function extractMessages(chapter: Chapter, text: string, items: FullImpor
       + `人物 status 取 ${CHARACTER_STATUS.join('、')}。伏笔 stage 分为 setup（铺垫）、advance（推进）、payoff（回收）。`
       + (items.includes('settings') ? `设定 path 只用：${SETTING_PATHS.join('、')}。` : '')
       + `只输出本次勾选字段的 JSON，无事实的字段用空数组：${JSON.stringify(shape)}` },
-    { role: 'user', content: `第${chapter.chapterIndex + 1}章 ${chapter.title}\n原文：\n${text}` },
+    { role: 'user', content: `${chapterLabel(chapter.chapterIndex, chapter.title)}\n原文：\n${text}` },
   ]
 }
 
@@ -80,7 +81,7 @@ export function outlineMessages(input: OutlineInput): ChatMessage[] {
     ? '根据分卷结果写全书前文总纲，按卷分节，只输出 JSON {"outline":"Markdown 总纲"}，最多 3000 字。'
     : '根据章节摘要或分段结果按情节顺序整理本卷，只输出 JSON {"summary":"剧情概要","keyTurningPoints":"关键转折","characterChanges":"角色变化"}，每个字段最多 600 字。'
   const text = 'chapters' in input
-    ? input.chapters.map(chapter => `第${chapter.chapterIndex + 1}章 ${chapter.title}：${chapter.summary}`).join('\n')
+    ? input.chapters.map(chapter => `${chapterLabel(chapter.chapterIndex, chapter.title)}：${chapter.summary}`).join('\n')
     : JSON.stringify(input.parts)
   return [
     { role: 'system', content: SYSTEM + '只写已经发生的情节。' + format },

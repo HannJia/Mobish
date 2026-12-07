@@ -4,6 +4,7 @@ import type { StoryMemoryRecord, StoryMemoryTaskState } from './storyMemory'
 import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import type { StoryImpactReport } from './storyImpact'
 import type { ScenePlanningRecovery } from './planningRecovery'
+import type { ChapterOutline } from './novel'
 export type ReconstructionId = string
 export type IsoDateTime = string
 
@@ -520,8 +521,26 @@ export interface CreationStageResult {
   issues: string[]
 }
 
+/** 章末落点改了以后，提醒下一章核对开场。不进入模型输入和审校签名。 */
+export interface OutlineOpeningCheck { chapterNumber: number; chapterId?: string; fromPlanId: string; createdAt: string }
+
+export interface ChapterOutlineCandidate {
+  id: string
+  planId?: string
+  chapterNumber: number
+  title: string
+  outline: ChapterOutline
+  baseVersion: string
+  source: 'ai' | 'breakdown'
+  status: 'pending' | 'adopted' | 'discarded'
+  createdAt: string
+  decidedAt?: string
+}
+
 /** Persisted author workspace, independent of the storage implementation. */
 export interface ReconstructionWorkspaceSnapshot {
+  chapterOutlineCandidates?: ChapterOutlineCandidate[]
+  outlineOpeningChecks?: OutlineOpeningCheck[]
   /** Unsubmitted author forms, independent of creation stage and formal story state. */
   editorDrafts?: import('./editorRecovery').EditorDraft[]
   storyMemories?: StoryMemoryRecord[]

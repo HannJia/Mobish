@@ -4,6 +4,7 @@ import type { StoryAggregate } from './storyAggregate'
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from './reconstructionReviewVersion'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
 import { beginChapterReviewInvalidationScope, clearChapterReview, endChapterReviewInvalidationScope, registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
+import { createProjectionScope, withProjectionScope } from './effectiveStory'
 
 interface ReviewIdentity { signature: string; sourceVersionId: string }
 
@@ -58,36 +59,98 @@ const YIELD_FROM_WRITTEN_CHAPTERS = 8
 
 function* reviewInputsSteps(aggregate: StoryAggregate, knowledge: KnowledgeBase[]): Steps<Map<string, ReviewIdentity>> {
   const { novel, workspace } = aggregate
+  const scope = createProjectionScope()
   const identities = new Map<string, ReviewIdentity>()
   const written = novel.chapters.filter(chapter => chapter.content.trim())
   const split = written.length >= YIELD_FROM_WRITTEN_CHAPTERS
   for (const chapter of written) {
-    const context = buildReviewContextVersion(novel, chapter, knowledge, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories)
-    identities.set(chapter.id, { signature: buildChapterReviewSignature(chapter.content, context),
-      sourceVersionId: buildChapterReviewSourceVersion(chapter.content, context) })
+    withProjectionScope(scope, () => {
+      const context = buildReviewContextVersion(novel, chapter, knowledge, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories)
+      identities.set(chapter.id, { signature: buildChapterReviewSignature(chapter.content, context),
+        sourceVersionId: buildChapterReviewSourceVersion(chapter.content, context) })
+    })
     if (split) yield
   }
   return identities
 }
 
-function reviewInputs(aggregate: StoryAggregate, knowledge: KnowledgeBase[]): Map<string, ReviewIdentity> {
-  return runSync(reviewInputsSteps(aggregate, knowledge))
-}
 
 /**
  * Review identities are a pure function of these inputs. When a transaction leaves them byte-identical,
  * the expensive per-chapter projection does not need to run again (it is ~0.3 s per chapter).
  */
 function reviewInputsKey(aggregate: StoryAggregate, knowledge: KnowledgeBase[]): string {
-  const { novel, workspace } = aggregate
-  return JSON.stringify([novel, knowledge, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories])
+  const { workspace } = aggregate
+  // Review never reads the save time or how a character's picture is shown, so changing only those
+  // keeps the key (and every chapter's identity) as it was.
+  const { updatedAt: _, ...rest } = aggregate.novel
+  const characters = rest.characters.map(({ avatarColor: _c, avatarId: _i, avatarImage: _u, avatarOff: _o, important: _m, ...character }) => character)
+  // An object (not an array) so an absent field stays absent when the inputs are rebuilt from the key.
+  const { creationDraft, canonMutations, storyMemories } = workspace
+  return JSON.stringify({ novel: { ...rest, characters }, knowledge, creationDraft, canonMutations, storyMemories })
+}
+
+/**
+ * A transaction's settled inputs are usually the next transaction's starting inputs, so identities are
+ * kept by the exact key (a few recent ones only). A changed byte in any input is a different key.
+ */
+const identityCache = new Map<string, Map<string, ReviewIdentity>>()
+const IDENTITY_CACHE_LIMIT = 3
+
+function* identitiesFor(key: string, aggregate: StoryAggregate, knowledge: KnowledgeBase[]): Steps<Map<string, ReviewIdentity>> {
+  const cached = identityCache.get(key)
+  if (cached) return cached
+  const identities = yield* reviewInputsSteps(aggregate, knowledge)
+  if (identityCache.size >= IDENTITY_CACHE_LIMIT) identityCache.delete(identityCache.keys().next().value!)
+  identityCache.set(key, identities)
+  return identities
+}
+
+/** Rebuild the review inputs from their key; the key is their exact JSON. */
+function inputsFromKey(key: string): [StoryAggregate, KnowledgeBase[]] {
+  const { novel, knowledge, creationDraft, canonMutations, storyMemories } = JSON.parse(key)
+  return [{ novel, workspace: { creationDraft, canonMutations, storyMemories } } as StoryAggregate, knowledge]
+}
+
+let warmGeneration = 0
+let warming: Promise<void> = Promise.resolve()
+let warmingKey = ''
+
+/**
+ * Clearing invalidated reviews changes the inputs once more, so the settled identities are computed in
+ * the background for the next transaction. A transaction that starts meanwhile cancels the warm-up.
+ */
+function warmIdentities(key: string) {
+  const generation = ++warmGeneration
+  warmingKey = key
+  warming = (async () => {
+    const steps = identitiesFor(key, ...inputsFromKey(key))
+    let sliceStart = performance.now()
+    let step = steps.next()
+    while (!step.done) {
+      if (performance.now() - sliceStart > 24) { await yieldToPage(); sliceStart = performance.now() }
+      if (generation !== warmGeneration) return
+      step = steps.next()
+    }
+  })()
+}
+
+/** Forget every cached identity table and stop the warm-up (tests start from a cold cache). */
+export function resetReviewIdentityCache() {
+  warmGeneration++
+  identityCache.clear()
+}
+
+/** Resolves once the background warm-up started by the last transaction has finished or stopped. */
+export function reviewIdentityWarmup(): Promise<void> {
+  return warming
 }
 
 function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[], operation: () => R) {
   const { novel, workspace } = aggregate
+  warmGeneration++
   const capturedKnowledge = JSON.parse(JSON.stringify(knowledge)) as KnowledgeBase[]
   const beforeKey = reviewInputsKey(aggregate, capturedKnowledge)
-  const before = yield* reviewInputsSteps(aggregate, capturedKnowledge)
   const priorReports = new Set((workspace.impactReports || []).map(report => report.id))
   let value: R
   let requests: string[][] = []
@@ -97,10 +160,14 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
     value = operation()
     if (value && typeof (value as { then?: unknown }).then === 'function') throw new Error('故事事务修改必须同步完成')
   } finally { requests = endChapterReviewInvalidationScope(novel) }
-  const inputsUnchanged = reviewInputsKey(aggregate, capturedKnowledge) === beforeKey
-  const after = inputsUnchanged ? before : yield* reviewInputsSteps(aggregate, capturedKnowledge)
+  const afterKey = reviewInputsKey(aggregate, capturedKnowledge)
+  // Identical inputs give identical identities: skip the whole-book projection (both passes).
+  // Otherwise the starting identities come from the key, since the operation has already run.
+  const unchanged = afterKey === beforeKey
+  const before = unchanged ? new Map<string, ReviewIdentity>() : yield* identitiesFor(beforeKey, ...inputsFromKey(beforeKey))
+  const after = unchanged ? before : yield* identitiesFor(afterKey, aggregate, capturedKnowledge)
   const invalidated = new Set<string>()
-  for (const chapter of novel.chapters) {
+  if (!unchanged) for (const chapter of novel.chapters) {
     const previous = before.get(chapter.id), current = after.get(chapter.id)
     if (previous?.signature === current?.signature) continue
     // Accepting an already reviewed candidate may publish its matching report in this transaction.
@@ -125,9 +192,10 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
   }
   // Recompute later only if something feeding the identities moved after this point.
   const settledKey = reviewInputsKey(aggregate, capturedKnowledge)
-  return { value, reviewChapterIds: [...invalidated], assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
+  return { value, reviewChapterIds: [...invalidated], settledKey, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
     if (reviewInputsKey(aggregate, currentKnowledge) === settledKey) return
-    const current = reviewInputs(aggregate, currentKnowledge)
+    const after = runSync(identitiesFor(afterKey, ...inputsFromKey(afterKey)))
+    const current = runSync(reviewInputsSteps(aggregate, currentKnowledge))
     if (current.size !== after.size || [...after].some(([id, input]) => current.get(id)?.signature !== input.signature)) {
       throw new Error('知识库参考已变化，本次故事修改未保存，请核对后重试。')
     }
@@ -139,7 +207,20 @@ export function withStoryReviewInvalidation<R>(aggregate: StoryAggregate, knowle
   return runSync(invalidationSteps(aggregate, knowledge, operation))
 }
 
+/**
+ * Compute the current identities in the background before a save is likely (an editor opened), so the
+ * save itself only has to project the changed book. Nothing happens when they are already known.
+ */
+export function prepareStoryReviewIdentities(aggregate: StoryAggregate, knowledge: KnowledgeBase[]) {
+  const key = reviewInputsKey(aggregate, JSON.parse(JSON.stringify(knowledge)))
+  if (!identityCache.has(key)) warmIdentities(key)
+}
+
 /** Same result, but gives the page back to the UI between chapters; the aggregate must be a private copy. */
-export function withStoryReviewInvalidationAsync<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[], operation: () => R) {
-  return runAsync(invalidationSteps(aggregate, knowledge, operation))
+export async function withStoryReviewInvalidationAsync<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[], operation: () => R) {
+  // A warm-up for exactly these starting inputs is already part way through: let it finish instead of starting over.
+  if (warmingKey === reviewInputsKey(aggregate, JSON.parse(JSON.stringify(knowledge)))) await warming
+  const result = await runAsync(invalidationSteps(aggregate, knowledge, operation))
+  if (!identityCache.has(result.settledKey)) warmIdentities(result.settledKey)
+  return result
 }

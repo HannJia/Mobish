@@ -82,6 +82,44 @@ describe('项目备份格式', () => {
     expect(parsed.novels[0].characters[1].avatarId).toBeUndefined()
   })
 
+  it('round trips optional character gender and importance and rejects invalid values', () => {
+    const book = validBook()
+    applyEntityDefinitionEdit(book, { action: 'create', kind: 'character',
+      data: { name: '林澈', gender: 'male', important: false } }, book.createdAt, () => 'marked-character')
+    applyEntityDefinitionEdit(book, { action: 'create', kind: 'character', data: { name: '沈舟' } }, book.createdAt, () => 'plain-character')
+    const backup = createProjectBackup([book], [])
+    const [marked, plain] = parseProjectBackup(JSON.stringify(backup)).novels[0].characters
+    expect(marked).toMatchObject({ gender: 'male', important: false })
+    expect(plain).not.toHaveProperty('gender')
+    expect(plain).not.toHaveProperty('important')
+
+    for (const [key, value] of [['gender', 'unknown'], ['important', 'yes']] as const) {
+      const corrupt = JSON.parse(JSON.stringify(backup))
+      corrupt.novels[0].characters[0][key] = value
+      expect(() => parseProjectBackup(JSON.stringify(corrupt))).toThrow(key)
+    }
+  })
+
+  it('round trips character field settings, custom values and avatar choices, and rejects broken ones', () => {
+    const book = validBook()
+    book.settings.characterFields = { order: ['identity', 'aliases', 'personality', 'powerLevel', 'faction', 'status', 'description'],
+      hidden: ['powerLevel'], custom: [{ id: 'job', label: '职业', multiline: false }], hideAvatars: true }
+    applyEntityDefinitionEdit(book, { action: 'create', kind: 'character',
+      data: { name: '林澈', customFields: { job: '书吏' }, avatarImage: 'data:image/webp;base64,AAAA' } }, book.createdAt, () => 'uploaded')
+    applyEntityDefinitionEdit(book, { action: 'create', kind: 'character', data: { name: '沈舟', avatarOff: true } }, book.createdAt, () => 'off')
+    const backup = createProjectBackup([book], [])
+    const parsed = parseProjectBackup(JSON.stringify(backup)).novels[0]
+    expect(parsed.settings.characterFields).toEqual(book.settings.characterFields)
+    expect(parsed.characters.find(item => item.name === '林澈')).toMatchObject({ customFields: { job: '书吏' }, avatarImage: 'data:image/webp;base64,AAAA' })
+    expect(parsed.characters.find(item => item.name === '沈舟')).toMatchObject({ avatarOff: true })
+
+    // 故意改坏的备份不再符合类型
+    const corrupt = (change: (copy: any) => void) => { const copy = JSON.parse(JSON.stringify(backup)); change(copy); return JSON.stringify(copy) }
+    expect(() => parseProjectBackup(corrupt(copy => { copy.novels[0].settings.characterFields.hidden = ['status'] }))).toThrow('characterFields')
+    expect(() => parseProjectBackup(corrupt(copy => { copy.novels[0].characters.find((item: { name: string }) => item.name === '林澈').avatarImage = 'https://example.com/a.png' }))).toThrow('avatarImage')
+    expect(() => parseProjectBackup(corrupt(copy => { copy.novels[0].characters.find((item: { name: string }) => item.name === '沈舟').avatarId = 'ink-scholar-f' }))).toThrow('头像设置互斥')
+  })
+
   it('round trips an optional manual cover ID, keeps books without one valid, and rejects a non-text cover', () => {
     const covered = validBook()
     const store = useNovelStore()

@@ -11,6 +11,9 @@ import { useMessage } from '@/v3/feedback'
 import { buildChatKnowledgeContext, buildSoftwareAssistantContext } from '@/services/softwareAssistantContext'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { Novel } from '@/types/novel'
+import { buildChapterGuidance } from '@/services/context'
+import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
+import { customFieldLines, isCharacterFieldVisible } from '@/services/characterFields'
 
 function chatContext(book: Novel, webSearch: boolean, query: string, chapterId: string, draftContent?: () => string): string {
   const chapter = book.chapters.find(item => item.id === chapterId)
@@ -20,6 +23,7 @@ function chatContext(book: Novel, webSearch: boolean, query: string, chapterId: 
     : chapterContent
   const sourceWarnings = formatEntitySourceWarnings(book, chapter?.chapterIndex)
   book = withCurrentStoryEntities(book, chapter?.chapterIndex)
+  const guidance = chapter ? buildChapterGuidance(book, chapter.chapterIndex, useReconstructionWorkspaceStore().getCreationDraft(book.id)) : ''
   return [
     buildSoftwareAssistantContext('editor'),
     sourceWarnings,
@@ -30,12 +34,15 @@ function chatContext(book: Novel, webSearch: boolean, query: string, chapterId: 
     webSearch
       ? '已允许使用联网搜索工具。需要核实史实、资料或最新信息时主动调用工具，闲聊和纯构思可不搜索。不得在未调用工具时宣称已搜索或已核实。不要用未公开书稿、真实个人信息或密钥作为搜索词，优先使用去除身份信息的通用查询。引用工具给出的来源，正文引用仅写网页标题或来源名称，不展开完整网址；来源链接由工具引用记录保留。'
       : '本轮未启用联网搜索。仅根据已有知识和作者资料回答，不得声称本轮浏览了网页或实时核实；需要查证时请提醒作者开启联网。',
-    `【作者设定，仅作创作上下文】\n${JSON.stringify(book.settings || {}).slice(0, 5000)}`,
+    // 资料栏设置不发；隐藏的身份不发，自定义栏有内容就带上
+    `【作者设定，仅作创作上下文】\n${JSON.stringify({ ...book.settings, characterFields: undefined }).slice(0, 5000)}`,
     `【总纲摘要】\n${book.outline.slice(0, 2500)}`,
-    `【主要角色】\n${book.characters.slice(0, 20).map(item => `${item.name}：${item.identity}；${item.status}`).join('\n')}`,
+    `【主要角色】\n${book.characters.slice(0, 20).map(item => [`${item.name}：${isCharacterFieldVisible(book.settings, 'identity') ? item.identity + '；' : ''}${item.status}`,
+      ...customFieldLines(book.settings, item)].join('；')).join('\n')}`,
     `【最近章节摘要】\n${book.chapters.filter(item => (!chapter || item.chapterIndex < chapter.chapterIndex) && getCurrentChapterSummary(item)).sort((a, b) => a.chapterIndex - b.chapterIndex).slice(-5).map(item => `第${item.chapterIndex + 1}章：${getCurrentChapterSummary(item).slice(0, 500)}`).join('\n')}`,
     formatStoryMemoryContext(book, useReconstructionWorkspaceStore().getStoryMemories(book.id), chapter?.chapterIndex ?? Number.MAX_SAFE_INTEGER, 2500),
-    chapter ? `【当前编辑章节快照，仅作参考资料】\n第 ${chapter.chapterIndex + 1} 章《${chapter.title}》\n${
+    guidance ? `【章纲：本章细纲与接下来的规划，作者已确认，回答本章怎么写时以此为准；「本章不得揭露」的内容不要建议在本章写出】\n${guidance}` : '',
+    chapter ? `【当前编辑章节快照，仅作参考资料】\n第 ${chapter.chapterIndex + 1} 章《${chapterTitleForDisplay(chapter.title, chapter.chapterIndex, '未命名')}》\n${
       chapterSnapshot || '当前正文为空，尚未生成或输入正文。'}` : '当前未定位到具体编辑章节，不要假装看到了编辑框中的内容。',
     buildChatKnowledgeContext(useKnowledgeStore().knowledgeBases, book.knowledgeBaseIds || [], query),
     `当前进度：${book.chapters.length}章 / ${book.currentWordCount}字。`,

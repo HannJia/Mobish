@@ -38,6 +38,8 @@ const integer = (value, path) => { number(value, path); if (!Number.isSafeIntege
     fail(path); };
 const positive = (value, path) => { number(value, path); if (value <= 0)
     fail(path); };
+const positiveInteger = (value, path) => { integer(value, path); if (value < 1)
+    fail(path); };
 const boolean = (value, path) => { if (typeof value !== 'boolean')
     fail(path); };
 const date = (value, path) => {
@@ -369,8 +371,18 @@ const draft = object({ id, entry: oneOf('idea', 'import', 'blank'), initialInput
             optional(approval)(item, `${path}.${key}`);
         }
     }, updatedAt: date, });
+const chapterOutline = object({ plot: text, keyEvents: list(text), endingState: text, viewpointCharacterId: optional(id),
+    castCharacterIds: list(id), mustHappen: list(text),
+    withheldReveals: list(object({ content: text, untilChapterNumber: positiveInteger })),
+});
+const chapterOutlineCandidate = object({ id, planId: optional(id), chapterNumber: positiveInteger, title: text, outline: chapterOutline,
+    baseVersion: text, source: oneOf('ai', 'breakdown'), status: oneOf('pending', 'adopted', 'discarded'), createdAt: date, decidedAt: optional(date),
+});
+const outlineOpeningCheck = object({ chapterNumber: positiveInteger, chapterId: optional(id), fromPlanId: id, createdAt: date });
 const workspace = object({ novelId: id, editorDrafts: optional(list(object({}), 10000)), creationDraft: optional(draft), candidates: list(candidate), reviewFindings: list(finding),
-    chapterReviews: list(review), aiRuns: list(run), canonMutations: list(mutation), storyMemories: optional(list(object({}))), impactReports: optional(list(object({}))) });
+    chapterReviews: list(review), aiRuns: list(run), canonMutations: list(mutation), storyMemories: optional(list(object({}))), impactReports: optional(list(object({}))),
+    chapterOutlineCandidates: optional(list(chapterOutlineCandidate)), outlineOpeningChecks: optional(list(outlineOpeningCheck)),
+});
 function unique(rows, path, seen = new Set()) {
     for (const row of rows) {
         if (seen.has(row.id))
@@ -551,6 +563,7 @@ function validateReconstructionWorkspaces(value, novels) {
         unique(item.impactReports || [], `${path}.${item.novelId}.impactReports`);
         for (const report of item.impactReports || [])
             (0, storyImpactValidation_1.assertStoryImpactReport)(report, item.novelId);
+        unique(item.chapterOutlineCandidates || [], `${path}.${item.novelId}.chapterOutlineCandidates`);
         const candidateIds = tables.get('canonMutationCandidateIds') || new Set();
         unique(item.canonMutations.map(row => ({ id: row.candidateId })), `${path}.canonMutations.candidateId`, candidateIds);
         tables.set('canonMutationCandidateIds', candidateIds); // SQL UNIQUE(candidate_id).

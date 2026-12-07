@@ -4,6 +4,7 @@ import { getCurrentChapterSummary } from '@/services/derivedSources'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
 import { getStoryMemoryStatus, resolveStoryMemorySource } from './storyMemory'
 import { withCurrentStoryEntities } from './effectiveStory'
+import { customFieldLines, isCharacterFieldVisible } from './characterFields'
 import { getRelationshipProjection, type RelationshipProjectionEdge } from './relationshipProjection'
 import { characterStateEvidenceIssue, getCharacterStateSnapshot, getPropositionCatalog, knowledgeStateLabels } from './reconstructionCharacterState'
 import { describeProposition, propositionOf, relationshipDimensionLabel } from './characterMemoryIdentity'
@@ -17,7 +18,7 @@ import type { MemoryKnowledgeEdge } from '@/types/characterMemory'
 import { entrySourceVersion, getCurrentEntrySummary } from './knowledgeSources'
 import { knowledgeSections } from './knowledgeSections'
 import { canUseKnowledgeEntry } from './knowledgeVisibility'
-import type { Novel, Chapter, Character, EventLogEntry, DataPanelItem, ChapterPlanHorizon, ChapterPlanStatus, StoryArcType, StoryArcStatus, StoryArcNode } from '@/types/novel'
+import type { Novel, Chapter, Character, CharacterFieldKey, EventLogEntry, DataPanelItem, ChapterPlanHorizon, ChapterPlanStatus, StoryArcType, StoryArcStatus, StoryArcNode } from '@/types/novel'
 import type { KnowledgeBase } from '@/stores/knowledge'
 import type { EmbeddingConfig } from '@/stores/config'
 import { execute, initDb, queryAll, runTransaction } from '@/services/database'
@@ -105,7 +106,27 @@ function hashToken(token: string): number {
   return Math.abs(hash)
 }
 
+/**
+ * embedText 和 lexicalRelevance 的正文侧结果只取决于文本本身。全书审校身份计算会把同一批章节、
+ * 设定反复打分，按文本缓存，结果与逐次计算完全相同。超过上限整体清空，避免长期占用内存。
+ */
+const embeddings = new Map<string, number[]>()
+const textBigrams = new Map<string, Set<string>>()
+function remember<T>(cache: Map<string, T>, limit: number, text: string, build: () => T): T {
+  let value = cache.get(text)
+  if (value === undefined) {
+    if (cache.size >= limit) cache.clear()
+    value = build()
+    cache.set(text, value)
+  }
+  return value
+}
+
 function embedText(text: string): number[] {
+  return remember(embeddings, 4000, text, () => computeEmbedding(text))
+}
+
+function computeEmbedding(text: string): number[] {
   const vector = Array.from({ length: VECTOR_SIZE }, () => 0)
   for (const token of tokenize(text)) {
     const idx = hashToken(token) % VECTOR_SIZE
@@ -122,10 +143,38 @@ function cosine(a: number[], b: number[]): number {
   return dot
 }
 
+/** 查询切成去重的词；同一段查询会对上百条记录打分、截取摘录，按文本缓存，返回同一个数组（调用方不得修改）。 */
+const queryTermCache = new Map<string, string[]>()
+function queryTerms(query: string): string[] {
+  return remember(queryTermCache, 200, query, () => Array.from(new Set(tokenize(query))))
+}
+
+/**
+ * 查询词拆成双字词集合和其余词；同一组查询词会对上百条记录打分，只拆一次。
+ * 其余词多是整句中文（没有空格可切），它在正文里出现，它的每个双字也必然出现；先查双字集合，排除大部分再做 includes。
+ */
+const splitTerms = new WeakMap<string[], { pairs: Set<string>; others: Array<{ term: string; pairs: string[] }> }>()
+
 function lexicalRelevance(terms: string[], text: string): number {
   if (terms.length === 0) return 0
   const normalized = text.toLowerCase()
-  const matched = terms.filter(term => normalized.includes(term)).length
+  // 两个字符的词（中文双字）查预先切好的双字集合，与 includes 等价；其余仍用 includes
+  // 每条记录要存正文和标题两份，长篇的记录数会超过几百条；上限太小会反复清空重算
+  const bigrams = remember(textBigrams, 4000, normalized, () => {
+    const set = new Set<string>()
+    for (let i = 0; i < normalized.length - 1; i++) set.add(normalized.slice(i, i + 2))
+    return set
+  })
+  let split = splitTerms.get(terms)
+  if (!split) {
+    split = { pairs: new Set(terms.filter(term => term.length === 2)), others: terms.filter(term => term.length !== 2).map(term => ({
+      term, pairs: Array.from({ length: term.length - 1 }, (_, i) => term.slice(i, i + 2)) })) }
+    splitTerms.set(terms, split)
+  }
+  // 查询词已去重，双字命中数就是两个集合的交集大小，从较小的一边数
+  const [small, large] = split.pairs.size <= bigrams.size ? [split.pairs, bigrams] : [bigrams, split.pairs]
+  let matched = split.others.filter(({ term, pairs }) => pairs.every(pair => bigrams.has(pair)) && normalized.includes(term)).length
+  for (const pair of small) if (large.has(pair)) matched++
   return matched / terms.length
 }
 
@@ -220,14 +269,17 @@ function characterRecord(novel: Novel, character: Character, relationships: Rela
   const novelId = novel.id
   relationships = [...relationships].sort((a, b) => a.target.id.localeCompare(b.target.id) || a.relation.localeCompare(b.relation))
   const relations = relationships.map(edge => `${edge.target.name}｜${edge.dimensionLabel}:${edge.relation}（${edge.origin === 'author' ? '作者基础设定' : '正文已确认'}）`).join('；')
+  // 本书「资料栏」里隐藏的栏不进索引（检索结果会发给 AI），自定义栏按「栏名：内容」进索引
+  const shown = (key: CharacterFieldKey) => isCharacterFieldVisible(novel.settings, key)
   const content = [
     character.name,
-    character.aliases?.join('、'),
-    character.identity,
-    character.personality,
-    character.powerLevel,
-    character.faction,
-    character.description,
+    shown('aliases') ? character.aliases?.join('、') : '',
+    shown('identity') ? character.identity : '',
+    shown('personality') ? character.personality : '',
+    shown('powerLevel') ? character.powerLevel : '',
+    shown('faction') ? character.faction : '',
+    shown('description') ? character.description : '',
+    ...customFieldLines(novel.settings, character),
     relations,
     character.events?.join('；'),
   ].filter(Boolean).join('\n')
@@ -615,14 +667,14 @@ export function retrieveSemanticEvidence(
   options: { beforeChapterIndex?: number; sourceType?: SemanticSourceType } = {},
 ): SemanticEvidence[] {
   const queryVector = embedText(query)
-  const queryTerms = Array.from(new Set(tokenize(query)))
+  const terms = queryTerms(query)
   const candidates = uniqueSemanticRecords(records)
   const direct = candidates
     .filter(record => (!options.sourceType || record.sourceType === options.sourceType)
       && (options.beforeChapterIndex === undefined || isSemanticRecordBeforeChapter(record, options.beforeChapterIndex)))
     .map(record => ({
       ...record,
-      score: relevanceScore(queryTerms, queryVector, record),
+      score: relevanceScore(terms, queryVector, record),
       citation: citationFor(record),
     }))
     .filter(record => record.score >= minScore)
@@ -652,11 +704,11 @@ function expandAndRankSemanticEvidence(query: string, records: SemanticRecord[],
   const expansions = expandSemanticMemoryGraph(graph, seeds)
   const recordById = new Map(visible.map(record => [record.id, record]))
   const queryVector = embedText(query)
-  const queryTerms = Array.from(new Set(tokenize(query)))
+  const terms = queryTerms(query)
   const related = expansions.flatMap(expansion => {
     const record = recordById.get(expansion.recordId)
     if (!record || directIds.has(record.id) || (options.sourceType && record.sourceType !== options.sourceType)) return []
-    const score = relevanceScore(queryTerms, queryVector, record)
+    const score = relevanceScore(terms, queryVector, record)
     return [{ ...record, score, citation: citationFor(record), graphDistance: expansion.graphDistance, path: expansion.path }]
   }).sort(compareEvidence)
   // The deepest author-confirmed causal chain takes one expansion slot first; its path carries every hop.
@@ -702,17 +754,18 @@ function diversifyEvidence(evidence: SemanticEvidence[], maxResults: number): Se
 export function relevantExcerpt(text: string, query: string, limit: number): string {
   const normalized = text.replace(/\s+/g, ' ').trim()
   if (normalized.length <= limit) return normalized
-  const terms = Array.from(new Set(tokenize(query)))
   const lower = normalized.toLowerCase()
   const starts = new Set([0])
   const windowSize = limit - 2
-  // 每个词的全部出现位置（含重叠），按位置升序；窗口内的命中用二分查找，避免对每个候选窗口重复切片搜索。
-  const positions = terms.map(term => {
+  // 每个词的全部出现位置（含重叠），按位置升序。
+  // 查询是整段章节文字，切出的词大多不在这条证据里，先去掉，它们对任何窗口都不计分。
+  const terms: string[] = [], positions: number[][] = []
+  for (const term of queryTerms(query)) {
     const found: number[] = []
     let at = lower.indexOf(term)
     while (at >= 0) { found.push(at); at = lower.indexOf(term, at + 1) }
-    return found
-  })
+    if (found.length) { terms.push(term); positions.push(found) }
+  }
   terms.forEach((term, index) => {
     let last = -term.length
     for (const at of positions[index]) {
@@ -721,28 +774,33 @@ export function relevantExcerpt(text: string, query: string, limit: number): str
       starts.add(Math.max(0, Math.min(normalized.length - windowSize, at - Math.floor(windowSize / 3))))
     }
   })
-  const firstAtOrAfter = (found: number[], from: number) => {
-    let low = 0, high = found.length
-    while (low < high) { const mid = (low + high) >> 1; if (found[mid] < from) low = mid + 1; else high = mid }
-    return low < found.length ? found[low] : -1
+  // 窗口按位置从小到大算：每个词指向它在窗口起点之后的第一次出现，指针只往前走。
+  const scores = new Map<number, { score: number; margin: number }>()
+  const next = terms.map(() => 0)
+  for (const candidate of [...starts].sort((a, b) => a - b)) {
+    const windowEnd = Math.min(candidate + windowSize, lower.length)
+    let score = 0, minStart = Infinity, maxEnd = -Infinity
+    for (let index = 0; index < terms.length; index++) {
+      const found = positions[index]
+      let k = next[index]
+      while (k < found.length && found[k] < candidate) k++
+      next[index] = k
+      const at = found[k], length = terms[index].length
+      if (k === found.length || at + length > windowEnd) continue
+      score += Math.min(length, 12)
+      minStart = Math.min(minStart, at - candidate)
+      maxEnd = Math.max(maxEnd, at - candidate + length)
+    }
+    // Equal keyword coverage should leave room around the matched fact, so a
+    // hit at the right edge does not cut off the rest of its sentence.
+    scores.set(candidate, { score, margin: score ? Math.min(minStart, windowSize - maxEnd) : 0 })
   }
+  // 按原来的候选顺序挑，同分同余量时先出现的候选胜出
   let start = 0
   let best = -1
   let bestMargin = -1
   for (const candidate of starts) {
-    const windowEnd = Math.min(candidate + windowSize, lower.length)
-    let score = 0, minStart = Infinity, maxEnd = -Infinity, matched = false
-    terms.forEach((term, index) => {
-      const at = firstAtOrAfter(positions[index], candidate)
-      if (at < 0 || at + term.length > windowEnd) return
-      score += Math.min(term.length, 12)
-      matched = true
-      minStart = Math.min(minStart, at - candidate)
-      maxEnd = Math.max(maxEnd, at - candidate + term.length)
-    })
-    // Equal keyword coverage should leave room around the matched fact, so a
-    // hit at the right edge does not cut off the rest of its sentence.
-    const margin = matched ? Math.min(minStart, windowSize - maxEnd) : 0
+    const { score, margin } = scores.get(candidate)!
     if (score > best || (score === best && margin > bestMargin)) { best = score; bestMargin = margin; start = candidate }
   }
   return (start > 0 ? '…' : '') + normalized.slice(start, start + windowSize)
@@ -930,10 +988,10 @@ async function synchronizeSnapshot(
       provider = 'local'
       model = 'local-hash-v1'
       prepared = prepare(provider, model)
-      embeddedVectors = prepared.needsEmbedding.map(record => embedText(`${record.title}\n${record.content}`))
+      embeddedVectors = prepared.needsEmbedding.map(record => computeEmbedding(`${record.title}\n${record.content}`))
     }
   } else if (provider === 'local') {
-    embeddedVectors = prepared.needsEmbedding.map(record => embedText(`${record.title}\n${record.content}`))
+    embeddedVectors = prepared.needsEmbedding.map(record => computeEmbedding(`${record.title}\n${record.content}`))
   }
 
   const vectorsById = new Map(prepared.needsEmbedding.map((record, index) => [record.id, embeddedVectors[index]]))
@@ -1044,7 +1102,7 @@ export async function queryPersistedSemanticEvidence(
     catch (error) { console.warn('Vector memory query failed, using current local records', error) }
   }
   const localQueryVector = embedText(query)
-  const queryTerms = Array.from(new Set(tokenize(query)))
+  const terms = queryTerms(query)
   // Re-read after network I/O. Deleted sources disappear and edited/new sources
   // are ranked locally until synchronization builds their vectors.
   const current = readAllCurrent()
@@ -1063,7 +1121,7 @@ export async function queryPersistedSemanticEvidence(
       const vector = remote || local ? storedVector : embedText([record.title, record.content].join('\n'))
       return {
         ...record,
-        score: relevanceScore(queryTerms, queryVector, record, vector),
+        score: relevanceScore(terms, queryVector, record, vector),
         citation: citationFor(record),
         retrieval: { method: remote ? 'remote' as const : 'local' as const, indexed: fresh },
       }

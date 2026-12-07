@@ -3,7 +3,7 @@ import type { CanonMutationRecord } from '@/types/reconstruction'
 import type { EventCausalityBinding, EventCausalityDraft, EventCausalityRevision } from '@/types/eventCausality'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { projectCanonicalEntities } from './entityProvenance'
-import { sourceNovel } from './effectiveStory'
+import { canonicalEntities, sourceNovel } from './effectiveStory'
 import { EVENT_CANON_FIELDS } from '@/types/entityProvenance'
 
 import { assertEventCausalityRevision, eventCausalityLabels } from './eventCausalityValidation'
@@ -25,7 +25,7 @@ function version(novel: Novel, chapterId: string, cache?: ProjectionCache): stri
 function binding(novel: Novel, eventId: string, boundary: number, cache?: ProjectionCache): EventCausalityBinding {
   let events = cache?.events.get(boundary), invalid = cache?.invalidEvents.get(boundary)
   if (!events) {
-    const projection = projectCanonicalEntities(sourceNovel(novel), boundary + 1)
+    const projection = canonicalEntities(sourceNovel(novel), boundary + 1)
     events = projection.events
     invalid = new Set(projection.issues.filter(issue => issue.entityType === 'event').map(issue => issue.entityId))
     cache?.events.set(boundary,events); cache?.invalidEvents.set(boundary,invalid)

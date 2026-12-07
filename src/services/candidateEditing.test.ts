@@ -28,6 +28,11 @@ describe('structured story candidate editing', () => {
     expect(() => buildEditedCandidateValue(make('knowledge', { fact: '城主在世', state: 'false_belief' }), {})).toThrow('相信')
     expect(() => buildEditedCandidateValue(candidate, { title: ' ' })).toThrow('标题')
   })
+  it('sets candidate gender or omits it when the author selects unknown', () => {
+    const candidate = make('fact', { kind: 'character', name: '林澈', gender: 'female' })
+    expect(JSON.parse(buildEditedCandidateValue(candidate, { gender: '' }))).not.toHaveProperty('gender')
+    expect(JSON.parse(buildEditedCandidateValue(candidate, { gender: 'male' }))).toMatchObject({ gender: 'male' })
+  })
   it.each(['0', '-1', 'Infinity', 'NaN', ''])('rejects invalid day count %s', elapsedDays => {
     expect(() => buildEditedCandidateValue(make('timeline', { elapsedDays: 1 }), { elapsedDays })).toThrow()
   })

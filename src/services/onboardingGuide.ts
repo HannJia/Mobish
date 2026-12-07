@@ -89,7 +89,7 @@ export const GUIDE_SCENES: Record<GuideSceneId, GuideStepDef[]> = {
     { id: 'write.finalize', title: '定稿核对与入典', body: '点「核对」先检查审校和待确认变化；「采纳入正文」改稿，「采纳入典」确认故事事实。' },
   ]),
   plan: guideSteps('plan', '/plan/', [
-    { id: 'plan.chapters', title: '编辑分卷与章纲', body: '从「规划工作台」进入，可以调整章纲、目标与故事推进节奏。' },
+    { id: 'plan.chapters', title: '分卷与场景规划', body: '章纲在「逐章细纲」里逐章写和改；规划工作台保留分卷、场景设计、弧线和事件。' },
     { id: 'plan.arcs', title: '查看故事弧线', body: '情节线上虚线表示计划，实心节点表示已有正文来源的实际发生事件。' },
   ]),
   codex: guideSteps('codex', '/codex/', [
@@ -121,7 +121,7 @@ export const GUIDE_BEACONS = {
   'write.margin': beacon(GUIDE_SCENES.write_deep[2], '看朱批'),
   'write.candidate': beacon(GUIDE_SCENES.write_deep[3], '看候选'),
   'write.finalize': beacon(GUIDE_SCENES.write_deep[4], '定稿核对'),
-  'plan.chapters': beacon(GUIDE_SCENES.plan[0], '改章纲'),
+  'plan.chapters': beacon(GUIDE_SCENES.plan[0], '规划工作台'),
   'plan.arcs': beacon(GUIDE_SCENES.plan[1], '看弧线'),
   'codex.chapter': beacon(GUIDE_SCENES.codex[0], '按章回看'),
   'codex.source': beacon(GUIDE_SCENES.codex[1], '查来源'),

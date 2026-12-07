@@ -49,6 +49,26 @@ describe('chat lifecycle and book isolation', () => {
     local.stop(); scope.stop()
   })
 
+  it('reads the current chapter outline and its withheld reveals', async () => {
+    const { first, scope, store } = setup()
+    const chapters = ['第一章正文。', '第二章正文。'].map(content => store.addChapter(first.id, { content })!)
+    await useReconstructionWorkspaceStore().saveChapterOutline(first.id, { chapterNumber: chapters[1].chapterIndex + 1, title: '夜访', outline: {
+      plot: '三更后，沈砚翻进盐仓旧址，撞见持刀的白鹭。', keyEvents: ['夜探盐仓', '撞见白鹭'], endingState: '白鹭约他三天后在渡口见',
+      castCharacterIds: [], mustHappen: [], withheldReveals: [{ content: '白鹭是遇难者的女儿', untilChapterNumber: 7 }] } })
+    const local = effectScope(), chat = local.run(() => useAssistantChat(() => first.id, () => chapters[1].id))!
+    vi.mocked(chatWithOptionalSearch).mockResolvedValue({ content: '建议' })
+    chat.inputText.value = '这一章怎么写'; await chat.sendMessage()
+    const prompt = vi.mocked(chatWithOptionalSearch).mock.calls[0][0].messages[0].content
+    expect(prompt).toContain('【章纲：本章细纲与接下来的规划')
+    expect(prompt).toContain('撞见持刀的白鹭')
+    expect(prompt).toContain('白鹭约他三天后在渡口见')
+    expect(prompt).toContain('本章不得揭露：白鹭是遇难者的女儿')
+    const other = local.run(() => useAssistantChat(() => first.id, () => chapters[0].id))!
+    other.inputText.value = '这一章怎么写'; await other.sendMessage()
+    expect(vi.mocked(chatWithOptionalSearch).mock.calls[1][0].messages[0].content).not.toContain('本章不得揭露：')
+    local.stop(); scope.stop()
+  })
+
   it('excludes unconfirmed or stale chapter summaries and uses them only after confirmation', async () => {
     const { chat, first, scope, store } = setup()
     const chapter = store.addChapter(first.id, { content: '作者正文。' })!

@@ -4,6 +4,7 @@ import { escapeHtml, renderMd } from '@/utils/markdown'
 import { formatChatReply, chatSourceTitle } from '@/utils/chatPresentation'
 import { safeSourceUrl } from '@/services/chatSearch'
 import { cleanNovelForExport } from './invisibleChars'
+import { mobilePublishText } from './proseBlankLines'
 
 // Export only the creative discussion archive, never assistant chat, credentials,
 // manuscript or current settings that could be mistaken for the original proposal.
@@ -35,7 +36,7 @@ export function exportInspirationArchive(novel: Novel, format: 'markdown' | 'jso
   downloadFile(`${filename}-灵感记录.md`, lines.join('\n'), 'text/markdown;charset=utf-8')
 }
 
-// 导出为 TXT 文本
+// 导出为 TXT 文本：正文按手机发布格式排（段首两个全角空格、段间空一行）
 export function exportToTXT(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): number {
   const { novel, removed } = cleanNovelForExport(sourceNovel)
   const lines: string[] = []
@@ -70,7 +71,7 @@ export function exportToTXT(sourceNovel: Novel, options: { bodyOnly?: boolean } 
   for (const chapter of novel.chapters) {
     lines.push(`第${chapter.chapterIndex + 1}章 ${chapter.title}`)
     lines.push('')
-    lines.push(chapter.content || '（暂无内容）')
+    lines.push(chapter.content.trim() ? mobilePublishText(chapter.content) : '（暂无内容）')
     lines.push('')
     lines.push('-'.repeat(30))
     lines.push('')

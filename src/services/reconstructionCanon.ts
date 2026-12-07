@@ -110,6 +110,7 @@ function addCanonicalCharacter(novel: Novel, candidate: CandidateChange, value: 
   if (!name) throw new CanonMutationError('角色候选缺少角色名')
   if (!novel.characters) novel.characters = []
   const existing = novel.characters.find(character => normalizeName(character.name) === normalizeName(name))
+  const gender = value.gender === 'male' || value.gender === 'female' ? value.gender : undefined
   const fields: Partial<Character> = {
     identity: String(value.identity || '').trim(),
     personality: String(value.personality || '').trim(),
@@ -136,6 +137,10 @@ function addCanonicalCharacter(novel: Novel, candidate: CandidateChange, value: 
         changed = true
       }
     }
+    if (!existing.gender && gender) {
+      existing.gender = gender
+      changed = true
+    }
     return { changed, summary: '更新角色「' + existing.name + '」',
       entity: { kind: 'character', target: existing, before, fields: [...(needsIdentity ? ['$exists', 'name'] : []), ...appliedFields] } }
   }
@@ -155,6 +160,7 @@ function addCanonicalCharacter(novel: Novel, candidate: CandidateChange, value: 
     relationships: [],
     events: [],
     avatarColor: colors[novel.characters.length % colors.length],
+    ...(gender ? { gender } : {}),
   }
   novel.characters.push(created)
   return { changed: true, summary: '新增角色「' + name + '」', entity: { kind: 'character', target: created } }

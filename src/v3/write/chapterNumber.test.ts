@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chapterHeading, chapterTitleForDisplay, chineseNumber } from './chapterNumber'
+import { chapterHeading, chapterLabel, chapterTitleForDisplay, chineseNumber } from './chapterNumber'
 
 describe('chineseNumber', () => {
   it.each([
@@ -37,5 +37,19 @@ describe('chapterTitleForDisplay', () => {
     ['', 0, '未命名章节'],
   ])('formats %s for chapter %i as %s', (title, index, expected) => {
     expect(chapterTitleForDisplay(title, index)).toBe(expected)
+  })
+})
+
+describe('chapterLabel', () => {
+  it.each([
+    ['第1章 港城杂记', 0, '第1章 港城杂记'],
+    ['第三章：雨夜', 2, '第3章 雨夜'],
+    ['渡口来信', 1, '第2章 渡口来信'],
+    ['第1章 回忆', 4, '第5章 第1章 回忆'],
+    ['第2章', 1, '第2章'],
+    ['', 0, '第1章'],
+    [undefined, 6, '第7章'],
+  ])('writes %s for chapter index %i as %s', (title, index, expected) => {
+    expect(chapterLabel(index, title)).toBe(expected)
   })
 })

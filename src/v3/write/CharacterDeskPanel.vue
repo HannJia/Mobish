@@ -54,7 +54,7 @@
           :aria-expanded="expandedId === item.character.id"
           @click="toggleExpand(item.character.id)"
         >
-          <CharacterAvatar :character="item.character" :size="30" />
+          <CharacterAvatar v-if="showAvatars && avatars.get(item.character.id)?.avatar" :character="item.character" :avatar="avatars.get(item.character.id)?.avatar" :size="30" />
           <div class="char-head-main">
             <div class="char-head-line">
               <strong>{{ item.character.name }}</strong>
@@ -62,7 +62,7 @@
               <span class="char-tag" :class="statusTagClass(item.character.status)">{{ item.character.status }}</span>
             </div>
             <div class="char-head-sub">
-              <span>{{ item.character.identity || '身份未记录' }}</span>
+              <span v-if="visible('identity')">{{ item.character.identity || '身份未记录' }}</span>
               <span v-if="!item.visibleAtChapter && item.presence === 'other'" class="char-future-note">
                 · 第{{ item.character.firstAppearChapter + 1 }}章起
               </span>
@@ -76,7 +76,7 @@
 
         <div v-if="expandedId === item.character.id" class="char-card-body">
           <div v-if="metaChips(item.character).length" class="char-meta-grid">
-            <div v-for="chip in metaChips(item.character)" :key="chip.label" class="char-meta-item">
+            <div v-for="(chip, index) in metaChips(item.character)" :key="index" class="char-meta-item">
               <span>{{ chip.label }}</span>
               <b>{{ chip.value }}</b>
             </div>
@@ -177,8 +177,10 @@
 import { computed, ref, watch } from 'vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import CharacterAvatar from '@/components/CharacterAvatar.vue'
+import { matchBookAvatars, novelAvatarEra } from '@/data/characterAvatars'
 import { deriveCharacterDesk, type CharacterDeskItem } from '@/v3/selectors/characterDesk'
-import type { Chapter, Character, EquipmentState, Novel } from '@/types/novel'
+import type { Chapter, Character, CharacterFieldKey, EquipmentState, HideableCharacterFieldKey, Novel } from '@/types/novel'
+import { characterFieldSettings } from '@/services/characterFields'
 import type { CanonMutationRecord } from '@/types/reconstruction'
 import type { ChapterAppearances } from '@/services/characterAppearances'
 import type { DataPanelFieldTemporalKind } from '@/services/dataPanelReference'
@@ -190,6 +192,8 @@ const props = defineProps<{
   planText: string
   canonMutations: CanonMutationRecord[]
   chapterAppearances?: ChapterAppearances
+  /** 从细纲点人物进来时展开这一位。 */
+  focusId?: string
 }>()
 
 const query = ref('')
@@ -197,6 +201,11 @@ const includeFuture = ref(false)
 const expandedId = ref('')
 const openQuotes = ref(new Set<string>())
 const returnTo = computed(() => `/write/${props.novel.id}/${props.chapter.id}?tab=character`)
+const avatars = computed(() => matchBookAvatars(props.novel, novelAvatarEra(props.novel)))
+// 本书「资料栏」：关掉头像就只留名字；隐藏的栏不显示，自定义栏有内容就列出来
+const fieldSettings = computed(() => characterFieldSettings(props.novel.settings))
+const showAvatars = computed(() => !fieldSettings.value.hideAvatars)
+const visible = (key: CharacterFieldKey) => !fieldSettings.value.hidden.includes(key as HideableCharacterFieldKey)
 
 const temporalLabel: Record<DataPanelFieldTemporalKind, string> = {
   'before-chapter': '章前',
@@ -220,6 +229,7 @@ watch(() => [props.chapter.id, desk.value.items.map(item => item.character.id).j
   if (!ids.length) { expandedId.value = ''; return }
   if (!expandedId.value || !ids.includes(expandedId.value)) expandedId.value = ids[0]
 }, { immediate: true })
+watch(() => props.focusId, id => { if (id) expandedId.value = id }, { immediate: true })
 
 watch(() => props.chapter.id, () => {
   openQuotes.value = new Set()
@@ -251,10 +261,11 @@ function equipmentTagClass(state: EquipmentState): string {
 
 function metaChips(character: Character): Array<{ label: string; value: string }> {
   return [
-    character.faction ? { label: '阵营', value: character.faction } : null,
-    character.powerLevel ? { label: '实力', value: character.powerLevel } : null,
-    character.aliases?.length ? { label: '别称', value: character.aliases.join('、') } : null,
-    character.personality ? { label: '性格', value: character.personality } : null,
+    visible('faction') && character.faction ? { label: '阵营', value: character.faction } : null,
+    visible('powerLevel') && character.powerLevel ? { label: '实力', value: character.powerLevel } : null,
+    visible('aliases') && character.aliases?.length ? { label: '别称', value: character.aliases.join('、') } : null,
+    visible('personality') && character.personality ? { label: '性格', value: character.personality } : null,
+    ...fieldSettings.value.custom.map(field => character.customFields?.[field.id] ? { label: field.label, value: character.customFields[field.id] } : null),
   ].filter((item): item is { label: string; value: string } => Boolean(item))
 }
 

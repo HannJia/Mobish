@@ -1800,8 +1800,10 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     const saved = await stored(), proposal = novel.storyStateProposals![0]
     const { editorDrafts: _savedDrafts, ...savedWorkspace } = saved.workspace
     const { editorDrafts: _beforeDrafts, ...beforeWorkspace } = before.workspace
-    expect({ ...savedWorkspace, impactReports: saved.workspace.impactReports || [], storyMemories: saved.workspace.storyMemories || [] }).toEqual({ ...beforeWorkspace,
-      impactReports: before.workspace.impactReports || [], storyMemories: before.workspace.storyMemories || [] })
+    // 保存时把缺省的可选集合补成空数组，比较前两边统一补齐。
+    const optional = (row: typeof saved.workspace) => ({ impactReports: row.impactReports || [], storyMemories: row.storyMemories || [],
+      chapterOutlineCandidates: row.chapterOutlineCandidates || [], outlineOpeningChecks: row.outlineOpeningChecks || [] })
+    expect({ ...savedWorkspace, ...optional(saved.workspace) }).toEqual({ ...beforeWorkspace, ...optional(before.workspace) })
     expect(novel.eventLog).toEqual(before.novel!.eventLog)
     failWrite()
     await expect(novels.rejectStoryStateProposal(novel.id, proposal.id)).rejects.toThrow('模拟磁盘')

@@ -18,16 +18,19 @@ import WriteView from './WriteView.vue'
 const state = vi.hoisted(() => ({ session: {} as ReturnType<typeof useChapterSession>, ai: {} as ReturnType<typeof useChapterAi> }))
 vi.mock('./useChapterSession', () => ({ useChapterSession: () => state.session }))
 vi.mock('./useChapterAi', () => ({ useChapterAi: () => state.ai }))
+const copyText = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/clipboard', () => ({ copyText }))
 vi.mock('@/composables/useWritingAdvisor', () => ({ useWritingAdvisor: () => ({
   error: ref(''), analyzing: ref(false), stale: ref(false), result: ref(null), lastMode: ref('scene'), analyzingModes: ref([]),
   analyze: vi.fn(), stop: vi.fn(), clear: vi.fn(), getSuggestionSourceVersion: vi.fn(),
 }) }))
 
 const revealRange = vi.fn()
+const replaceText = vi.fn()
 const EditorDouble = defineComponent({
   props: ['modelValue', 'marks', 'readonly'], emits: ['selection', 'scroll', 'layout', 'ready', 'mark-click', 'update:modelValue'],
   setup(_props, { expose }) {
-    expose({ getSelectionOffsets: () => ({ start: 0, end: 3 }), revealRange, coordsAtOffset: () => ({ top: 250, bottom: 286, left: 200 }) })
+    expose({ getSelectionOffsets: () => ({ start: 0, end: 3 }), revealRange, replaceText, coordsAtOffset: () => ({ top: 250, bottom: 286, left: 200 }) })
     return {}
   },
   template: '<div class="editor-double"><div class="editor-content">{{ modelValue }}</div><slot /></div>',
@@ -115,9 +118,9 @@ describe('V3 写作台原型交互', () => {
     expect(wrapper.get('.desk-side').text()).not.toContain('review-v')
   })
 
-  it('默认打开最前面的对话，没有批注时不预留空批注栏', async () => {
+  it('本章没有细纲时默认打开对话，没有批注时不预留空批注栏', async () => {
     await mountDesk()
-    expect(wrapper.findAll('.desk-tabs button').map(tab => tab.text())).toEqual(['对话', '角色', '记忆', '候选', '审校', '文风'])
+    expect(wrapper.findAll('.desk-tabs button').map(tab => tab.text())).toEqual(['细纲', '对话', '角色', '记忆', '候选', '审校'])
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('对话')
     expect(wrapper.get('.desk-tabs button.on').attributes('aria-selected')).toBe('true')
     expect(wrapper.get('.paper').classes()).not.toContain('with-margins')
@@ -154,6 +157,34 @@ describe('V3 写作台原型交互', () => {
     expect(localStorage.getItem('mojian-v3-writing-typography')).toContain('"fontSize":22')
     expect(localStorage.getItem('mojian-v3-writing-typography')).toContain('"paragraphSpacing":1.3')
     expect(localStorage.getItem('mojian-v3-writing-typography')).toContain('"letterSpacing":0.08')
+  })
+
+  it('正文排版里可以一键清理本章多余空行，经由编辑器改写以便撤销', async () => {
+    replaceText.mockClear()
+    ;(state.session.content as Ref<string>).value = '林澈推门进来。\n\n灯还亮着。\n\n\n\n他没有拆信。'
+    await mountDesk()
+    document.querySelector<HTMLButtonElement>('#v3-status [aria-label="正文排版"]')!.click()
+    await flushPromises()
+    const tidy = [...document.querySelectorAll<HTMLButtonElement>('.write-type-tidy button')].find(item => item.textContent?.includes('清理本章多余空行'))!
+    tidy.click()
+    await flushPromises()
+    expect(replaceText).toHaveBeenCalledWith('林澈推门进来。\n灯还亮着。\n\n他没有拆信。')
+    ;(state.session.content as Ref<string>).value = '林澈推门进来。\n灯还亮着。'
+    await flushPromises()
+    tidy.click()
+    expect(replaceText).toHaveBeenCalledOnce()
+  })
+
+  it('正文排版里可以按手机发布格式复制本章，编辑器正文不变', async () => {
+    copyText.mockReset().mockResolvedValue(undefined)
+    ;(state.session.content as Ref<string>).value = '林澈推门进来。\n灯还亮着。'
+    await mountDesk()
+    document.querySelector<HTMLButtonElement>('#v3-status [aria-label="正文排版"]')!.click()
+    await flushPromises()
+    ;[...document.querySelectorAll<HTMLButtonElement>('.write-type-tidy button')].find(item => item.textContent?.includes('手机发布格式'))!.click()
+    await flushPromises()
+    expect(copyText).toHaveBeenCalledWith('　　林澈推门进来。\n\n　　灯还亮着。')
+    expect(state.session.content.value).toBe('林澈推门进来。\n灯还亮着。')
   })
 
   it('稿纸区纯粹保留正文不嵌定稿检查卡，顶栏主笔左侧集中放置定稿检查、全章审校与核对入口', async () => {
@@ -296,10 +327,35 @@ describe('V3 写作台原型交互', () => {
     expect(titleInput()).toBe(true)
     state.ai.completeBusy.value = false
   })
+  it('本章有细纲时默认打开细纲；标题下入口打开细纲；点出场人物转到角色标签', async () => {
+    const novel = state.session.novel.value!
+    novel.characters.push({ id: 'p-lin', name: '林澈' } as typeof novel.characters[number])
+    novel.chapterPlans = [{ id: 'plan-1', horizon: 'next', title: '雨夜拆信', objective: '', summary: '', beats: [],
+      targetChapterStart: currentChapter.chapterIndex, targetChapterEnd: currentChapter.chapterIndex, relatedArcIds: [], relatedEventIds: [],
+      status: 'planned', source: 'user', createdAt: '', updatedAt: '',
+      outline: { plot: '林澈在灯下拆开那封信。', keyEvents: ['推门', '拆信'], endingState: '他决定连夜出城。', viewpointCharacterId: 'p-lin',
+        castCharacterIds: [], mustHappen: [], withheldReveals: [] } }]
+    await mountDesk()
+    expect(wrapper.get('.desk-tabs button.on').text()).toBe('细纲')
+    expect(wrapper.get('#desk-panel-outline').text()).toContain('他决定连夜出城。')
+    expect(wrapper.get('.outline-link').text()).toBe('本章细纲')
+    await button('对话').trigger('click')
+    await wrapper.get('.outline-link').trigger('click')
+    expect(wrapper.get('.desk-tabs button.on').text()).toBe('细纲')
+    await wrapper.get('#desk-panel-outline .ol-person').trigger('click')
+    expect(wrapper.get('.desk-tabs button.on').text()).toBe('角色')
+  })
+  it('旧链接 ?tab=style 打开审校里的文风检查', async () => {
+    await mountDesk({ tab: 'style' })
+    expect(wrapper.get('.desk-tabs button.on').text()).toBe('审校')
+    expect(wrapper.get('.review-seg button[aria-pressed="true"]').text()).toBe('文风检查')
+  })
   it('文风标签本地体检：列出命中、点一条定位原句，改写此处走选区候选，对白命中默认折叠', async () => {
     state.session.content.value = '她不由得低头。\n“我不禁想笑。”他说。'
     await mountDesk()
-    await button('文风').trigger('click')
+    await button('审校').trigger('click')
+    await button('文风检查').trigger('click')
+    expect(wrapper.get('.review-seg button[aria-pressed="true"]').text()).toBe('文风检查')
     await wrapper.findAll('button').find(item => item.text() === '本地体检')!.trigger('click')
     await flushPromises()
     const items = wrapper.findAll('.style-panel > .style-list li')
@@ -326,6 +382,51 @@ describe('V3 写作台原型交互', () => {
     await flushPromises()
     expect(state.session.saveNow).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.params.chapterId).toBe(second.id)
+  })
+  it('目录悬停删除：先保存当前章，按删除预览确认，删掉正在写的章后换到下一章', async () => {
+    const novels = useNovelStore()
+    const novelId = novels.novels[0].id
+    const second = novels.addChapter(novelId, { title: '旧河', content: '第二章正文。' })!
+    state.session.content.value += '\n未保存的正文。'
+    const preview = vi.spyOn(novels, 'previewChapterDeletion').mockReturnValue({ kind: 'middle', reviewItems: ['事件「夜访」原计划在被删的第 1 章，现在落在新的第 1 章，请核对'],
+      deleted: [{ id: currentChapter.id, number: 1, title: '雨夜', wordCount: 300, hasOutline: true }], movedOutlineChapterCount: 1,
+      outlineMoves: [{ before: [2, 2], after: [1, 1] }], changedRangePlans: [{ title: '旧火', before: [1, 3], after: [1, 2] }] })
+    const baseline = { novelId } as ReturnType<typeof novels.captureChapterDeletionBaseline>
+    vi.spyOn(novels, 'captureChapterDeletionBaseline').mockReturnValue(baseline)
+    const remove = vi.spyOn(novels, 'deleteChapter').mockResolvedValue(true)
+    const router = await mountDesk()
+    const { dialogs, runDialogAction } = await import('../feedback')
+    const del = wrapper.findAll('.tree-del').find(item => item.attributes('aria-label') === `删除第 ${currentChapter.chapterIndex + 1} 章`)!
+    await del.trigger('click'); await flushPromises()
+    expect(state.session.saveNow).toHaveBeenCalledTimes(1)
+    expect(preview).toHaveBeenCalledWith(novelId, currentChapter.id)
+    const dialog = dialogs[dialogs.length - 1]!
+    expect(dialog.title).toBe('删除章节')
+    expect(dialog.content).toContain('这一章的细纲会一起归档')
+    expect(dialog.content).toContain('第 2 章 → 第 1 章')
+    expect(dialog.content).toContain('跨章规划「旧火」：第 1–3 章 → 第 1–2 章')
+    expect(dialog.content).toContain('· 事件「夜访」')
+    await runDialogAction(dialog.id, 'positive'); await flushPromises()
+    expect(remove).toHaveBeenCalledWith(novelId, currentChapter.id, baseline)
+    expect(router.currentRoute.value.params.chapterId).toBe(second.id)
+  })
+  it('目录右键菜单可删除；仍被阻止时只说明原因，不进入删除', async () => {
+    const novels = useNovelStore()
+    novels.addChapter(novels.novels[0].id, { title: '旧河', content: '第二章正文。' })
+    vi.spyOn(novels, 'previewChapterDeletion').mockReturnValue({ kind: 'tail', deleted: [], movedOutlineChapterCount: 0, outlineMoves: [],
+      changedRangePlans: [], reviewItems: [], blockingReason: '删除会移除或调整已锁定的章节，请先解锁。' })
+    const remove = vi.spyOn(novels, 'deleteChapter')
+    await mountDesk()
+    const { dialogs } = await import('../feedback')
+    await wrapper.findAll('.tree-row')[1].trigger('contextmenu', { clientX: 40, clientY: 200 })
+    expect(wrapper.findAll('.tree-menu [role="menuitem"]').map(item => item.text())).toEqual(['打开', '删除本章…'])
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await flushPromises()
+    expect(wrapper.find('.tree-menu').exists()).toBe(false)
+    await wrapper.findAll('.tree-row')[1].trigger('contextmenu', { clientX: 40, clientY: 200 })
+    await wrapper.find('.tree-menu .danger').trigger('click'); await flushPromises()
+    expect(wrapper.find('.tree-menu').exists()).toBe(false)
+    expect(dialogs[dialogs.length - 1]).toMatchObject({ title: '暂时不能删除这一章', content: '删除会移除或调整已锁定的章节，请先解锁。', positiveText: '知道了' })
+    expect(remove).not.toHaveBeenCalled()
   })
   it('标题失焦触发的保存进行中点目录，等保存完成后照常换到所点的章节', async () => {
     const novels = useNovelStore()
@@ -370,7 +471,9 @@ describe('V3 写作台原型交互', () => {
     expect(revealRange).toHaveBeenCalledWith(7, 12, { focus: false })
     expect(wrapper.get('.finding').text()).toContain('需复核')
     expect(wrapper.findAll('button').some(item => item.text() === '已处理')).toBe(false)
-    expect(wrapper.find('.finding .m-btn.pri').exists()).toBe(false)
+    expect(wrapper.findAll('.finding .m-btn.pri').map(item => item.text())).toEqual(['重审本章'])
+    await wrapper.get('.stale-actions .m-btn').trigger('click')
+    expect(state.ai.reviewChapter).toHaveBeenCalledOnce()
   })
   it('引文所在段落已改的旧批注不进页边，只在案头列为待重审', async () => {
     ;(state.session.findings as Ref<ReviewFinding[]>).value = [{ id: 'f-gone', chapterId: currentChapter.id, type: 'plot', severity: 'warning', title: '情节跳跃',
@@ -378,7 +481,7 @@ describe('V3 写作台原型交互', () => {
     await mountDesk({ tab: 'review' })
     expect(wrapper.find('.paper-margins').exists()).toBe(false)
     expect(wrapper.get('.finding').text()).toContain('原文位置已变化')
-    expect(wrapper.find('.finding .m-btn.pri').exists()).toBe(false)
+    expect(wrapper.findAll('.finding .m-btn.pri').map(item => item.text())).toEqual(['重审本章'])
   })
   it('从审校中心跳入时打开审校并定位到指定批注', async () => {
     ;(state.session.findings as Ref<ReviewFinding[]>).value = [
@@ -498,6 +601,25 @@ describe('V3 写作台原型交互', () => {
     await button('换一版').trigger('click'); await flushPromises()
     expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', expect.stringContaining('不同'), { start: 0, end: 2 })
     expect(state.session.rejectRevision).toHaveBeenCalledWith('r1', 'rerolled')
+    expect(state.session.content.value).toBe(original)
+  })
+  it('修订候选多于一条时可以全部不用，确认期间新生成的候选不受影响', async () => {
+    const original = state.session.content.value
+    const row = (id: string, start: number) => ({ id, novelId: state.session.novel.value!.id, chapterId: currentChapter.id, baseContent: original,
+      source: 'ai' as const, status: 'pending' as const, diff: '', reason: '选区候选', createdAt: '', updatedAt: '',
+      proposedContent: original.slice(0, start) + '改' + original.slice(start + 1),
+      selection: { mode: 'polish' as const, startOffset: start, endOffset: start + 1, contextVersion: 'ctx' } })
+    const rows = ref<ChapterRevision[]>([row('r1', 0), row('r2', 5)])
+    ;(state.session as unknown as { pendingRevisions: Ref<ChapterRevision[]> }).pendingRevisions = rows
+    await mountDesk()
+    await wrapper.findAll('[role="tab"]').find(item => item.text().includes('候选'))!.trigger('click')
+    await button('全部不用（2）').trigger('click')
+    const { dialogs, runDialogAction } = await import('../feedback')
+    const dialog = dialogs[dialogs.length - 1]
+    expect(dialog.content).toContain('本章 2 条正文修订候选')
+    rows.value = [...rows.value, row('r3', 9)]
+    await runDialogAction(dialog.id, 'positive'); await flushPromises()
+    expect(vi.mocked(state.session.rejectRevision).mock.calls.map(call => call[0])).toEqual(['r1', 'r2'])
     expect(state.session.content.value).toBe(original)
   })
   it('改后采纳：编辑框预填 AI 生成的片段，改好后按改后的文字采纳', async () => {

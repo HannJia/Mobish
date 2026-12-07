@@ -35,3 +35,9 @@ export function chapterTitleForDisplay(title: string, chapterIndex: number, fall
   const prefix = new RegExp(`^第\\s*(?:${escaped.join('|')})\\s*章\\s*(?:[：:、·.．-]\\s*)?`)
   return value.replace(prefix, '').trim() || fallback
 }
+
+/** 提示词里的「第N章 标题」：标题自带同一个章号时不再重复写，没有标题就只写「第N章」。 */
+export function chapterLabel(chapterIndex: number, title = ''): string {
+  const name = chapterTitleForDisplay(title, chapterIndex, '')
+  return `第${chapterIndex + 1}章${name ? ' ' + name : ''}`
+}
