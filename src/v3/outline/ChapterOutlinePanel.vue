@@ -36,7 +36,14 @@
             <button v-for="person in characters" :key="person.id" type="button" class="ol-person"
               :aria-pressed="draft.castCharacterIds.includes(person.id) || draft.viewpointCharacterId === person.id" @click="toggleCast(person.id)">
               <i>{{ person.name.slice(0, 1) }}</i>{{ person.name }}</button>
-            <span v-if="!characters.length" class="ol-note">还没有人物卡。</span>
+            <button v-if="!adding" type="button" class="ol-person ol-new" @click="adding = { name: '', identity: '' }"><V3Icon name="plus" size="s" />新建人物</button>
+          </div>
+          <div v-if="adding" class="ol-add">
+            <input v-model="adding.name" class="m-input" placeholder="姓名" aria-label="新人物姓名" @keydown.enter.prevent="!$event.isComposing && addPerson()">
+            <input v-model="adding.identity" class="m-input" placeholder="一句话身份（可以不填）" aria-label="新人物身份" @keydown.enter.prevent="!$event.isComposing && addPerson()">
+            <button type="button" class="m-btn xs ghost" :disabled="addingBusy" @click="adding = undefined">取消</button>
+            <button type="button" class="m-btn xs pri" :disabled="addingBusy || !adding.name.trim()" :aria-busy="addingBusy" @click="addPerson">{{ addingBusy ? '正在建…' : '加进本章' }}</button>
+            <p class="ol-note">先写后补：只建一张有名字的人物卡，资料以后在典籍或人物卡里补。</p>
           </div></div>
       </fieldset>
       <fieldset class="ol-fg"><legend>约束<small>可以不填</small></legend>
@@ -122,6 +129,7 @@ import type { ChapterOutline, ChapterOutlineReveal, Novel } from '@/types/novel'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import { useMessage } from '@/v3/feedback'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import { useNovelStore } from '@/stores/novel'
 import { effectiveWithheldReveals } from '@/services/chapterOutline'
 import { errorText } from '@/services/userFacingError'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
@@ -132,6 +140,7 @@ import { findOutlineRun, generateOutlineCandidate } from './outlineGeneration'
 const props = defineProps<{ novel: Novel; chapterNumber: number }>()
 const emit = defineEmits<{ person: [characterId: string]; 'go-chapter': [chapterNumber: number]; board: [] }>()
 const workspace = useReconstructionWorkspaceStore()
+const novels = useNovelStore()
 const message = useMessage()
 
 interface Draft { title: string; plot: string; keyEvents: string[]; endingState: string; viewpointCharacterId: string
@@ -209,6 +218,22 @@ function toggleCast(id: string) {
   const at = list.indexOf(id)
   if (at >= 0) list.splice(at, 1)
   else list.push(id)
+}
+/** 手写细纲时新建人物：只要名字就建卡，建好直接加进本章出场。 */
+const adding = ref<{ name: string; identity: string }>()
+const addingBusy = ref(false)
+watch(draft, value => { if (!value) adding.value = undefined })
+async function addPerson() {
+  const value = adding.value!
+  if (!value.name.trim() || addingBusy.value) return
+  addingBusy.value = true
+  try {
+    const person = await novels.addCharacter(props.novel.id, { name: value.name.trim(), identity: value.identity.trim(), firstAppearChapter: props.chapterNumber - 1 })
+    draft.value?.castCharacterIds.push(person.id)
+    adding.value = undefined
+    message.success(`已建人物卡「${person.name}」，加进了本章出场`)
+  } catch (cause) { message.error(errorText(cause, String(cause))) }
+  finally { addingBusy.value = false }
 }
 function focusRow(kind: string, index: number) {
   void nextTick(() => document.querySelectorAll<HTMLTextAreaElement>(`.ol-list[data-kind="${kind}"] textarea`)[index]?.focus())
@@ -307,6 +332,10 @@ const dismissCheck = (fromPlanId: string) => run(() => workspace.dismissOutlineO
 .ol-person i { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: var(--dai-soft); color: var(--dai); font: 600 11px/1 var(--f-kai); font-style: normal; }
 .ol-person.pov, .ol-person[aria-pressed="true"] { border-color: var(--zhu); color: var(--zhu); }
 .ol-person.pov i, .ol-person[aria-pressed="true"] i { background: var(--zhu-solid); color: var(--on-solid); }
+.ol-person.ol-new { border-style: dashed; color: var(--ink-3); padding-left: 8px; }
+.ol-add { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 10px; border: 1px dashed var(--line-2); border-radius: var(--r-s); background: var(--panel); }
+.ol-add .m-input { flex: 1 1 140px; min-width: 0; }
+.ol-add .ol-note { flex-basis: 100%; }
 .ol-person b { font-weight: 600; font-size: 10.5px; color: var(--zhu); }
 .ol-near { display: grid; gap: 6px; }
 .ol-near div { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; color: var(--ink-2); line-height: 1.7; }

@@ -42,6 +42,7 @@ describe('V3 chapter session recovery lifecycle', () => {
     }
     stores.workspace = {
       hydrateFromPersistence: vi.fn().mockResolvedValue(undefined),
+      prepareStoryReviewAfterOpen: vi.fn(),
       getCreationDraft: () => undefined, getCanonMutations: () => [], getStoryMemories: () => [],
       getReviewFindings: () => [], getCandidates: () => [], getLatestChapterReview: () => undefined,
       getEditorDrafts: () => rows.filter(row => row.status === 'active'),

@@ -104,7 +104,9 @@
         <p v-if="selectedStage" class="ob-where">阶段「<b>{{ selectedStage.title }}</b>」第 {{ selectedStage.targetChapterStart + 1 }}–{{ selectedStage.targetChapterEnd + 1 }} 章
           <span v-if="selectedStage.endChange">阶段结束时：{{ selectedStage.endChange }}</span></p>
         <p v-else-if="staged?.stages.length" class="ob-where">本章未分阶段</p>
-        <ChapterOutlinePanel :novel="novel" :chapter-number="chapterNumber" @go-chapter="number => emit('select', number)"
+        <OutlinePersonSheet v-if="openedPerson" :novel="novel" :person="openedPerson" :chapter-number="chapterNumber"
+          @back="personId = ''" @open="id => personId = id" />
+        <ChapterOutlinePanel v-show="!openedPerson" :novel="novel" :chapter-number="chapterNumber" @go-chapter="number => emit('select', number)"
           @person="openPerson" @board="emit('board')">
           <template #actions>
             <button v-if="selectedChapter" type="button" class="m-btn xs pri" @click="openText(chapterNumber)"><V3Icon name="book" size="s" />打开正文</button>
@@ -133,6 +135,7 @@ import { errorText } from '@/services/userFacingError'
 import { chapterTitleForDisplay, chineseNumber } from '@/v3/write/chapterNumber'
 import ChapterOutlinePanel from './ChapterOutlinePanel.vue'
 import VolumeStageDialog from './VolumeStageDialog.vue'
+import OutlinePersonSheet from './OutlinePersonSheet.vue'
 import { chapterThreadCounts, chapterThreads } from '@/services/chapterThreads'
 import type { ChapterOutlineCandidate } from '@/types/reconstruction'
 import { findOutlineRun, findStageOutlineRun, generateStageOutlineCandidates, type OutlineRun } from './outlineGeneration'
@@ -276,9 +279,11 @@ function openText(number: number) {
   const chapter = props.novel.chapters.find(item => item.chapterIndex === number - 1)
   if (chapter) void router.push(`/write/${props.novel.id}/${chapter.id}`)
 }
-function openPerson(id: string) {
-  void router.push({ path: '/codex/' + props.novel.id, query: { character: id, atChapter: props.chapterNumber > 1 ? String(props.chapterNumber - 1) : undefined } })
-}
+/** 右栏点出场人物：就地打开人物卡，换章就收起。 */
+const personId = ref('')
+const openedPerson = computed(() => props.novel.characters.find(person => person.id === personId.value))
+watch(() => props.chapterNumber, () => { personId.value = '' })
+function openPerson(id: string) { personId.value = id }
 async function startChapter() {
   creating.value = true
   try {

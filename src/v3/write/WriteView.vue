@@ -4,22 +4,35 @@
     <template v-if="currentGroup"><span class="crumb-sep crumb-volume-sep">/</span><span class="crumb-volume" :title="currentGroup.label">{{ currentGroup.label }}</span></template>
     <span class="crumb-sep">/</span><span class="crumb-b" :title="session.title.value">第{{ (session.chapter.value?.chapterIndex ?? 0) + 1 }}章 {{ chapterTitleForDisplay(session.title.value, session.chapter.value?.chapterIndex ?? 0) }}</span>
   </Teleport>
-  <Teleport defer to="#v3-lifecycle">
-    <div class="lifecycle" aria-label="章节生命周期" :title="WORKFLOW_STEPS.map(item => item.label).join(' → ')">
-      <template v-for="(item, index) in WORKFLOW_STEPS" :key="item.status">
-        <span v-if="index" class="lc-bar" />
-        <span class="lc-step" :class="{ done: index < workflowIndex, cur: index === workflowIndex }" :aria-current="index === workflowIndex ? 'step' : undefined" :title="item.label"><i /><span>{{ item.label }}</span></span>
-      </template>
-      <V3Icon v-if="locked" name="lock" size="s" />
-    </div>
-  </Teleport>
   <Teleport defer to="#v3-tools">
-    <button type="button" class="top-gate-status" :title="deskReview.detail" :disabled="busy" @click="openCompletion">
-      <i :class="displayStatus === 'finalized' || gateReady ? 'ok' : session.workflow.value?.blockers.length ? 'warn' : 'todo'" />
-      <span>定稿检查 · {{ displayStatus === 'finalized' ? '已定稿' : gateReady ? '可提交定稿' : session.workflow.value?.blockers.length ? `${session.workflow.value.blockers.length} 处阻塞` : '待核对' }}</span>
-    </button>
-    <button type="button" class="m-btn top-gate-btn top-review-btn" data-guide="write.review" :title="deskReview.detail" :disabled="busy || locked || !session.content.value.trim()" @click="reviewChapter"><V3Icon name="refresh" size="s" />全章审校</button>
-    <button type="button" class="m-btn zhu top-gate-btn" data-guide="write.finalize" :title="deskReview.detail" :disabled="busy || !session.workflow.value?.primary || locked" @click="openCompletionWithGuide"><V3Icon name="stamp" size="s" />{{ primaryLabel }} · 核对</button>
+    <div ref="finishControl" class="finish-wrap" @keydown.esc.stop.prevent="closeFinish">
+      <button type="button" class="m-btn zhu top-gate-btn finish-btn" data-guide="write.finalize" aria-haspopup="dialog" :aria-expanded="finishOpen"
+        @click="toggleFinish"><V3Icon name="stamp" size="s" />完成本章<span class="finish-next">{{ finishStep.label }}</span></button>
+      <section v-if="finishOpen" class="finish-pop" role="dialog" aria-label="完成本章">
+        <header><h3>完成本章</h3><small>第 {{ (session.chapter.value?.chapterIndex ?? 0) + 1 }} 章 · {{ chapterTitleForDisplay(session.title.value, session.chapter.value?.chapterIndex ?? 0) }}</small></header>
+        <div class="finish-track" aria-label="本章进度">
+          <template v-for="(item, index) in WORKFLOW_STEPS" :key="item.status">
+            <i v-if="index" aria-hidden="true" />
+            <span :class="{ done: index < workflowIndex, cur: index === workflowIndex }" :aria-current="index === workflowIndex ? 'step' : undefined">
+              <V3Icon v-if="index < workflowIndex" name="check" size="s" />{{ item.label }}</span>
+          </template>
+        </div>
+        <ol class="finish-steps">
+          <li :class="finishRowClass(0)"><span class="no"><V3Icon v-if="finishStep.index > 0" name="check" size="s" /><template v-else>1</template></span>
+            <b>全章审校</b><p>检查人物、设定、时间和前后文有没有对不上的地方。<span class="finish-detail">{{ deskReview.detail }}</span></p>
+            <button type="button" class="m-btn xs" :class="{ zhu: finishStep.index === 0 }" :disabled="busy || locked || !session.content.value.trim()"
+              @click="closeFinish(); reviewChapter()">{{ ai.reviewBusy.value ? '审校中…' : session.latestReview.value ? '重新审校' : '开始审校' }}</button></li>
+          <li :class="finishRowClass(1)"><span class="no"><V3Icon v-if="finishStep.index > 1" name="check" size="s" /><template v-else>2</template></span>
+            <b>处理审校意见</b><p>{{ openFindings.length ? `还有 ${openFindings.length} 条意见，在右栏「审校」逐条采纳或不用。` : '审校之后，在右栏「审校」逐条采纳或不用。' }}</p>
+            <button type="button" class="m-btn xs" :class="{ zhu: finishStep.index === 1 }" @click="closeFinish(); showDesk('review')">去处理</button></li>
+          <li :class="finishRowClass(2)"><span class="no"><V3Icon v-if="finishStep.index > 2" name="check" size="s" /><template v-else>3</template></span>
+            <b>{{ primaryLabel === '完成本章' ? '完成核对' : '定稿核对' }}</b><p>确认本章带来的人物、伏笔、时间变化，然后{{ primaryLabel === '完成本章' ? '完成本章' : '定稿' }}。</p>
+            <button type="button" class="m-btn xs" :class="{ zhu: finishStep.index === 2 }" :disabled="busy || !session.workflow.value?.primary || locked"
+              @click="closeFinish(); openCompletionWithGuide()">打开核对</button></li>
+        </ol>
+        <p v-if="locked" class="finish-note"><V3Icon name="lock" size="s" />本章已锁定，正文只读。</p>
+      </section>
+    </div>
     <GuideBeacon :visible="writeBeacons.includes('write.finalize')" beacon-id="write.finalize" />
     <span class="top-sep" aria-hidden="true" />
     <div class="mode-wrap">
@@ -38,7 +51,6 @@
         <small><V3Icon name="lock" size="s" />AI 正文先是候选；故事变化需逐条确认后入典。</small>
       </div>
     </div>
-    <button class="top-save" data-guide="write.save" type="button" :disabled="session.saving.value || locked" aria-label="保存正文" @click="save"><i :class="session.saved.value ? 'ok' : 'warn'" />{{ session.saving.value ? '保存中…' : session.saved.value ? '已保存' : '未保存' }}</button>
   </Teleport>
   <Teleport defer to="#v3-view-tools">
     <button v-if="session.novel.value" type="button" class="m-btn sm" :disabled="busy" @click="bookStyleOpen = true"
@@ -48,52 +60,13 @@
     <button type="button" class="m-ibtn" :class="{ 'view-on': focused }" title="专注（Esc 退出）" aria-label="切换专注模式" :aria-pressed="focused" @click="focused = !focused"><V3Icon name="expand" /></button>
   </Teleport>
   <Teleport defer to="#v3-status">
-    <router-link v-if="foreshadowAlerts.length && session.novel.value" class="status-it foreshadow-chip" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'overview' } }"
-      :title="foreshadowAlerts.map(alert => `${alert.title}：${alert.text}`).join('；')">伏笔提醒 {{ foreshadowAlerts.length }}</router-link>
-    <span class="status-it"><V3Icon name="type" size="s" />本章 <b class="m-num">{{ wordCount.toLocaleString() }}</b> 字</span>
-    <div ref="typographyControl" class="write-type-control" @click.stop @keydown.esc.stop.prevent="typographyOpen = false">
-      <button type="button" class="status-it write-type-trigger" data-guide="write.type" aria-label="正文排版" title="正文排版"
-        :aria-expanded="typographyOpen" @click="toggleTypography"><V3Icon name="type" size="s" />正文排版</button>
-      <section v-if="typographyOpen" class="write-type-pop" role="dialog" aria-label="正文排版设置">
-        <header><strong>正文排版</strong><button type="button" class="m-ibtn" title="恢复默认排版" aria-label="恢复默认排版" @click="resetTypography"><V3Icon name="refresh" size="s" /></button></header>
-        <label class="write-type-field" for="write-font-size"><span>字号</span><output>{{ typography.fontSize }} px</output>
-          <input id="write-font-size" type="range" min="14" max="30" step="1" :value="typography.fontSize" aria-label="字号"
-            @input="setTypography('fontSize', Number(($event.target as HTMLInputElement).value))">
-        </label>
-        <label class="write-type-field" for="write-paragraph-spacing"><span>段落间距</span><output>{{ typography.paragraphSpacing.toFixed(1) }} em</output>
-          <input id="write-paragraph-spacing" type="range" min="0" max="2" step="0.1" :value="typography.paragraphSpacing" aria-label="段落间距"
-            @input="setTypography('paragraphSpacing', Number(($event.target as HTMLInputElement).value))">
-        </label>
-        <label class="write-type-field" for="write-letter-spacing"><span>字间距</span><output>{{ typography.letterSpacing.toFixed(2) }} em</output>
-          <input id="write-letter-spacing" type="range" min="0" max="0.12" step="0.01" :value="typography.letterSpacing" aria-label="字间距"
-            @input="setTypography('letterSpacing', Number(($event.target as HTMLInputElement).value))">
-        </label>
-        <label class="write-type-toggle">
-          <span>手机阅读宽度（390px）</span>
-          <input type="checkbox" :checked="mobilePreview" aria-label="手机阅读宽度预览" @change="setMobilePreview(($event.target as HTMLInputElement).checked)">
-        </label>
-        <div class="write-type-tidy">
-          <button type="button" class="m-btn sm" :disabled="locked || busy || !session.content.value.trim()" @click="tidyChapterBlankLines"><V3Icon name="type" size="s" />清理本章多余空行</button>
-          <small>段落之间的单个空行去掉，连续空行合并成一个当作场景分隔。可以撤销；AI 生成的正文会自动这样整理。</small>
-          <button type="button" class="m-btn sm" :disabled="!session.content.value.trim()" @click="copyMobileChapter"><V3Icon name="copy" size="s" />复制本章 · 手机发布格式</button>
-          <small>段首空两格、段与段之间空一行，方便贴到网文平台；只改复制出去的文字，编辑器里的正文不变。导出 TXT 也按这个格式。</small>
-        </div>
-      </section>
-    </div>
-    <button type="button" class="status-it write-type-trigger" data-guide="write.mobile" :class="{ on: mobilePreview }" :aria-pressed="mobilePreview"
-      aria-label="手机阅读宽度预览" title="按手机阅读宽度（390px）预览段落换行" @click="setMobilePreview(!mobilePreview)">
-      {{ mobilePreview ? '退出手机预览' : '手机预览' }}
-    </button>
+    <!-- 正文已保存时只留外壳右侧的「已保存」；有改动时这里出现，点一下保存 -->
+    <button v-if="!session.saved.value || session.saving.value" type="button" class="status-it status-save" data-guide="write.save" :disabled="session.saving.value || locked"
+      title="保存正文（Ctrl+S）" aria-label="保存正文" @click="save"><i class="warn" />{{ session.saving.value ? '正文保存中…' : '正文未保存 · 点此保存' }}</button>
+    <span v-if="ai.statusText.value" class="status-it status-note" :title="ai.statusText.value">{{ ai.statusText.value }}</span>
     <GuideBeacon :visible="writeBeacons.includes('write.type')" beacon-id="write.type" />
     <GuideBeacon :visible="writeBeacons.includes('write.margin')" beacon-id="write.margin" />
     <GuideBeacon :visible="writeBeacons.includes('write.candidate')" beacon-id="write.candidate" />
-    <div ref="termControl" class="write-type-control" @click.stop>
-      <button type="button" class="status-it write-type-trigger" :aria-expanded="termOpen" :disabled="locked || busy"
-        aria-label="插入专名（Alt+N）" title="从本书的人物、地点、物品里选名字插到光标处（Alt+N）" @click="termOpen = !termOpen"><V3Icon name="user" size="s" />插入专名</button>
-      <InsertTermPanel v-if="termOpen" :terms="codexTerms" @insert="insertTerm" @close="closeTerm" />
-    </div>
-    <button type="button" class="status-it write-type-trigger" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" />速记</button>
-    <span v-if="ai.statusText.value" class="status-it status-note" :title="ai.statusText.value">{{ ai.statusText.value }}</span>
   </Teleport>
 
   <QuickNotesDialog v-model:show="quickNotesOpen" :novel-id="novelId" />
@@ -111,8 +84,9 @@
               <div class="tree-row" @contextmenu.prevent="openTreeMenu($event, item.id)">
               <button type="button" class="tree-item" :class="{ on: item.id === session.chapter.value.id, pending: item.id === pendingChapterId }" :aria-current="item.id === chapterId ? 'page' : undefined"
                 :aria-busy="item.id === pendingChapterId || undefined" @click="openChapter(item.id)">
-                <span class="tree-number">{{ item.chapterIndex + 1 }}</span><span class="tree-dot" :class="item.id === chapterId ? currentChapterDot : chapterDot(item)" />
+                <span class="tree-number">{{ item.chapterIndex + 1 }}</span><span class="tree-dot" :class="treeDot(item)" />
                 <span class="tree-label">{{ chapterTitleForDisplay(item.id === chapterId ? session.title.value : item.title, item.chapterIndex, '未命名') }}</span><small v-if="item.id === pendingChapterId" class="tree-pending" role="status">正在保存…</small>
+                <small v-else-if="TREE_STATUS[treeDot(item)]" class="tree-st" :class="treeDot(item)">{{ TREE_STATUS[treeDot(item)] }}</small>
                 <small v-else class="m-num">{{ (item.id === chapterId ? wordCount : item.wordCount).toLocaleString() }}</small>
               </button>
               <button type="button" class="tree-del" :title="`删除第 ${item.chapterIndex + 1} 章`" :aria-label="`删除第 ${item.chapterIndex + 1} 章`" :disabled="busyExceptSave || deletingChapter"
@@ -133,7 +107,8 @@
       <div class="tree-foot">
         <div class="tree-progress"><span>{{ currentGroup?.label || '全书' }} · 定稿</span><span class="m-num">{{ groupFinalized }} / {{ currentGroup?.chapters.length || 0 }}</span></div>
         <div class="m-prog"><i :style="{ width: groupProgress + '%' }" /></div>
-        <div class="tree-legend"><span><i class="tree-dot done" />定稿</span><span><i class="tree-dot work" />起草</span><span><i class="tree-dot revision" />待修订</span><span><i class="tree-dot stale" />需重审</span><span><i class="tree-dot empty" />待写</span></div>
+        <router-link v-if="foreshadowAlerts.length" class="tree-fs" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'overview' } }"
+          :title="foreshadowAlerts.map(alert => `${alert.title}：${alert.text}`).join('；')">伏笔提醒 <b class="m-num">{{ foreshadowAlerts.length }}</b><span>去处理 →</span></router-link>
         <router-link class="m-link" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'outlines', planChapter: String(session.chapter.value.chapterIndex + 1) } }">章纲与规划 <V3Icon name="chevR" size="s" /></router-link>
       </div>
     </aside>
@@ -149,6 +124,46 @@
       <div v-if="displayStatus === 'finalized'" class="write-banner finalized-banner"><V3Icon :name="locked ? 'lock' : 'check'" size="s" /><span>{{ locked ? '本章已锁定，正文只读。' : '本章已定稿。仍可修订，保存修改后需要重新审校。' }}</span></div>
       <ImportSummaryBar :novel-id="novelId" />
       <section ref="paper" class="paper" :class="{ 'with-margins': showMargins, 'mobile-preview': mobilePreview }">
+        <div class="paper-tools"><div role="toolbar" aria-label="正文工具">
+          <div ref="typographyControl" class="write-type-control" @click.stop @keydown.esc.stop.prevent="typographyOpen = false">
+            <button type="button" class="paper-tool" data-guide="write.type" aria-label="正文排版" title="正文排版：字号、段距、字距，清理空行和复制发布格式"
+              :aria-expanded="typographyOpen" @click="toggleTypography"><V3Icon name="type" size="s" /></button>
+            <section v-if="typographyOpen" class="write-type-pop" role="dialog" aria-label="正文排版设置">
+              <header><strong>正文排版</strong><button type="button" class="m-ibtn" title="恢复默认排版" aria-label="恢复默认排版" @click="resetTypography"><V3Icon name="refresh" size="s" /></button></header>
+              <label class="write-type-field" for="write-font-size"><span>字号</span><output>{{ typography.fontSize }} px</output>
+                <input id="write-font-size" type="range" min="14" max="30" step="1" :value="typography.fontSize" aria-label="字号"
+                  @input="setTypography('fontSize', Number(($event.target as HTMLInputElement).value))">
+              </label>
+              <label class="write-type-field" for="write-paragraph-spacing"><span>段落间距</span><output>{{ typography.paragraphSpacing.toFixed(1) }} em</output>
+                <input id="write-paragraph-spacing" type="range" min="0" max="2" step="0.1" :value="typography.paragraphSpacing" aria-label="段落间距"
+                  @input="setTypography('paragraphSpacing', Number(($event.target as HTMLInputElement).value))">
+              </label>
+              <label class="write-type-field" for="write-letter-spacing"><span>字间距</span><output>{{ typography.letterSpacing.toFixed(2) }} em</output>
+                <input id="write-letter-spacing" type="range" min="0" max="0.12" step="0.01" :value="typography.letterSpacing" aria-label="字间距"
+                  @input="setTypography('letterSpacing', Number(($event.target as HTMLInputElement).value))">
+              </label>
+              <label class="write-type-toggle">
+                <span>手机阅读宽度（390px）</span>
+                <input type="checkbox" :checked="mobilePreview" aria-label="手机阅读宽度预览" @change="setMobilePreview(($event.target as HTMLInputElement).checked)">
+              </label>
+              <div class="write-type-tidy">
+                <button type="button" class="m-btn sm" :disabled="locked || busy || !session.content.value.trim()" @click="tidyChapterBlankLines"><V3Icon name="type" size="s" />清理本章多余空行</button>
+                <small>段落之间的单个空行去掉，连续空行合并成一个当作场景分隔。可以撤销；AI 生成的正文会自动这样整理。</small>
+                <button type="button" class="m-btn sm" :disabled="!session.content.value.trim()" @click="copyMobileChapter"><V3Icon name="copy" size="s" />复制本章 · 手机发布格式</button>
+                <small>段首空两格、段与段之间空一行，方便贴到网文平台；只改复制出去的文字，编辑器里的正文不变。导出 TXT 也按这个格式。</small>
+              </div>
+            </section>
+          </div>
+          <button type="button" class="paper-tool" data-guide="write.mobile" :aria-pressed="mobilePreview"
+            aria-label="手机预览" :title="mobilePreview ? '退出手机预览' : '手机预览：按 390px 手机宽度看换行'" @click="setMobilePreview(!mobilePreview)"><V3Icon name="phone" size="s" /></button>
+          <span class="paper-tool-sep" aria-hidden="true" />
+          <div ref="termControl" class="write-type-control" @click.stop>
+            <button type="button" class="paper-tool" :aria-expanded="termOpen" :disabled="locked || busy"
+              aria-label="插入专名（Alt+N）" title="插入专名（Alt+N）：从人物、地点、物品里选名字插到光标处" @click="termOpen = !termOpen"><V3Icon name="user" size="s" /></button>
+            <InsertTermPanel v-if="termOpen" :terms="codexTerms" @insert="insertTerm" @close="closeTerm" />
+          </div>
+          <button type="button" class="paper-tool" aria-label="灵感速记" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" /></button>
+        </div></div>
         <div v-if="mobilePreview" class="mobile-preview-bar" role="status">
           <span>手机阅读宽度预览（390px）· 便于检查段落长度与换行</span>
           <button type="button" class="m-link" @click="setMobilePreview(false)">恢复常规稿纸</button>
@@ -157,6 +172,8 @@
           <div class="paper-kicker" :aria-label="'第' + (session.chapter.value.chapterIndex + 1) + '章'">{{ chapterHeading(session.chapter.value.chapterIndex) }}</div>
           <input v-model="session.title.value" class="chapter-title" :readonly="editorReadonly" aria-label="章节标题" placeholder="章节标题" @blur="saveTitle">
           <div class="paper-meta">
+            <button type="button" class="paper-stage" :class="stageTone" data-guide="write.review" title="本章进度，点开看完成本章的步骤" @click="openFinish"><i />{{ WORKFLOW_STEPS[workflowIndex]?.label || '起草' }}</button>
+            <button v-if="openFindings.length" type="button" class="paper-findings" title="打开右栏「审校」" @click="showDesk('review')">审校 {{ openFindings.length }} 条未处理</button>
             <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} 字</span>
             <span v-if="scenes.length"><V3Icon name="layers" size="s" />{{ scenes.length }} 个计划场景</span>
             <span v-if="viewpointLabel"><V3Icon name="user" size="s" />{{ viewpointLabel }}</span>
@@ -458,6 +475,7 @@ import { getChapterOutlineView } from '@/services/chapterOutline'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { withCurrentStoryEntities } from '@/services/effectiveStory'
 import type { EditorDraft } from '@/types/editorRecovery'
+import type { Chapter } from '@/types/novel'
 import type { ReviewFinding, CandidateChange } from '@/types/reconstruction'
 import type { WritingAdviceSuggestion } from '@/services/writingAdvisor'
 import type { SelectionRevisionMode } from '@/services/selectionRevision'
@@ -558,6 +576,38 @@ watch(typographyOpen, open => {
   if (open) document.addEventListener('pointerdown', closeTypographyOutside, true)
   else document.removeEventListener('pointerdown', closeTypographyOutside, true)
 })
+/** 顶栏「完成本章」：按钮上写下一步，点开是全章审校 → 处理审校意见 → 定稿核对三步。 */
+const finishOpen = ref(false), finishControl = ref<HTMLElement>()
+const finishStep = computed(() => {
+  if (ai.reviewBusy.value) return { index: 0, label: '审校中…' }
+  if (displayStatus.value === 'finalized') return { index: 3, label: '已定稿' }
+  if (displayStatus.value === 'ready_to_finalize') return { index: 2, label: '下一步：定稿核对' }
+  const count = openFindings.value.length
+  if (count || displayStatus.value === 'reviewing' || displayStatus.value === 'needs_revision') return { index: 1, label: count ? `下一步：处理 ${count} 条意见` : '下一步：处理意见' }
+  return { index: 0, label: '下一步：审校' }
+})
+const finishRowClass = (index: number) => index < finishStep.value.index ? 'done' : index === finishStep.value.index ? 'cur' : ''
+/** 稿纸信息条上的本章进度：定稿、可定稿青色，待修订朱色，其余黛色。 */
+const stageTone = computed(() => displayStatus.value === 'finalized' || displayStatus.value === 'ready_to_finalize' ? 'done'
+  : displayStatus.value === 'needs_revision' ? 'revision' : '')
+function openFinish() { finishOpen.value = true; onboarding.markSeen('write.review') }
+function toggleFinish() { if (finishOpen.value) closeFinish(); else openFinish() }
+/** 关掉弹层时把焦点还给「完成本章」按钮，之后打开的核对窗关闭时也回到这里。 */
+function closeFinish() {
+  finishOpen.value = false
+  finishControl.value?.querySelector<HTMLElement>('.finish-btn')?.focus()
+}
+function closeFinishOutside(event: PointerEvent) {
+  if (!finishControl.value?.contains(event.target as Node) && !(event.target as Element).closest?.('.paper-stage')) finishOpen.value = false
+}
+watch(finishOpen, open => {
+  if (open) document.addEventListener('pointerdown', closeFinishOutside, true)
+  else document.removeEventListener('pointerdown', closeFinishOutside, true)
+})
+watch(chapterId, () => { finishOpen.value = false })
+/** 目录：当前章用实时状态，其余章用保存的状态；待修订、需重审、待写直接写在章名后面。 */
+const TREE_STATUS: Record<string, string> = { revision: '待修订', stale: '需重审', empty: '待写' }
+const treeDot = (item: Chapter) => item.id === chapterId.value ? currentChapterDot.value : chapterDot(item)
 const quickNotesOpen = ref(false)
 const termOpen = ref(false), termControl = ref<HTMLElement>()
 // 列出全书的专名（不按当前章截断），写到某人首次出场时也能插入。
@@ -609,6 +659,7 @@ onBeforeUnmount(() => {
   selectionToolsObserver?.disconnect()
   document.removeEventListener('pointerdown', closeTypographyOutside, true)
   document.removeEventListener('pointerdown', closeTermOutside, true)
+  document.removeEventListener('pointerdown', closeFinishOutside, true)
 })
 watch([sideOpen, deskOpen, focused], () => { selectionRect.value = null })
 const completionOpen = ref(false), confirmationVersion = ref(''), completionDialog = ref<HTMLElement>()
@@ -1497,28 +1548,57 @@ const previousPendingCanon = computed(() => {
 </script>
 
 <style scoped>
-.foreshadow-chip { color: var(--zhu); text-decoration: none; font-weight: 600; }
-.foreshadow-chip:hover { text-decoration: underline; }
 .canon-reminder-banner { border-color: color-mix(in srgb, var(--jin) 45%, var(--line)); background: var(--jin-soft); }
 .canon-reminder-banner .m-btn { margin-left: auto; flex-shrink: 0; }
 .gate-canon-note { margin: 6px 0 10px; padding: 7px 10px; border-radius: 6px; background: var(--jin-soft); color: var(--ink-2); font-size: 13px; line-height: 1.5; }
-.lifecycle { display: flex; align-items: center; gap: 5px; color: var(--ink-4); font-size: 12px; }.lc-step { display: inline-flex; align-items: center; gap: 5px; }.lc-step i { width: 8px; height: 8px; border: 1px solid var(--line-2); border-radius: 50%; }.lc-step > span { display: none; }.lc-step.done i { background: var(--ink-3); border-color: var(--ink-3); }.lc-step.cur { color: var(--zhu); font-weight: 600; }.lc-step.cur i { background: var(--zhu-solid); border-color: var(--zhu); box-shadow: 0 0 0 4px var(--zhu-soft); }.lc-step.cur > span { display: inline; }.lc-bar { width: 12px; height: 1px; background: var(--line-2); }
 .mode-wrap { display: flex; align-items: center; position: relative; gap: 4px; }.mode-wrap .m-seg button { padding: 0 8px; }.mode-info { width: 22px; height: 26px; color: var(--ink-4); }
 .mode-pop { display: none; position: absolute; z-index: 100; right: 0; top: calc(100% + 8px); width: 350px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-shadow: var(--shadow-3); white-space: normal; font-size: 12px; }
 .mode-pop.open, .mode-wrap:has(.mode-info:hover) .mode-pop, .mode-wrap:has(.mode-info:focus-visible) .mode-pop { display: block; }.mode-pop > strong { color: var(--ink-2); font-size: 12px; }.mode-pop > div { display: grid; grid-template-columns: 35px 1fr; gap: 10px; margin-top: 12px; }.mode-pop b { font-size: 13px; }.mode-pop p { margin: 0; color: var(--ink-3); line-height: 1.65; }.mode-pop small { display: flex; gap: 6px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); }
-.top-save { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; }.top-save i { width: 6px; height: 6px; border-radius: 50%; background: var(--qing); }.top-save i.warn { background: var(--jin); }.view-on { color: var(--ink-2); }.status-note { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.status-save { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; cursor: pointer; }.status-save:hover:not(:disabled) { color: var(--ink); }.status-save i { width: 6px; height: 6px; border-radius: 50%; background: var(--qing); }.status-save i.warn { background: var(--jin); }.view-on { color: var(--ink-2); }.status-note { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .top-sep { width: 1px; height: 14px; background: var(--line-2); flex: none; }
-.top-gate-status { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink-2); font-size: 12px; white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
-.top-gate-status:hover:not(:disabled) { border-color: var(--line-2); color: var(--ink); background: var(--panel-2); }
-.top-gate-status i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.top-gate-status i.ok { background: var(--qing); }
-.top-gate-status i.warn { background: var(--zhu-solid); }
-.top-gate-status i.todo { background: var(--jin); }
 .top-gate-btn { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; gap: 5px; white-space: nowrap; }
+/* 顶栏「完成本章」与三步弹层 */
+.finish-wrap { position: relative; display: flex; }
+.finish-next { margin-left: 2px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--on-solid) 40%, transparent); font-weight: 400; }
+.finish-pop { position: absolute; z-index: 120; top: calc(100% + 8px); right: 0; width: 380px; max-width: calc(100vw - 24px); padding: 14px 16px 12px; border: 1px solid var(--line-2); border-radius: var(--r-m); background: var(--paper); color: var(--ink); box-shadow: var(--shadow-3); font-size: 13px; white-space: normal; }
+.finish-pop header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.finish-pop h3 { margin: 0; font: 600 15px/1.4 var(--f-serif); flex: none; }
+.finish-pop header small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 12px; }
+.finish-track { display: flex; align-items: center; gap: 4px; margin: 10px 0 12px; color: var(--ink-4); font-size: 12px; white-space: nowrap; }
+.finish-track span { display: inline-flex; align-items: center; gap: 2px; }
+.finish-track span.done { color: var(--qing); }
+.finish-track span.cur { color: var(--zhu); font-weight: 600; }
+.finish-track i { flex: 1; min-width: 4px; height: 1px; background: var(--line-2); }
+.finish-steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.finish-steps li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.finish-steps .no { grid-row: 1 / 3; width: 22px; height: 22px; display: grid; place-items: center; border: 1px solid var(--line-2); border-radius: 50%; color: var(--ink-3); font: 600 12px var(--f-num); }
+.finish-steps b { font-size: 13px; font-weight: 600; }
+.finish-steps p { grid-column: 2; margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.55; }
+.finish-steps .m-btn { grid-column: 3; grid-row: 1 / 3; }
+.finish-steps li.cur { border-color: var(--zhu); background: var(--zhu-soft); }
+.finish-steps li.cur .no { border-color: var(--zhu); background: var(--zhu-solid); color: var(--on-solid); }
+.finish-steps li.done .no { border-color: var(--qing); color: var(--qing); }
+.finish-steps li.done b, .finish-steps li.done p { color: var(--ink-4); }
+.finish-detail { display: block; color: var(--ink-4); }
+.finish-note { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; color: var(--ink-3); font-size: 12px; }
+/* 稿纸右上角的正文工具，滚动时保持可见 */
+.paper-tools { position: sticky; top: 12px; z-index: 6; height: 0; }
+.paper-tools > div { position: absolute; top: -34px; right: -26px; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); box-shadow: var(--shadow-1); }
+.paper-tool { width: 30px; height: 28px; display: grid; place-items: center; border-radius: var(--r-s); color: var(--ink-3); }
+.paper-tool:hover:not(:disabled) { background: var(--panel-2); color: var(--ink); }
+.paper-tool[aria-pressed="true"], .paper-tool[aria-expanded="true"] { background: var(--zhu-soft); color: var(--zhu); }
+.paper-tool:disabled { opacity: .4; cursor: not-allowed; }
+.paper-tool-sep { width: 1px; margin: 5px 3px; background: var(--line); }
+.paper-tools :deep(.term-pop) { top: calc(100% + 8px); bottom: auto; left: auto; right: 0; }
 .write-type-control { position: relative; flex: none; }
-.write-type-trigger { height: 22px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 5px; background: var(--paper); color: var(--ink-2); cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
-.write-type-trigger:hover, .write-type-trigger[aria-expanded="true"] { border-color: color-mix(in srgb, var(--zhu) 45%, var(--line-2)); background: var(--panel-2); color: var(--ink); }
-.write-type-pop { position: absolute; z-index: 120; left: 0; bottom: calc(100% + 8px); width: min(320px, calc(100vw - 86px)); max-height: calc(100vh - 64px); overflow: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow-3); white-space: normal; }
+.write-type-pop { position: absolute; z-index: 120; right: 0; top: calc(100% + 8px); width: min(320px, calc(100vw - 86px)); max-height: calc(100vh - 64px); overflow: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow-3); white-space: normal; }
+.paper-stage, .paper-findings { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; white-space: nowrap; }
+.paper-stage { background: var(--dai-soft); color: var(--dai); }
+.paper-stage i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.paper-stage.revision { background: var(--zhu-soft); color: var(--zhu); }
+.paper-stage.done { background: var(--qing-soft); color: var(--qing); }
+.paper-findings { background: var(--jin-soft); color: var(--jin); }
+.paper-stage:hover, .paper-findings:hover { box-shadow: inset 0 0 0 1px currentColor; }
 .write-type-pop > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .write-type-pop > header strong { font-size: 13px; }
 .write-type-tidy { display: grid; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -1566,7 +1646,7 @@ const previousPendingCanon = computed(() => {
 .tree-number { width: 22px; flex: none; font: 11px var(--f-num); color: var(--ink-3); }.tree-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.tree-item small { color: var(--ink-3); font-size: 12px; font-weight: 400; }
 .tree-item.pending .tree-label { color: var(--dai); }.tree-item small.tree-pending { color: var(--dai); white-space: nowrap; }
 .tree-scenes { margin: 2px 0 6px 38px; padding-left: 10px; border-left: 1px solid var(--line-2); }.tree-scenes button { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; color: var(--ink-3); text-align: left; }.tree-scenes button.on { color: var(--zhu); }.tree-empty { padding: 0 20px; color: var(--ink-4); font-size: 12px; }
-.tree-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 7px; color: var(--ink-3); font-size: 12px; }.tree-progress { display: flex; justify-content: space-between; gap: 8px; }.tree-progress .m-num { white-space: nowrap; }.tree-legend { display: flex; gap: 7px 10px; flex-wrap: wrap; font-size: 12px; }.tree-legend span { display: flex; align-items: center; gap: 5px; }.tree-foot a { display: flex; align-items: center; font-size: 12px; }
+.tree-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 7px; color: var(--ink-3); font-size: 12px; }.tree-progress { display: flex; justify-content: space-between; gap: 8px; }.tree-progress .m-num { white-space: nowrap; }.tree-foot a { display: flex; align-items: center; font-size: 12px; }
 .write-banner { max-width: 840px; margin: 0 auto 14px; display: flex; gap: 10px; align-items: flex-start; padding: 9px 14px; border-radius: 8px; background: var(--dai-soft); color: var(--dai); font-size: 12px; }.write-banner .icon { margin-top: 3px; }.finalized-banner { background: var(--qing-soft); color: var(--qing); }
 .paper { --paper-inset: 48px; --margin-w: 198px; flex: 1 1 0; min-height: 0; width: 100%; max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; background: var(--paper); border-radius: 4px; box-shadow: var(--shadow-2); padding: 56px var(--margin-w) 64px var(--paper-inset); position: relative; transition: max-width .18s ease, padding .18s ease, border-radius .18s ease; }
 .paper.mobile-preview { --paper-inset: 20px; --margin-w: 0px; max-width: 430px; padding: 28px 20px 48px; border-radius: 22px; }
@@ -1574,7 +1654,8 @@ const previousPendingCanon = computed(() => {
 .paper.mobile-preview .chapter-title { font-size: 22px; }
 .mobile-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; padding: 6px 10px; border: 1px dashed var(--line-2); border-radius: 8px; background: var(--panel); color: var(--ink-3); font-size: 12px; }
 .write-type-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-2); cursor: pointer; }
-.write-type-trigger.on { border-color: var(--zhu); color: var(--zhu); background: var(--zhu-soft); }
+.tree-item small.tree-st { white-space: nowrap; }.tree-st.revision { color: var(--zhu); }.tree-st.stale { color: var(--zi); }.tree-st.empty { color: var(--ink-4); }
+.tree-fs { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 7px; background: var(--zhu-soft); color: var(--zhu); font-size: 12px; text-decoration: none; }.tree-fs b { font-weight: 600; }.tree-fs span { margin-left: auto; }.tree-fs:hover span { text-decoration: underline; }
 .paper:not(.with-margins) { padding-right: var(--paper-inset); }
 .paper:not(.with-margins) :deep(.pte-doc) { padding-right: 0; }
 .paper.with-margins::before { content: ''; position: absolute; top: 150px; bottom: 40px; right: var(--margin-w); border-left: 1px dashed var(--line-2); }
@@ -1653,15 +1734,10 @@ const previousPendingCanon = computed(() => {
 .candidate .quote { margin: 6px 0 8px !important; padding: 6px 10px; background: var(--panel); border-left-color: var(--zhu-mid); border-radius: 0 4px 4px 0; font: 13px/1.7 var(--f-serif); }
 .write-loading, .write-error { padding: 60px; color: var(--ink-2); }.write-error { color: var(--zhu); }.write-toast { position: fixed; right: 24px; bottom: 52px; z-index: 30; display: flex; align-items: center; gap: 10px; max-width: 520px; padding: 10px 14px; background: var(--rail); color: var(--rail-hi); border-radius: 8px; box-shadow: var(--shadow-3); font-size: 12.5px; }
 @media (min-width: 1600px) { .write-page { --side-w: 248px; --desk-w: 410px; }.write-page.no-side { --side-w: 0px; }.write-page.no-desk { --desk-w: 0px; }.paper { --paper-inset: 64px; --margin-w: 214px; padding-left: 64px; } }
-@media (max-width: 1280px) {
-  .top-save { font-size: 0; gap: 0; }
-  .top-save i { margin: 0; }
-  .lifecycle { gap: 3px; }
-  .lc-bar { width: 6px; }
-}
-@media (max-width: 1120px) { .write-page { --desk-w: 340px; }.write-page.no-desk { --desk-w: 0px; }.top-gate-status { display: none; }.crumb-volume, .crumb-volume-sep { display: none; } }
+@media (max-width: 1280px) { .finish-next { display: none; } }
+@media (max-width: 1120px) { .write-page { --desk-w: 340px; }.write-page.no-desk { --desk-w: 0px; }.crumb-volume, .crumb-volume-sep { display: none; } }
 @media (min-width: 801px) and (max-width: 1000px) { .write-page:not(.no-desk) .paper { --margin-w: 0px; }.write-page:not(.no-desk) .paper::before, .write-page:not(.no-desk) .paper-mnote, .write-page:not(.no-desk) .paper-margins { display: none; }.write-page:not(.no-desk) .paper :deep(.pte-doc) { padding-right: 0; } }
 @media (max-width: 800px) { .write-page { --side-w: 0px; --desk-w: 0px; }.desk-side { grid-area: auto; position: absolute; z-index: 25; right: 0; top: 0; bottom: 0; width: min(390px, 88%); box-shadow: var(--shadow-3); }.tree-side { grid-area: auto; position: absolute; z-index: 26; left: 0; top: 0; bottom: 0; width: 235px; box-shadow: var(--shadow-3); }.write-main { padding: 18px 16px 24px; }.paper { --paper-inset: 32px; --margin-w: 170px; padding-left: 32px; padding-top: 40px; }.paper-meta { gap: 5px 8px; }.chapter-title { font-size: 26px; }.gate-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 600px) { .paper { --paper-inset: 24px; --margin-w: 0px; padding: 30px 24px 40px; min-height: 0 !important; }.paper::before, .paper-mnote, .paper-margins { display: none; }.write-main { padding: 12px 10px 20px; }.paper :deep(.pte-doc) { padding-right: 0; }.top-save { display: none; }.top-sep, .top-review-btn { display: none; }.mode-info { display: none; }.selection-tools { flex-wrap: wrap; height: auto; padding: 6px; }.selection-tools span { display: none; }.completion-overlay .m-modal-f { flex-wrap: wrap; }.completion-overlay .m-modal-f .l { width: 100%; } }
+@media (max-width: 600px) { .paper { --paper-inset: 24px; --margin-w: 0px; padding: 30px 24px 40px; min-height: 0 !important; }.paper::before, .paper-mnote, .paper-margins { display: none; }.write-main { padding: 12px 10px 20px; }.paper :deep(.pte-doc) { padding-right: 0; }.top-sep { display: none; }.paper-tools > div { right: -14px; }.mode-info { display: none; }.selection-tools { flex-wrap: wrap; height: auto; padding: 6px; }.selection-tools span { display: none; }.completion-overlay .m-modal-f { flex-wrap: wrap; }.completion-overlay .m-modal-f .l { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .chapter-seal { animation: none; }.margin-note:hover { transform: none; } }
 </style>

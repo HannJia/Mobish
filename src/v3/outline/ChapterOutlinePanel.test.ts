@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { ChapterPlan, Novel } from '@/types/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import { useNovelStore } from '@/stores/novel'
 import { useConfigStore, type ModelConfig } from '@/stores/config'
 import type { ChapterOutlineCandidate } from '@/types/reconstruction'
 import ChapterOutlinePanel from './ChapterOutlinePanel.vue'
@@ -55,6 +56,31 @@ describe('本章细纲面板', () => {
     expect(success).toHaveBeenCalledWith('已保存。第 3 章的开场依赖本章落点，已提示核对')
     expect(wrapper.find('form').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('手写细纲时可以只填名字新建人物，建好直接加进本章出场', async () => {
+    const workspace = useReconstructionWorkspaceStore()
+    const save = vi.spyOn(workspace, 'saveChapterOutline').mockResolvedValue({} as ChapterPlan)
+    const novel = book()
+    const add = vi.spyOn(useNovelStore(), 'addCharacter').mockImplementation(async (_id, data) => {
+      const person = { id: 'p3', name: data.name } as Novel['characters'][number]
+      novel.characters.push(person)
+      return person
+    })
+    const wrapper = mount(ChapterOutlinePanel, { props: { novel, chapterNumber: 2 } })
+    await wrapper.findAll('button').find(item => item.text().includes('编辑'))!.trigger('click')
+    await wrapper.get('.ol-new').trigger('click')
+    const addButton = () => wrapper.findAll('.ol-add button').find(item => item.text() === '加进本章')!
+    expect(addButton().attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="新人物姓名"]').setValue('顾行舟')
+    await wrapper.get('input[aria-label="新人物身份"]').setValue('镇海司旧吏')
+    await addButton().trigger('click')
+    await flushPromises()
+    expect(add).toHaveBeenCalledWith('book', { name: '顾行舟', identity: '镇海司旧吏', firstAppearChapter: 1 })
+    expect(wrapper.find('.ol-add').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(save.mock.calls[0][1].outline.castCharacterIds).toEqual(['p3'])
   })
 
   it('候选采纳后才生效；上一章落点改了的提醒可以标为已核对', async () => {

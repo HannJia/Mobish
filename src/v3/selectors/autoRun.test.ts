@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { derivePipeline, deriveBudget, deriveLedger, stopConditions, lengthRange, checkpointOf, deriveCheckpointPendingCanon } from './autoRun'
+import { derivePipeline, focusPipeline, deriveBudget, deriveLedger, stopConditions, lengthRange, checkpointOf, deriveCheckpointPendingCanon } from './autoRun'
 import type { Chapter, Novel } from '@/types/novel'
 import type { AiRun, AiChapterDraft, AiRunRequest, CandidateChange, ChapterReview } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
@@ -61,6 +61,39 @@ describe('derivePipeline', () => {
 
   it('limits the visible rows to the run range', () => {
     expect(derivePipeline(book, run({ chapterStart: 1, chapterEnd: 2 })).map(row => row.chapter.chapterIndex)).toEqual([1, 2])
+  })
+})
+
+describe('focusPipeline', () => {
+  const twelve = Array.from({ length: 12 }, (_, index) => chapter(index))
+  const book = novel(twelve, [[0, 11]])
+  const indexes = (rows: Array<{ chapter: Chapter }>) => rows.map(row => row.chapter.chapterIndex)
+
+  it('lists every chapter of a long run, and the home view follows the chapter being processed', () => {
+    const accepted = Array.from({ length: 9 }, (_, index) => draft(index, { status: 'accepted' }))
+    const target = run({ chapterEnd: 11, checkpoint: 'chapter-9:started', chapterDrafts: accepted })
+    const rows = derivePipeline(book, target)
+    expect(rows).toHaveLength(12)
+    const view = focusPipeline(rows, target)
+    expect(indexes(view.rows)).toEqual([4, 5, 6, 7, 8, 9, 10, 11])
+    expect(view.hidden).toBe(4)
+    expect(view.rows.find(row => row.chapter.chapterIndex === 9)?.stage).toBe('writing')
+  })
+
+  it('keeps a chapter waiting for the author visible even far from the current chapter', () => {
+    const drafts = [draft(1), ...Array.from({ length: 8 }, (_, index) => draft(index + 2, { status: 'accepted' }))]
+    const target = run({ chapterEnd: 11, checkpoint: 'chapter-10:started', chapterDrafts: [draft(0, { status: 'accepted' }), ...drafts] })
+    const view = focusPipeline(derivePipeline(book, target), target)
+    expect(indexes(view.rows)).toContain(1)
+    expect(indexes(view.rows)).toContain(10)
+  })
+
+  it('shows the last chapters once everything is done, and nothing is hidden for short runs', () => {
+    const done = Array.from({ length: 12 }, (_, index) => draft(index, { status: 'accepted' }))
+    const target = run({ chapterEnd: 11, status: 'completed', chapterDrafts: done })
+    expect(indexes(focusPipeline(derivePipeline(book, target), target).rows)).toEqual([4, 5, 6, 7, 8, 9, 10, 11])
+    const short = run({ chapterEnd: 3 })
+    expect(focusPipeline(derivePipeline(book, short), short)).toMatchObject({ hidden: 0 })
   })
 })
 

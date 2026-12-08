@@ -182,6 +182,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
       loadedKey.value = chapterKey.value
       await refreshRevision()
       markChanged()
+      workspace.prepareStoryReviewAfterOpen(nId)
     } catch (error) {
       loadError.value = error instanceof Error ? error.message : String(error)
     } finally {

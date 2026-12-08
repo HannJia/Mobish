@@ -82,7 +82,7 @@
         </div>
       </section>
 
-      <article v-for="row in pipeline" :key="row.chapter.id" class="rch" :class="row.stage">
+      <article v-for="row in shownPipeline" :key="row.chapter.id" class="rch" :class="row.stage">
         <div class="rch-h">
           <span class="num muted">{{ row.chapter.chapterIndex + 1 }}</span><b>{{ chapterTitleForDisplay(row.chapter.title, row.chapter.chapterIndex) }}</b>
           <span class="r">
@@ -96,6 +96,10 @@
         <div v-if="row.draftWords !== null" class="rch-acts"><button class="m-btn sm" type="button" @click="openDraftReview(row.chapter.id)">对比审阅</button></div>
         <div v-if="showCheckpoint(row)" class="ckpt">检查点 · 每 {{ latestRun!.checkpointEvery }} 章暂停，等待你确认后继续</div>
       </article>
+      <p v-if="focusedPipeline.hidden" class="pipeline-more">
+        <span>{{ showAllChapters ? `已列出全部 ${pipeline.length} 章` : `另有 ${focusedPipeline.hidden} 章已收起` }}</span>
+        <button class="m-btn xs ghost" type="button" @click="showAllChapters = !showAllChapters">{{ showAllChapters ? '只看当前附近' : `显示全部 ${pipeline.length} 章` }}</button>
+      </p>
       <p v-if="!pipeline.length" class="empty-pipeline">当前作品还没有章节。请先创建章节，再启动自动写作任务。</p>
     </main>
 
@@ -136,7 +140,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import ChapterList from '@/v3/chapters/ChapterTasks.vue'
 import V3Icon from '../components/V3Icon.vue'
 import { toast, toastError } from '../shell'
-import { PIPELINE_STEPS, checkpointOf, deriveBudget, deriveCheckpointPendingCanon, deriveLedger, derivePipeline, lengthRange, phaseLabel, stopConditions, type PipelineRow } from '../selectors/autoRun'
+import { PIPELINE_STEPS, checkpointOf, deriveBudget, deriveCheckpointPendingCanon, deriveLedger, derivePipeline, focusPipeline, lengthRange, phaseLabel, stopConditions, type PipelineRow } from '../selectors/autoRun'
 import { isAutonomousRunActive } from '@/services/reconstructionAutonomous'
 import { resolveChapterLengthPolicy, type ChapterLengthPolicy } from '@/services/chapterLength'
 import type { AiRun, AiRunRequest } from '@/types/reconstruction'
@@ -188,6 +192,9 @@ async function openDraftReview(chapterId: string) {
   } catch (cause) { toastError(cause, '候选稿打开失败。') }
 }
 const pipeline = computed<PipelineRow[]>(() => novel.value ? derivePipeline(novel.value, latestRun.value) : [])
+const focusedPipeline = computed(() => focusPipeline(pipeline.value, latestRun.value))
+const showAllChapters = ref(false)
+const shownPipeline = computed(() => showAllChapters.value ? pipeline.value : focusedPipeline.value.rows)
 const checkpointPendingCanon = computed(() => novel.value
   ? deriveCheckpointPendingCanon(novel.value, latestRun.value, workspace.getCandidates(novel.value.id))
   : { total: 0, chapters: [], summary: '' })
@@ -376,6 +383,7 @@ onMounted(async () => {
 .pipe span.current { background: var(--dai-soft); color: var(--dai); font-weight: 600; }
 .pipe span.current::after { content: ''; position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--dai); }
 .pipe span.waiting { background: var(--jin-soft); color: var(--jin); font-weight: 600; }
+.pipeline-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 0; padding: 8px 12px; border: 1px dashed var(--line-2); border-radius: var(--r-m); color: var(--ink-3); font-size: 13px; }
 .rch-note { margin: 8px 0 0; color: var(--ink-3); font-size: 13px; }
 .rch-acts { display: flex; justify-content: flex-end; margin-top: 8px; }
 .ckpt { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: var(--jin); font-size: 12px; }

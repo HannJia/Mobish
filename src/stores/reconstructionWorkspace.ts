@@ -806,6 +806,19 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     prepareStoryReviewIdentities({ novel: useNovelStore().getNovel(novelId)!, workspace: currentWorkspace(novelId, workspace) }, useKnowledgeStore().knowledgeBases)
   }
 
+  /**
+   * 打开作品（写作台、结构页）后稍等片刻再在后台预算，让打开后的第一次采纳、定稿不必从头算两遍。
+   * 同一部作品只在打开时预算一次；之后每次故事事务结束都会自己预算下一次要用的那份。
+   */
+  let warmedNovelId = ''
+  let warmTimer: ReturnType<typeof setTimeout> | undefined
+  function prepareStoryReviewAfterOpen(novelId: string) {
+    if (novelId === warmedNovelId) return
+    warmedNovelId = novelId
+    clearTimeout(warmTimer)
+    warmTimer = setTimeout(() => { if (warmedNovelId === novelId) void prepareStoryReview(novelId) }, 1500)
+  }
+
   async function prepareChapterAnalysis(novelId: string) {
     return serializePersistence(novelId, async () => {
       const stored = await readStoryAggregate(novelId)
@@ -999,6 +1012,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   }
   return {
     prepareStoryReview,
+    prepareStoryReviewAfterOpen,
     getEditorDrafts,
     getEditorDraftSnapshot,
     saveEditorDraft,

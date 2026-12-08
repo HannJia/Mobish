@@ -57,6 +57,15 @@ function button(text: string) {
   }
   throw new Error('按钮不存在：' + text)
 }
+/** 顶栏「完成本章」弹层里的第 n 步按钮（1 全章审校、2 处理审校意见、3 定稿核对）。 */
+function finishStep(n: number) {
+  return { trigger: async () => {
+    document.querySelector<HTMLButtonElement>('#v3-tools .finish-btn')!.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>(`#v3-tools .finish-steps li:nth-child(${n}) .m-btn`)!.click()
+    await flushPromises()
+  } }
+}
 async function mountDesk(query: Record<string, string> = {}) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/write/:novelId/:chapterId', component: WriteView },
@@ -133,12 +142,12 @@ describe('V3 写作台原型交互', () => {
     expect(state.ai.generateSelection).not.toHaveBeenCalled()
   })
 
-  it('在底栏调整并保存正文排版，不重复显示故事时间和计划视角', async () => {
+  it('在稿纸右上角调整并保存正文排版，底栏不重复显示故事时间和计划视角', async () => {
     await mountDesk()
     const status = document.querySelector('#v3-status')!
     expect(status.textContent).not.toContain('故事时间')
     expect(status.textContent).not.toContain('计划视角')
-    const trigger = status.querySelector<HTMLButtonElement>('[aria-label="正文排版"]')!
+    const trigger = document.querySelector<HTMLButtonElement>('.paper-tools [aria-label="正文排版"]')!
     trigger.click()
     await flushPromises()
     const panel = document.querySelector('[role="dialog"][aria-label="正文排版设置"]')!
@@ -163,7 +172,7 @@ describe('V3 写作台原型交互', () => {
     replaceText.mockClear()
     ;(state.session.content as Ref<string>).value = '林澈推门进来。\n\n灯还亮着。\n\n\n\n他没有拆信。'
     await mountDesk()
-    document.querySelector<HTMLButtonElement>('#v3-status [aria-label="正文排版"]')!.click()
+    document.querySelector<HTMLButtonElement>('.paper-tools [aria-label="正文排版"]')!.click()
     await flushPromises()
     const tidy = [...document.querySelectorAll<HTMLButtonElement>('.write-type-tidy button')].find(item => item.textContent?.includes('清理本章多余空行'))!
     tidy.click()
@@ -179,7 +188,7 @@ describe('V3 写作台原型交互', () => {
     copyText.mockReset().mockResolvedValue(undefined)
     ;(state.session.content as Ref<string>).value = '林澈推门进来。\n灯还亮着。'
     await mountDesk()
-    document.querySelector<HTMLButtonElement>('#v3-status [aria-label="正文排版"]')!.click()
+    document.querySelector<HTMLButtonElement>('.paper-tools [aria-label="正文排版"]')!.click()
     await flushPromises()
     ;[...document.querySelectorAll<HTMLButtonElement>('.write-type-tidy button')].find(item => item.textContent?.includes('手机发布格式'))!.click()
     await flushPromises()
@@ -187,7 +196,7 @@ describe('V3 写作台原型交互', () => {
     expect(state.session.content.value).toBe('林澈推门进来。\n灯还亮着。')
   })
 
-  it('稿纸区纯粹保留正文不嵌定稿检查卡，顶栏主笔左侧集中放置定稿检查、全章审校与核对入口', async () => {
+  it('稿纸区纯粹保留正文不嵌定稿检查卡，顶栏主笔左侧只留一个写着下一步的「完成本章」', async () => {
     await mountDesk()
     const editor = wrapper.getComponent(EditorDouble)
     const text = Array.from({ length: 80 }, (_, index) => `第${index + 1}段正文。`).join('\n')
@@ -196,11 +205,13 @@ describe('V3 写作台原型交互', () => {
     expect(editor.get('.editor-content').text()).toBe(text)
     expect(wrapper.find('.chapter-gate').exists()).toBe(false)
     const toolsText = document.querySelector('#v3-tools')?.textContent || ''
-    expect(toolsText).toContain('定稿检查')
-    expect(toolsText).toContain('全章审校')
-    expect(toolsText).toContain('定稿 · 核对')
-    expect(toolsText.indexOf('定稿 · 核对')).toBeLessThan(toolsText.indexOf('主笔'))
-    expect(document.querySelector('#v3-status')?.textContent).not.toContain('定稿检查')
+    // 刚改过正文、还没保存，下一步是审校
+    expect(toolsText).toContain('完成本章下一步：审校')
+    expect(toolsText).not.toContain('全章审校')
+    expect(toolsText).not.toContain('定稿检查')
+    expect(toolsText.indexOf('完成本章')).toBeLessThan(toolsText.indexOf('主笔'))
+    expect(document.querySelector('#v3-status [aria-label="保存正文"]')?.textContent).toContain('正文未保存')
+    expect(document.querySelector('#v3-status')?.textContent).not.toContain('字')
 
     editor.vm.$emit('selection', { start: 0, end: 3, text: text.slice(0, 3), rect: { left: 100, right: 200, top: 220, bottom: 250 } })
     await flushPromises()
@@ -221,7 +232,7 @@ describe('V3 写作台原型交互', () => {
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('审校')
     await button('对话').trigger('click')
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('对话')
-    await button('全章审校').trigger('click')
+    await finishStep(1).trigger()
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('审校')
     expect(state.ai.reviewChapter).toHaveBeenCalledOnce()
   })
@@ -235,7 +246,7 @@ describe('V3 写作台原型交互', () => {
     ;(document.querySelector('[aria-label="切换目录"]') as HTMLButtonElement).click()
     await flushPromises()
     expect(wrapper.find('.tree-side').exists()).toBe(true)
-    await button('定稿 · 核对').trigger('click')
+    await finishStep(3).trigger()
     await button('去案头逐条核对').trigger('click')
     expect(wrapper.find('.tree-side').exists()).toBe(false)
     expect(wrapper.get('.desk-side').text()).toContain('灯仍亮着')
@@ -265,9 +276,15 @@ describe('V3 写作台原型交互', () => {
     // 稿纸章头按原型把中文章号逐字展开；读屏文本仍是阿拉伯数字章号。
     expect(wrapper.get('.paper-kicker').text()).toMatch(/^第 [一二三四五六七八九十百零 ]+ 章$/)
     expect(wrapper.get('.paper-kicker').attributes('aria-label')).toMatch(/^第\d+章$/)
-    expect(document.querySelector('#v3-lifecycle .cur')?.textContent).toBe('可定稿')
+    expect(wrapper.get('.paper-stage').text()).toBe('可定稿')
+    document.querySelector<HTMLButtonElement>('#v3-tools .finish-btn')!.click()
+    await flushPromises()
+    expect(document.querySelector('#v3-tools .finish-track .cur')?.textContent).toBe('可定稿')
+    expect(document.querySelector('#v3-tools .finish-steps li.cur b')?.textContent).toBe('定稿核对')
+    document.querySelector<HTMLButtonElement>('#v3-tools .finish-btn')!.click()
+    await flushPromises()
     expect(wrapper.find('.chapter-gate').exists()).toBe(false)
-    await button('定稿 · 核对').trigger('click')
+    await finishStep(3).trigger()
     expect(wrapper.get('.gate-stats').text()).toContain('2/2')
     await button('返回写作').trigger('click')
     ;(document.querySelector('[aria-label="切换专注模式"]') as HTMLButtonElement).click()
@@ -691,7 +708,7 @@ describe('V3 写作台原型交互', () => {
       proposedValue: '{"title":"灯仍亮着"}', evidence: [], createdAt: '', updatedAt: '' } as CandidateChange]
     state.session.workflow.value!.gate.push({ key: 'candidates', label: '故事变化候选', state: 'block', detail: '1 条待决定' })
     await mountDesk()
-    await button('定稿 · 核对').trigger('click')
+    await finishStep(3).trigger()
     expect(wrapper.get('[role="dialog"]').text()).toContain('灯仍亮着')
     expect(button('确认定稿').attributes('disabled')).toBeDefined()
     await button('返回写作').trigger('click')
@@ -702,7 +719,7 @@ describe('V3 写作台原型交互', () => {
   it('只有确认事务真正成功后才显示定稿印章，失败保留检查面板', async () => {
     vi.mocked(state.ai.finalizeChapter).mockRejectedValueOnce(new Error('来源已变化'))
     await mountDesk()
-    await button('定稿 · 核对').trigger('click')
+    await finishStep(3).trigger()
     expect(state.ai.finalizeChapter).not.toHaveBeenCalled()
     await button('确认定稿').trigger('click'); await flushPromises()
     expect(wrapper.find('.chapter-seal').exists()).toBe(false)
@@ -715,7 +732,7 @@ describe('V3 写作台原型交互', () => {
   })
   it('核对过程中依据变化时禁用提交，不消耗模型请求', async () => {
     await mountDesk()
-    await button('定稿 · 核对').trigger('click')
+    await finishStep(3).trigger()
     ;(state.session.reviewSourceVersion as Ref<string>).value = 'new-source'
     await flushPromises()
     expect(button('确认定稿').attributes('disabled')).toBeDefined()
@@ -726,7 +743,8 @@ describe('V3 写作台原型交互', () => {
     localStorage.removeItem('mojian-v3-writing-typography')
     await mountDesk()
     expect(wrapper.get('.paper').classes()).not.toContain('mobile-preview')
-    await button('手机预览').trigger('click')
+    document.querySelector<HTMLButtonElement>('.paper-tools [aria-label="手机预览"]')!.click()
+    await flushPromises()
     expect(wrapper.get('.paper').classes()).toContain('mobile-preview')
     expect(wrapper.find('.mobile-preview-bar').exists()).toBe(true)
     expect(JSON.parse(localStorage.getItem('mojian-v3-writing-typography') || '{}').mobilePreview).toBe(true)

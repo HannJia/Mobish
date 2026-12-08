@@ -70,12 +70,12 @@ function hasPlan(novel: Novel, chapter: Chapter) {
     || Boolean(chapter.sceneNotes?.length)
 }
 
-export function derivePipeline(novel: Novel, run: AiRun | undefined, limit = 8): PipelineRow[] {
+export function derivePipeline(novel: Novel, run: AiRun | undefined): PipelineRow[] {
   const chapters = [...novel.chapters].sort((a, b) => a.chapterIndex - b.chapterIndex)
   const start = run?.chapterStart ?? 0
   const end = run?.chapterEnd ?? Math.min(chapters.length - 1, 5)
   const point = checkpointOf(run)
-  const rows = chapters.filter(chapter => chapter.chapterIndex >= start && chapter.chapterIndex <= end).slice(0, limit)
+  const rows = chapters.filter(chapter => chapter.chapterIndex >= start && chapter.chapterIndex <= end)
   return rows.map((chapter): PipelineRow => {
     const draft = run?.chapterDrafts?.find(row => row.chapterId === chapter.id)
     const planned = hasPlan(novel, chapter)
@@ -106,6 +106,24 @@ export function derivePipeline(novel: Novel, run: AiRun | undefined, limit = 8):
     if (!planned && chapter.chapterIndex > (point?.chapterIndex ?? start)) return { ...blank, stage: 'blocked', stageLabel: '需先确认章纲' }
     return blank
   })
+}
+
+const ATTENTION: ReadonlySet<PipelineStage> = new Set(['writing', 'reviewing', 'waiting_author', 'blocked'])
+
+/**
+ * 运行中心首页只列当前附近的章：正在处理和等你处理的章总是列出，
+ * 再从当前章的前一章起补到 size 章；全部处理完时列最后 size 章。
+ */
+export function focusPipeline(rows: PipelineRow[], run: AiRun | undefined, size = 8): { rows: PipelineRow[]; hidden: number } {
+  if (rows.length <= size) return { rows, hidden: 0 }
+  const point = checkpointOf(run)
+  let focus = rows.findIndex(row => ATTENTION.has(row.stage))
+  if (focus < 0 && point) focus = rows.findIndex(row => row.chapter.chapterIndex === point.chapterIndex)
+  if (focus < 0) focus = rows.findIndex(row => row.stage === 'queued')
+  if (focus < 0) focus = rows.length - 1
+  const start = Math.max(0, Math.min(focus - 1, rows.length - size))
+  const visible = rows.filter((row, index) => (index >= start && index < start + size) || ATTENTION.has(row.stage))
+  return { rows: visible, hidden: rows.length - visible.length }
 }
 
 export const phaseLabel: Record<AiRunRequest['phase'], string> = { writing: '生成', review: '审校', analysis: '故事变化' }

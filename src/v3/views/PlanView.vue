@@ -385,6 +385,7 @@ onMounted(async () => {
   try {
     if (!novelId.value) throw new Error('结构页缺少作品编号。')
     await workspace.hydrateFromPersistence(novelId.value)
+    workspace.prepareStoryReviewAfterOpen(novelId.value)
   } catch (cause) { error.value = errorText(cause, String(cause)) }
   finally {
     loading.value = false; restoreSelection()

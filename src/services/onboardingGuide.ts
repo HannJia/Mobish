@@ -78,15 +78,15 @@ export const GUIDE_SCENES: Record<GuideSceneId, GuideStepDef[]> = {
   ]),
   write_first: guideSteps('write_first', '/write/', [
     { id: 'write.mode', title: '了解三种写作模式', body: '主笔由你写正文，协作可请 AI 起草，自动模式可按章推进并在检查点等待你确认。' },
-    { id: 'write.type', title: '调整排版和手机预览', body: '在「正文排版」调整稿纸样式，也可以切换到 390px 手机阅读宽度预览。' },
-    { id: 'write.save', title: '保存第一段正文', body: '写下首段正文，点击保存。' },
+    { id: 'write.type', title: '调整排版和手机预览', body: '稿纸右上角的「正文排版」调整稿纸样式，旁边的手机图标切换到 390px 手机阅读宽度预览。' },
+    { id: 'write.save', title: '保存第一段正文', body: '写下首段正文，点底栏的「正文未保存」或按 Ctrl+S 保存。' },
   ]),
   write_deep: guideSteps('write_deep', '/write/', [
     { id: 'write.selection', title: '选区局部改写', body: '选中正文后点「改写」等工具，先在候选里预览，点「采纳」才会替换原段。' },
-    { id: 'write.review', title: '发起全章审校', body: '写完一段或整章后点「全章审校」，检查设定、时间线与人物认知是否一致。' },
+    { id: 'write.review', title: '发起全章审校', body: '写完一段或整章后，点稿纸上的本章进度或顶栏「完成本章」，再点「开始审校」，检查设定、时间线与人物认知是否一致。' },
     { id: 'write.margin', fallbackAnchor: 'write.margin.desk', title: '查看页边朱批', body: '点页边朱批核对原句与修改建议，也可以在案头「审校」逐条处理。' },
     { id: 'write.candidate', fallbackAnchor: 'write.candidate.desk', title: '处理修订候选', body: 'AI 生成的改写先放在候选里，可对比后选择采纳、换一版或暂存。' },
-    { id: 'write.finalize', title: '定稿核对与入典', body: '点「核对」先检查审校和待确认变化；「采纳入正文」改稿，「采纳入典」确认故事事实。' },
+    { id: 'write.finalize', title: '定稿核对与入典', body: '点「完成本章」按步骤走：全章审校、处理审校意见、定稿核对。核对时「采纳入正文」改稿，「采纳入典」确认故事事实。' },
   ]),
   plan: guideSteps('plan', '/plan/', [
     { id: 'plan.chapters', title: '分卷与场景规划', body: '章纲在「逐章细纲」里逐章写和改；规划工作台保留分卷、场景设计、弧线和事件。' },

@@ -31,7 +31,9 @@
             <span class="cta-mark">✦</span>
             <span>{{ hasDraftContent ? '这段接下来怎么写（给我两个写法）' : '按章纲想两个开场' }}</span>
           </button>
-          <div class="quick-actions">
+          <button type="button" class="quick-toggle" :aria-expanded="quickOpen" aria-controls="book-chat-quick" @click="quickOpen = !quickOpen">
+            {{ quickOpen ? '收起常用提问' : '常用提问（6）' }}<V3Icon :name="quickOpen ? 'chevU' : 'chevD'" size="s" /></button>
+          <div v-show="quickOpen" id="book-chat-quick" class="quick-actions">
             <button type="button" @click="quickAsk('帮我分析一下当前的剧情走向')">分析剧情</button>
             <button type="button" @click="quickAsk('给我一些关于下一章的写作建议')">写作建议</button>
             <button type="button" @click="quickAsk('帮我检查人物性格是否一致')">角色一致性</button>
@@ -172,6 +174,7 @@ import ChatSearchEvidence from '@/components/ChatSearchEvidence.vue'
 import { renderMd } from '@/utils/markdown'
 import { formatChatReply } from '@/utils/chatPresentation'
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
+import V3Icon from '@/v3/components/V3Icon.vue'
 
 const props = defineProps<{
   novelId: string
@@ -206,6 +209,8 @@ const { novel, messages, webSearch, inputText, thinking, streamText, error, send
 
 const messagesRef = ref<HTMLDivElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
+/** 6 个常用提问默认收起，点开再选。 */
+const quickOpen = ref(false)
 const showKnowledgeDraft = ref(false)
 const knowledgeDraft = ref('')
 
@@ -480,6 +485,12 @@ function wholeBookAnalysis() {
 .welcome-direction-cta:hover:not(:disabled) { background: var(--zhu-soft); }
 .welcome-direction-cta:disabled { opacity: .45; cursor: not-allowed; }
 .cta-mark { font-size: 14px; }
+
+.quick-toggle {
+  display: inline-flex; align-items: center; gap: 4px; align-self: center;
+  margin: 2px auto 0; padding: 4px 10px; border-radius: 6px; color: var(--ink-3); font-size: 12px;
+}
+.quick-toggle:hover { background: var(--panel-2); color: var(--ink); }
 
 .quick-actions {
   width: 100%;
