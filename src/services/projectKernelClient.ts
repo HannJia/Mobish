@@ -22,11 +22,17 @@ export class ProjectKernelError extends Error {
   constructor(public readonly code: string, message: string) { super(message); this.name = 'ProjectKernelError' }
 }
 
+/** 主进程等不到作品库写锁：多半是另一个墨笔生花窗口正在保存，或上次异常退出留下的锁。 */
+export const PROJECT_BUSY_TEXT = '作品库正被另一个墨笔生花占用，这次没有保存。请关闭其他墨笔生花窗口后再保存；如果没有其他窗口仍然出现，请重启电脑后再打开。'
+
 async function invoke<T>(request: ProjectKernelRequest): Promise<T> {
   const bridge = window.electronAPI?.projectRequest
   if (!bridge) throw new ProjectKernelError('PROJECT_UNAVAILABLE', '无法保存到本机项目文件，已暂停保存。请重启软件；如果仍然失败，请先导出项目备份。')
   const result = await bridge(request) as ProjectKernelResponse<T>
-  if (!result?.ok) throw new ProjectKernelError(result?.error?.code || 'PROJECT_UNAVAILABLE', result?.error?.message || '项目存储返回无效响应。')
+  if (!result?.ok) {
+    if (result?.error?.code === 'PROJECT_BUSY') throw new ProjectKernelError('PROJECT_BUSY', PROJECT_BUSY_TEXT)
+    throw new ProjectKernelError(result?.error?.code || 'PROJECT_UNAVAILABLE', result?.error?.message || '项目存储返回无效响应。')
+  }
   return result.value
 }
 

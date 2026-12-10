@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const fsp = fs.promises
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
+const execFile = require('node:util').promisify(require('node:child_process').execFile)
 const { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, openProjectIndex, updateProjectIndex } = require('./projectIndex.cjs')
 
 const HASH = /^[a-f0-9]{64}$/
@@ -72,8 +73,31 @@ async function sql() {
   return sqlPromise
 }
 
+// Executable file name of a live PID, or '' when it cannot be confirmed. A
+// crashed writer's PID may be reused by an unrelated program (Windows reuses
+// PIDs freely); such a lock owner can never be a legitimate writer.
+async function processImage(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await execFile('tasklist', ['/FI', 'PID eq ' + pid, '/FO', 'CSV', '/NH'])
+      for (const line of stdout.split(/\r?\n/)) {
+        const row = /^"([^"]+)","([0-9]+)"(?:,|$)/.exec(line)
+        if (row?.[2] === String(pid)) return row[1]
+      }
+    } else if (process.platform === 'linux') {
+      const name = path.basename(await fsp.readlink('/proc/' + pid + '/exe'))
+      // The kernel appends this suffix while an updated executable still runs.
+      return name.endsWith(' (deleted)') ? '' : name
+    } else if (process.platform === 'darwin') {
+      const { stdout } = await execFile('ps', ['-p', String(pid), '-o', 'comm='])
+      return path.basename(stdout.trim())
+    }
+  } catch { return '' }
+  return ''
+}
+
 async function createProjectKernel(options) {
-  const { root, validateBackup, fault } = options || {}
+  const { root, validateBackup, fault, processImage: lookupProcessImage = processImage } = options || {}
   if (typeof root !== 'string' || !path.isAbsolute(root) || path.resolve(root) === path.parse(root).root || typeof validateBackup !== 'function' || (fault !== undefined && typeof fault !== 'function')) {
     throw error('PROJECT_INVALID', 'An absolute dedicated root and synchronous validateBackup are required')
   }
@@ -180,6 +204,10 @@ async function createProjectKernel(options) {
     const pending = '.lock-' + owner
     await writeNew(pending + '/' + owner, json({ pid: process.pid }))
     const lock = location('.writer-lock')
+    const normalizeImage = name => process.platform === 'win32' ? name.toLowerCase() : name
+    const executable = normalizeImage(path.basename(process.execPath))
+    // Query each observed owner once; a replaced owner is looked up again.
+    let lastImage
     try {
       for (let attempt = 0; attempt < 200; attempt++) {
         try {
@@ -208,6 +236,12 @@ async function createProjectKernel(options) {
           check(Number.isSafeInteger(pid) && pid > 0, 'Invalid lock PID')
           let dead = false
           try { process.kill(pid, 0) } catch (cause) { if (cause.code === 'ESRCH') dead = true }
+          if (!dead) {
+            // One app instance per data root, so a live owner running another
+            // executable is a reused PID. Unknown names keep waiting.
+            if (lastImage?.owner !== observed) lastImage = { owner: observed, name: normalizeImage(await lookupProcessImage(pid)) }
+            dead = lastImage.name !== '' && lastImage.name !== executable
+          }
           if (dead) {
             // On Windows, an open owner file prevents renaming its parent lock
             // directory. Observing a live owner must not make its successful

@@ -7,9 +7,10 @@ import { validateEntityRevision } from './entityProvenanceValidation'
 import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { captureDataPanelReferenceItem, recordDataPanelReference } from './dataPanelReference'
 import { assertCustomFieldValues, characterFieldSettings, isAvatarImage } from './characterFields'
+import { novelAvatarEra, pinAutoAvatars } from '@/data/characterAvatars'
 
 export type EntityDefinitionEdit =
-  | { action: 'create'; kind: 'character'; data: Partial<Character> }
+  | { action: 'create'; kind: 'character'; entityId?: string; data: Partial<Character> }
   | { action: 'create'; kind: 'event'; data: Omit<EventLogEntry, 'id' | 'timestamp'> }
   | { action: 'update'; kind: 'character' | 'event'; entityId: string; expectedEntity: string; updates: Partial<Character> | Partial<EventLogEntry> }
   | { action: 'delete'; kind: 'character' | 'event'; entityId: string; expectedEntity: string }
@@ -93,7 +94,7 @@ export function applyEntityDefinitionEdit(novel: Novel, edit: EntityDefinitionEd
   let canonical = true
   if (edit.action === 'create') {
     checkKeys(edit.data, [...fields, ...displayFields, ...(edit.kind === 'event' ? ['source'] : [])])
-    const id = makeId()
+    const id = (edit.kind === 'character' ? edit.entityId : undefined) ?? makeId()
     if (!id || novel.characters.some(item => item.id === id) || novel.eventLog.some(item => item.id === id)) fail('设定编号重复，请重试。')
     if (edit.kind === 'character') {
       target = { id, name: '', aliases: [], identity: '', personality: '', powerLevel: '', faction: '', status: '活跃',
@@ -111,6 +112,7 @@ export function applyEntityDefinitionEdit(novel: Novel, edit: EntityDefinitionEd
     if (edit.action === 'delete') {
       assertCanDelete(novel, edit.kind, target)
       if (edit.kind === 'character') {
+        pinAutoAvatars(novel, novelAvatarEra(novel))
         novel.characters = novel.characters.filter(item => item.id !== target.id)
         for (const panel of novel.dataPanels || []) {
           if (panel.characterId !== target.id) continue
@@ -141,9 +143,16 @@ export function applyEntityDefinitionEdit(novel: Novel, edit: EntityDefinitionEd
     }
     if (edit.kind === 'event') (target as EventLogEntry).updatedAt = now
     if (edit.kind === 'character') {
-      const index = novel.characters.findIndex(item => item.id === target.id)
-      if (index < 0) novel.characters.push(target as Character)
-      else novel.characters[index] = target as Character
+      const era = novelAvatarEra(novel)
+      pinAutoAvatars(novel, era)
+      const character = target as Character
+      const index = novel.characters.findIndex(item => item.id === character.id)
+      if (index < 0) novel.characters.push(character)
+      else {
+        character.autoAvatarId = novel.characters[index].autoAvatarId
+        novel.characters[index] = character
+      }
+      pinAutoAvatars(novel, era, character.id)
     } else {
       const index = novel.eventLog.findIndex(item => item.id === target.id)
       if (index < 0) novel.eventLog.push(target as EventLogEntry)

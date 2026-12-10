@@ -119,6 +119,16 @@ describe('统一模型的向量用途', () => {
     await store.saveConfig()
   })
 
+  it('云同步带上仓库导入技能的来源，来源字段不全时拒绝', () => {
+    const store = useConfigStore()
+    store.addModel(makeModel())
+    store.addSkill({ name: '对白', description: '', task: 'writing', instructions: '规则', source: { origin: 'https://github.com/a/b', path: 'x/SKILL.md' } })
+    const settings = JSON.parse(JSON.stringify(splitConfig(store.exportConfig(), 'fanqie').settings))
+    expect(validatePublicSettings(settings).skills.slice(-1)[0].source).toEqual({ origin: 'https://github.com/a/b', path: 'x/SKILL.md' })
+    settings.skills[settings.skills.length - 1].source = { origin: 'https://github.com/a/b' }
+    expect(() => validatePublicSettings(settings)).toThrow()
+  })
+
   it('keeps ordinary chat configuration compatible with the old server wire shape', () => {
     const store = useConfigStore()
     store.addModel(makeModel())

@@ -305,7 +305,7 @@ const book = object({
     archivedChapters: optional(list(object({ ...chapterFields, archivedAt: date,
         archivedPlans: archivedPlanStatuses, archivedDraftPlans: archivedPlanStatuses }), 30000)),
     characters: list(object({ id, ...strings('name identity personality powerLevel faction description avatarColor'), aliases: list(text),
-        avatarId: optional(text),
+        avatarId: optional(text), autoAvatarId: optional(text),
         gender: optional(oneOf('male', 'female')), important: optional(boolean),
         customFields: optional((value, path) => {
             try {

@@ -33,7 +33,7 @@ beforeEach(async () => {
   const handler = createProjectKernelHandler({ root, authorize: () => {} })
   bridge = vi.fn(async (request: ProjectKernelRequest) => {
     requests.push(copy(request))
-    if (failure && (request.method === 'commit' || request.method === 'commitWorkspace' || request.method === 'commitDelta')) return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
+    if (failure && (request.method === 'commit' || request.method === 'commitWorkspace' || request.method === 'commitDelta')) return { ok: false, error: { code: 'PROJECT_UNAVAILABLE', message: '测试磁盘失败' } }
     if (malformed && (request.method === 'commit' || request.method === 'commitDelta')) return { ok: true, value: { revision: null, backup: null } }
     return copy(await handler({}, copy(request)))
   })
@@ -381,6 +381,12 @@ describe('desktop project kernel integration', () => {
     expect(saved.backup.chapterRevisions).toEqual([revision])
     expect(revision?.baseContent).toBe('作者初稿')
   }, 20000)
+
+  it('写锁被占用时给作者看中文说明，不露英文内部消息', async () => {
+    const client = await import('./projectKernelClient')
+    bridge.mockResolvedValueOnce({ ok: false, error: { code: 'PROJECT_BUSY', message: 'Project library is locked by another writer' } })
+    await expect(client.initializeProjectKernel()).rejects.toMatchObject({ code: 'PROJECT_BUSY', message: client.PROJECT_BUSY_TEXT })
+  })
 
   it('keeps native initialization retryable after a failed first commit', async () => {
     const client = await import('./projectKernelClient')

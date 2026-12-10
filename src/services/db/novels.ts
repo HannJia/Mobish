@@ -184,6 +184,7 @@ export function readAllNovelRows(): Novel[] {
       avatarColor: r.avatar_color,
       provenance: r.provenance ? JSON.parse(r.provenance) : undefined,
       ...(r.avatar_id ? { avatarId: r.avatar_id } : {}),
+      ...(r.auto_avatar_id ? { autoAvatarId: r.auto_avatar_id } : {}),
       ...(r.gender === 'male' || r.gender === 'female' ? { gender: r.gender } : {}),
       ...(r.important === 1 || r.important === 0 ? { important: r.important === 1 } : {}),
       ...(r.custom_fields ? { customFields: parseCustomFieldValues(r.custom_fields) } : {}),
@@ -367,12 +368,13 @@ export function writeNovelRows(novel: Novel) {
       execute('DELETE FROM characters WHERE id = ?', [id])
     }
     for (const c of novel.characters) {
-      upsertRow('characters', 'id, novel_id, name, aliases, identity, personality, power_level, faction, status, first_appear_chapter, description, relationships, events, avatar_color, avatar_id, provenance, gender, important, custom_fields, avatar_image, avatar_off', [
+      upsertRow('characters', 'id, novel_id, name, aliases, identity, personality, power_level, faction, status, first_appear_chapter, description, relationships, events, avatar_color, avatar_id, provenance, gender, important, custom_fields, avatar_image, avatar_off, auto_avatar_id', [
         c.id, novel.id, c.name, JSON.stringify(c.aliases), c.identity, c.personality, c.powerLevel, c.faction,
         c.status, c.firstAppearChapter, c.description, JSON.stringify(c.relationships), JSON.stringify(c.events),
         c.avatarColor, c.avatarId || null, c.provenance ? JSON.stringify(c.provenance) : null,
         c.gender ?? null, c.important === undefined ? null : Number(c.important),
         c.customFields ? JSON.stringify(c.customFields) : null, c.avatarImage || null, c.avatarOff === true ? 1 : null,
+        c.autoAvatarId || null,
       ])
     }
 

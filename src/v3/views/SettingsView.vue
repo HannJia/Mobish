@@ -408,6 +408,7 @@
           <div class="skill-head-actions">
             <label class="m-btn"><V3Icon name="file" size="s" />导入 SKILL.md<input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden @change="importSkillFile"></label>
             <button type="button" class="m-btn" @click="skillPasteOpen = true">粘贴 SKILL.md</button>
+            <button type="button" class="m-btn" @click="openRepoImport()">从仓库导入</button>
             <button type="button" class="m-btn pri" @click="openSkillModal()"><V3Icon name="plus" size="s" />添加技能<span v-if="dirtySkillKeys.has(null)" class="draft-badge">（未保存）</span></button>
           </div>
         </div>
@@ -424,6 +425,8 @@
                 <span class="m-tag">{{ skillTaskLabel(skill.task) }}</span>
               </div>
               <p>{{ skill.description }}</p>
+              <p v-if="skill.source" class="skill-origin">来自 {{ skill.source.origin.replace(/^https:\/\//, '') }}
+                <button v-if="skill.source.origin.startsWith('https://github.com/')" type="button" class="m-link" @click.stop="openRepoImport(skill.source.origin)">检查更新</button></p>
             </div>
             <div class="model-actions" @click.stop>
               <button type="button" class="m-ibtn" :title="`查看和编辑${skill.name}`" :aria-label="`查看和编辑${skill.name}`" @click="openSkillModal(skill)"><V3Icon name="edit" size="s" /></button>
@@ -480,6 +483,7 @@
             <button type="button" class="m-btn pri" :disabled="!skillPasteText.trim()" @click="importPastedSkill">读取并预览</button>
           </template>
         </V3Modal>
+        <SkillRepoImportModal v-model:show="repoImport.show" :check-url="repoImport.checkUrl" />
       </section>
 
       <!-- 关于 -->
@@ -574,6 +578,7 @@ import V3Switch from '@/v3/components/form/V3Switch.vue'
 import { getAiWorkflowPolicy } from '@/services/aiWorkflow'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import StyleLearningPanel from '@/v3/components/StyleLearningPanel.vue'
+import SkillRepoImportModal from '@/v3/components/SkillRepoImportModal.vue'
 import { createBuiltInSkills } from '@/data/skills'
 import { STYLE_CHECKLIST, STYLE_CHECKLIST_SOURCES } from '@/data/styleChecklist'
 import { parseSkillMarkdown, skillTextStats } from '@/services/skillImport'
@@ -809,6 +814,8 @@ const skillStats = computed(() => skillTextStats(skillForm.instructions))
 /** 刚从 SKILL.md 读入、尚未保存时显示来源；只在本次编辑中提示，不另存字段。 */
 const skillImportSource = ref('')
 const skillPasteOpen = ref(false)
+const repoImport = reactive({ show: false, checkUrl: '' })
+function openRepoImport(checkUrl = '') { Object.assign(repoImport, { show: true, checkUrl }) }
 const skillPasteText = ref('')
 function startSkillImport(text: string, source: string, filename?: string) {
   const parsed = parseSkillMarkdown(text, filename)
@@ -1659,6 +1666,7 @@ function handleDeleteSkill(id: string) {
 .skill-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .skill-name strong { color: var(--ink); font-size: 14px; }
 .skill-info p { margin-top: 4px; color: var(--ink-3); font-size: 13px; }
+.skill-info .skill-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ink-4); font-size: 12px; word-break: break-all; }
 
 .empty-models {
   text-align: center;

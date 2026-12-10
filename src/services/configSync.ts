@@ -94,12 +94,14 @@ export function validatePublicSettings(value: unknown): PublicSettings {
   if (!Array.isArray(data.skills) || data.skills.length > 100) throw invalid()
   const skillIds = new Set<string>()
   const skills: WritingSkill[] = data.skills.map((raw: unknown) => {
-    const s = object(raw, ['id', 'name', 'description', 'task', 'instructions', 'enabled', 'builtIn', 'createdAt', 'updatedAt'])
+    const s = object(raw, ['id', 'name', 'description', 'task', 'instructions', 'enabled', 'builtIn', 'createdAt', 'updatedAt', 'source'])
     const id = identifier(s.id)
     if (skillIds.has(id) || !['planning', 'writing', 'review', 'analysis', 'all'].includes(s.task)) throw invalid()
     skillIds.add(id)
+    const source = s.source === undefined ? undefined : object(s.source, ['origin', 'path'])
     return { id, name: text(s.name, 200), description: text(s.description, 2000), task: s.task, instructions: text(s.instructions, 16000),
-      enabled: bool(s.enabled), builtIn: bool(s.builtIn), createdAt: text(s.createdAt, 64), updatedAt: text(s.updatedAt, 64) }
+      enabled: bool(s.enabled), builtIn: bool(s.builtIn), createdAt: text(s.createdAt, 64), updatedAt: text(s.updatedAt, 64),
+      ...(source ? { source: { origin: text(source.origin, 2000, true), path: text(source.path, 1000, true) } } : {}) }
   })
   if (!['fast', 'balanced', 'strict'].includes(data.aiWorkflowMode) || !['fanqie', 'eyecare', 'dark'].includes(data.theme)) throw invalid()
   return { schema: 1, models, assignments, embedding, skills, aiWorkflowMode: data.aiWorkflowMode, pdfVisionEnabled: bool(data.pdfVisionEnabled), theme: data.theme }

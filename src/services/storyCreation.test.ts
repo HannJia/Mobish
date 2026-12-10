@@ -45,7 +45,7 @@ describe.each(['sql', 'kernel'] as const)('initial story creation (%s)', backend
       kernel = await createProjectKernel({ root, validateBackup, fault: async () => {} })
       await kernel!.commit({ baseRevision: null, backup })
       window.electronAPI!.projectRequest = async (request: any) => {
-        if (failure && request.method !== 'read') return { ok: false, error: { code: 'PROJECT_BUSY', message: '测试磁盘失败' } }
+        if (failure && request.method !== 'read') return { ok: false, error: { code: 'PROJECT_UNAVAILABLE', message: '测试磁盘失败' } }
         try {
           if (request.method === 'commitWorkspace') return { ok: true, value: copy(await kernel!.commitWorkspace(request)) }
           if (request.method === 'commitDelta') return { ok: true, value: copy(await kernel!.commitDelta(request)) }

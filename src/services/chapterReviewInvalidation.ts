@@ -84,7 +84,7 @@ function reviewInputsKey(aggregate: StoryAggregate, knowledge: KnowledgeBase[]):
   // Review never reads the save time or how a character's picture is shown, so changing only those
   // keeps the key (and every chapter's identity) as it was.
   const { updatedAt: _, ...rest } = aggregate.novel
-  const characters = rest.characters.map(({ avatarColor: _c, avatarId: _i, avatarImage: _u, avatarOff: _o, important: _m, ...character }) => character)
+  const characters = rest.characters.map(({ avatarColor: _c, avatarId: _i, avatarImage: _u, avatarOff: _o, autoAvatarId: _a, important: _m, ...character }) => character)
   // An object (not an array) so an absent field stays absent when the inputs are rebuilt from the key.
   const { creationDraft, canonMutations, storyMemories } = workspace
   return JSON.stringify({ novel: { ...rest, characters }, knowledge, creationDraft, canonMutations, storyMemories })

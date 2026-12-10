@@ -10,6 +10,7 @@ export interface CharacterAvatar extends AvatarImage { role: string; era: Charac
 export interface AvatarCharacter {
   id: string; name: string; identity?: string; aliases?: readonly string[]; description?: string
   avatarId?: string; avatarColor?: string; firstAppearChapter?: number
+  autoAvatarId?: string // 自动专属头像的记录，只用于显示，不发给 AI
   gender?: CharacterAvatarGender; important?: boolean
   /** 作者上传的头像（data URL）；avatarOff：这个人物不使用头像 */
   avatarImage?: string; avatarOff?: boolean
@@ -155,6 +156,7 @@ const portraits = characterAvatars.map(avatar => {
   return { avatar, age, roles: new Set<string>([avatar.role, avatar.category, ...roles]) }
 })
 type Portrait = typeof portraits[number]
+const portraitsById = new Map(portraits.map(portrait => [portrait.avatar.id, portrait] as const))
 
 // 身份类型：按顺序认，认到第一个就停。主角另外判断（和作品设定的主角同名也算）。
 const ROLES: Array<[AvatarRole, string, RegExp]> = [
@@ -237,11 +239,15 @@ function readTraits(character: AvatarCharacter, book: AvatarBook, era: Character
   return { era, gender, age, role, trait, isLead, explicit: Boolean(character.gender) }
 }
 
+function fitsHard({ avatar, age }: Portrait, info: Traits): boolean {
+  const old = info.age === 'old' || info.role === 'mentor'
+  return avatar.era === info.era && (!info.gender || avatar.gender === info.gender)
+    && (info.role === 'villain' ? avatar.category === 'villain' : avatar.category !== 'villain') && (old || age !== 'old')
+}
+
 /** 由严到宽的几组候选：先挑完全贴合的，用完了再放宽；性别、正反派和「不配白发老人」不放宽。 */
 function tiers(info: Traits): Portrait[][] {
-  const old = info.age === 'old' || info.role === 'mentor'
-  const hard = portraits.filter(({ avatar, age }) => avatar.era === info.era && (!info.gender || avatar.gender === info.gender)
-    && (info.role === 'villain' ? avatar.category === 'villain' : avatar.category !== 'villain') && (old || age !== 'old'))
+  const hard = portraits.filter(portrait => fitsHard(portrait, info))
   const fitsRole = ({ avatar, roles }: Portrait) => info.role === 'lead' ? roles.has('lead') || avatar.category === 'heroine'
     : info.role && info.role !== 'villain' ? roles.has(info.role) : avatar.category === 'support' || avatar.category === 'heroine'
   const fitsAge = ({ age }: Portrait) => !info.age || age === info.age
@@ -284,18 +290,32 @@ export interface AvatarMatch {
   hint: string
 }
 
+function dedicatedAutoAvatarId({ avatar, manual, important }: AvatarMatch): string | undefined {
+  return !manual && important && avatar && portraitsById.has(avatar.id) ? avatar.id : undefined
+}
+
 /**
  * 给整本书配头像。重要人物按性别、年纪、身份配专属头像，按出场顺序挑，同一本书尽量不重复；
  * 其余配角用通用头像，只分时代和男女，撞了也没关系；看不出性别时用不分男女的那张。
  * draft：编辑弹窗里正在填的人物（新建的排在最后），用它代替已保存的资料。
  */
 export function matchBookAvatars(book: AvatarBook, era: CharacterAvatarEra, draft?: AvatarCharacter): Map<string, AvatarMatch> {
-  const people = book.characters.map(person => draft && draft.id === person.id ? draft : person)
-  if (draft && !book.characters.some(person => person.id === draft.id)) people.push(draft)
+  if (draft) {
+    // 像保存前一样先记住原来的配图，但只写在预览副本上。
+    const matches = matchBookAvatars(book, era)
+    const characters = book.characters.map(person => ({
+      ...(person.id === draft.id ? draft : person),
+      autoAvatarId: dedicatedAutoAvatarId(matches.get(person.id)!),
+    }))
+    if (!matches.has(draft.id)) characters.push({ ...draft, autoAvatarId: undefined })
+    return matchBookAvatars({ ...book, characters }, era)
+  }
+  const people = book.characters
   const order = people.map((person, index) => ({ person, index }))
     .sort((a, b) => (a.person.firstAppearChapter ?? Infinity) - (b.person.firstAppearChapter ?? Infinity) || a.index - b.index)
   const manual = new Map(people.map(person => [person.id, characterAvatars.find(avatar => avatar.id === person.avatarId)]))
   const used = new Set([...manual.values()].map(avatar => avatar?.id))
+  for (const person of people) if (person.autoAvatarId) used.add(person.autoAvatarId)
   const { counts, written } = appearances(book, people)
   const result = new Map<string, AvatarMatch>()
   for (const { person } of order) {
@@ -325,6 +345,11 @@ export function matchBookAvatars(book: AvatarBook, era: CharacterAvatarEra, draf
         hint: info.gender ? '' : `在「性别」里选男或女，或在「身份」里写上（如「少女」「父亲」），就会换成${rank.important ? '专属头像' : '分男女的通用头像'}。` })
       continue
     }
+    const pinned = person.autoAvatarId ? portraitsById.get(person.autoAvatarId) : undefined
+    if (pinned && fitsHard(pinned, info)) {
+      result.set(person.id, { avatar: pinned.avatar, manual: false, important: true, why, hint: '' })
+      continue
+    }
     const groups = tiers(info)
     const seed = stableHash(person.id || person.name)
     let picked: CharacterAvatar | undefined
@@ -337,4 +362,15 @@ export function matchBookAvatars(book: AvatarBook, era: CharacterAvatarEra, draf
     result.set(person.id, { avatar: picked, manual: false, important: true, why: why + (picked !== first ? '；同类那张本书已有人用，换了一张' : ''), hint: '' })
   }
   return result
+}
+
+/** 只在事务副本上补记自动专属头像，通用头像和手动设置不保留记录。 */
+export function pinAutoAvatars(book: AvatarBook, era: CharacterAvatarEra, onlyId?: string) {
+  const matches = matchBookAvatars(book, era)
+  for (const person of book.characters) {
+    if (onlyId !== undefined && person.id !== onlyId) continue
+    const id = dedicatedAutoAvatarId(matches.get(person.id)!)
+    if (id === undefined) delete person.autoAvatarId
+    else if (id !== person.autoAvatarId) person.autoAvatarId = id
+  }
 }

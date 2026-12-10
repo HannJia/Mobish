@@ -388,6 +388,7 @@ const CHARACTER_IMPORTANT_COLUMN = 'ALTER TABLE characters ADD COLUMN important 
 const CHARACTER_CUSTOM_FIELDS_COLUMN = 'ALTER TABLE characters ADD COLUMN custom_fields TEXT'
 const CHARACTER_AVATAR_IMAGE_COLUMN = 'ALTER TABLE characters ADD COLUMN avatar_image TEXT'
 const CHARACTER_AVATAR_OFF_COLUMN = 'ALTER TABLE characters ADD COLUMN avatar_off INTEGER'
+const CHARACTER_AUTO_AVATAR_COLUMN = 'ALTER TABLE characters ADD COLUMN auto_avatar_id TEXT'
 
 export function initializeSchema(database: Database): boolean {
   const version = database.exec('PRAGMA user_version')[0]?.values[0]?.[0]
@@ -410,12 +411,14 @@ export function initializeSchema(database: Database): boolean {
     const hasCharacterCustomFields = characterColumns.some(row => row[1] === 'custom_fields')
     const hasCharacterAvatarImage = characterColumns.some(row => row[1] === 'avatar_image')
     const hasCharacterAvatarOff = characterColumns.some(row => row[1] === 'avatar_off')
+    const hasCharacterAutoAvatar = characterColumns.some(row => row[1] === 'auto_avatar_id')
     if (!hasCharacterGender) database.exec(CHARACTER_GENDER_COLUMN)
     if (!hasCharacterImportant) database.exec(CHARACTER_IMPORTANT_COLUMN)
     if (!hasCharacterCustomFields) database.exec(CHARACTER_CUSTOM_FIELDS_COLUMN)
     if (!hasCharacterAvatarImage) database.exec(CHARACTER_AVATAR_IMAGE_COLUMN)
     if (!hasCharacterAvatarOff) database.exec(CHARACTER_AVATAR_OFF_COLUMN)
-    return !hasKnowledge || !hasVolume || !hasVolumeStages || !hasChapterOutlines || !hasPanelCharacter || !hasCharacterGender || !hasCharacterImportant || !hasCharacterCustomFields || !hasCharacterAvatarImage || !hasCharacterAvatarOff
+    if (!hasCharacterAutoAvatar) database.exec(CHARACTER_AUTO_AVATAR_COLUMN)
+    return !hasKnowledge || !hasVolume || !hasVolumeStages || !hasChapterOutlines || !hasPanelCharacter || !hasCharacterGender || !hasCharacterImportant || !hasCharacterCustomFields || !hasCharacterAvatarImage || !hasCharacterAvatarOff || !hasCharacterAutoAvatar
   }
   if (version !== 0) throw new UnsupportedProjectSchemaError()
   database.exec(PROJECT_SCHEMA)
@@ -428,6 +431,7 @@ export function initializeSchema(database: Database): boolean {
   database.exec(CHARACTER_CUSTOM_FIELDS_COLUMN)
   database.exec(CHARACTER_AVATAR_IMAGE_COLUMN)
   database.exec(CHARACTER_AVATAR_OFF_COLUMN)
+  database.exec(CHARACTER_AUTO_AVATAR_COLUMN)
   assertCurrentSchema(database)
   return true
 }

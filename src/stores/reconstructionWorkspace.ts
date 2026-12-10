@@ -697,7 +697,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       editDefinitionsWithImpact(aggregate, [captured.targetId
         ? { action: 'update', kind: 'character', entityId: captured.targetId, expectedEntity: captured.openedBaseline,
           updates: profileOnly ? Object.fromEntries(Object.entries(updates).filter(([field]) => !isCanon(field))) : updates }
-        : { action: 'create', kind: 'character', data: updates }], now, () => crypto.randomUUID())
+        : { action: 'create', kind: 'character', data: updates, entityId: captured.id }], now, () => crypto.randomUUID())
       aggregate.workspace.editorDrafts = applyEditorDraftCommand(rows, { action: 'discard', novelId: captured.novelId, id: captured.id,
         expected: editorDraftVersion(captured), operationId }, now).drafts
       return true

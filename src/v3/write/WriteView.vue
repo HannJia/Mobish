@@ -26,7 +26,7 @@
             <b>处理审校意见</b><p>{{ openFindings.length ? `还有 ${openFindings.length} 条意见，在右栏「审校」逐条采纳或不用。` : '审校之后，在右栏「审校」逐条采纳或不用。' }}</p>
             <button type="button" class="m-btn xs" :class="{ zhu: finishStep.index === 1 }" @click="closeFinish(); showDesk('review')">去处理</button></li>
           <li :class="finishRowClass(2)"><span class="no"><V3Icon v-if="finishStep.index > 2" name="check" size="s" /><template v-else>3</template></span>
-            <b>{{ primaryLabel === '完成本章' ? '完成核对' : '定稿核对' }}</b><p>确认本章带来的人物、伏笔、时间变化，然后{{ primaryLabel === '完成本章' ? '完成本章' : '定稿' }}。</p>
+            <b>{{ primaryLabel === '完成本章' ? '完成核对' : '定稿核对' }}</b><p>确认本章带来的人物、伏笔、时间变化，然后{{ primaryLabel === '完成本章' ? '完成本章' : '定稿' }}。<span v-if="currentPendingCanon?.total" class="finish-detail finish-canon">{{ currentPendingCanon.summary }}</span></p>
             <button type="button" class="m-btn xs" :class="{ zhu: finishStep.index === 2 }" :disabled="busy || !session.workflow.value?.primary || locked"
               @click="closeFinish(); openCompletionWithGuide()">打开核对</button></li>
         </ol>
@@ -75,8 +75,16 @@
   <div v-else-if="!session.novel.value || !session.chapter.value" class="write-error">作品或章节不存在。</div>
   <div v-else class="write-page" :class="{ 'no-side': !sideOpen || focused, 'no-desk': !deskOpen || focused, 'is-focused': focused }">
     <aside v-if="sideOpen && !focused" class="write-side tree-side" aria-label="章节目录">
-      <div class="side-head"><strong>目录</strong><button type="button" class="m-ibtn" title="新建章节" aria-label="新建章节" :disabled="busy" @click="addChapter"><V3Icon name="plus" size="s" /></button></div>
-      <div ref="chapterTreeEl" class="chapter-tree">
+      <div class="side-head">
+        <div class="side-tabs" role="tablist" aria-label="左栏">
+          <button type="button" role="tab" :aria-selected="!find.open" @click="find.open = false">目录</button>
+          <button type="button" role="tab" :aria-selected="find.open" title="查找全书正文（Ctrl+Shift+F）" @click="openFind">查找</button>
+        </div>
+        <button v-if="!find.open" type="button" class="m-ibtn" title="新建章节" aria-label="新建章节" :disabled="busy" @click="addChapter"><V3Icon name="plus" size="s" /></button>
+      </div>
+      <WriteSearchPanel v-if="find.open" ref="findPanel" :chapters="chapters" :volume-chapter-ids="currentGroup?.chapters.map(item => item.id) ?? []"
+        :current-chapter-id="chapterId" :current-content="session.content.value" @jump="onFind" />
+      <div v-show="!find.open" ref="chapterTreeEl" class="chapter-tree">
         <section v-for="group in chapterGroups" :key="group.key" class="tree-volume">
           <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="toggleGroup(group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
           <template v-if="!closedGroups.has(group.key)">
@@ -104,7 +112,7 @@
         <button type="button" role="menuitem" @click="openChapter(treeMenu.id); treeMenu = undefined"><V3Icon name="file" size="s" />打开</button>
         <button type="button" role="menuitem" class="danger" :disabled="busyExceptSave || deletingChapter" @click="askDeleteChapter(treeMenu.id)"><V3Icon name="trash" size="s" />删除本章…</button>
       </div>
-      <div class="tree-foot">
+      <div v-show="!find.open" class="tree-foot">
         <div class="tree-progress"><span>{{ currentGroup?.label || '全书' }} · 定稿</span><span class="m-num">{{ groupFinalized }} / {{ currentGroup?.chapters.length || 0 }}</span></div>
         <div class="m-prog"><i :style="{ width: groupProgress + '%' }" /></div>
         <router-link v-if="foreshadowAlerts.length" class="tree-fs" :to="{ path: `/plan/${session.novel.value.id}`, query: { view: 'overview' } }"
@@ -459,6 +467,8 @@ import ChapterOutlinePanel from '@/v3/outline/ChapterOutlinePanel.vue'
 import { useChapterSession } from './useChapterSession'
 import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
+import WriteSearchPanel from './WriteSearchPanel.vue'
+import { nthIndex, useFindState, type FindTarget } from './writeFind'
 import { deriveDeskReview } from '../selectors/reviewDesk'
 import { candidatePreview } from '../selectors/candidatePreview'
 import StoryCandidateEditor from '@/v3/write/StoryCandidateEditor.vue'
@@ -1501,7 +1511,39 @@ function onWindowResize() {
   if (window.innerWidth <= 1120 && deskOpen.value) sideOpen.value = false
   selectionRect.value = null; scheduleMargins()
 }
+/** 左栏「目录 | 查找」。写作台每换一章会重新挂载，查找状态放在 writeFind 模块里，换章后还在。 */
+const find = useFindState(novelId.value)
+const findPanel = ref<InstanceType<typeof WriteSearchPanel>>()
+function openFind() {
+  sideOpen.value = true
+  focused.value = false
+  find.open = true
+  void nextTick(() => findPanel.value?.focus())
+}
+/** 点了一条查找结果：同章直接选中；别的章先换章，新的写作台载入正文后再选中第 n 处。 */
+let mounted = true
+onBeforeUnmount(() => { mounted = false })
+function onFind(target: FindTarget) {
+  find.pending = target
+  if (target.chapterId === chapterId.value) revealFind()
+  // 换章没成功（例如保存失败）就不再记着
+  else void openChapter(target.chapterId).then(() => { if (mounted) find.pending = undefined })
+}
+function revealFind(tries = 0) {
+  const target = find.pending
+  if (!target || target.chapterId !== chapterId.value || session.loading.value) return
+  const at = nthIndex(session.content.value, target.query, target.nth)
+  if (at < 0) { find.pending = undefined; return }
+  // 编辑器换完正文要几帧
+  if (editor.value?.revealRange(at, at + target.query.length)) find.pending = undefined
+  else if (tries < 30) requestAnimationFrame(() => revealFind(tries + 1))
+}
+watch([() => session.loading.value, editor], () => void nextTick(() => revealFind()), { flush: 'post', immediate: true })
 function onKey(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    openFind()
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
     if (!busy.value && !locked.value) void save()
@@ -1580,6 +1622,7 @@ const previousPendingCanon = computed(() => {
 .finish-steps li.done .no { border-color: var(--qing); color: var(--qing); }
 .finish-steps li.done b, .finish-steps li.done p { color: var(--ink-4); }
 .finish-detail { display: block; color: var(--ink-4); }
+.finish-detail.finish-canon { color: var(--jin); }
 .finish-note { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; color: var(--ink-3); font-size: 12px; }
 /* 稿纸右上角的正文工具，滚动时保持可见 */
 .paper-tools { position: sticky; top: 12px; z-index: 6; height: 0; }
@@ -1622,7 +1665,10 @@ const previousPendingCanon = computed(() => {
 .write-side { min-width: 0; background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .tree-side { grid-column: 1; grid-row: 1; border-right: 1px solid var(--line); }.desk-side { grid-column: 3; grid-row: 1; border-left: 1px solid var(--line); }
 .side-head, .panel-title { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 14px 14px 8px 16px; }
-.side-head strong { font: 600 13px var(--f-ui); color: var(--ink-2); }.panel-title strong { font: 600 14px var(--f-serif); }
+.side-head strong { font: 600 13px var(--f-ui); color: var(--ink-2); }
+.side-tabs { display: inline-flex; gap: 2px; }
+.side-tabs button { padding: 2px 10px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-3); font: 13px var(--f-ui); cursor: pointer; }
+.side-tabs button[aria-selected="true"] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }.panel-title strong { font: 600 14px var(--f-serif); }
 .chapter-tree { flex: 1; overflow: auto; padding: 0 8px 12px; }.tree-volume { margin-top: 8px; }
 .volume-head { display: flex; gap: 6px; align-items: center; width: 100%; padding: 6px 8px; color: var(--ink-3); font-size: 12px; text-align: left; border-radius: 6px; }
 .volume-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.volume-head small { margin-left: auto; font: 11px var(--f-num); color: var(--ink-3); }.volume-head:hover { background: var(--hover); }

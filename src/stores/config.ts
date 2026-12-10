@@ -635,7 +635,7 @@ export const useConfigStore = defineStore('config', () => {
     void saveConfig().catch(() => undefined)
   }
 
-  function addSkill(data: Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions'>): WritingSkill {
+  function addSkill(data: Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'source'>): WritingSkill {
     const now = new Date().toISOString()
     const skill: WritingSkill = {
       ...data,
@@ -654,7 +654,7 @@ export const useConfigStore = defineStore('config', () => {
     return addSkill({ ...parsed, task })
   }
 
-  function updateSkill(id: string, updates: Partial<Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'enabled'>>) {
+  function updateSkill(id: string, updates: Partial<Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'enabled' | 'source'>>) {
     const skill = skills.value.find(item => item.id === id)
     if (!skill) return
     Object.assign(skill, updates)

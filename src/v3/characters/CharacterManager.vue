@@ -658,8 +658,9 @@ async function discardCurrentScan(kind: 'character' | 'relationship') {
 }
 
 // 编辑弹窗里正在填的人物：自动头像按它和整本书一起算，不用等保存
+// 新建时用草稿编号预览：保存时人物就用这个编号，预览和保存后的头像一致
 const formCharacter = computed(() => ({
-  id: editingId.value || 'preview',
+  id: editingId.value || formSession.value?.identity.id || 'preview',
   name: form.value.name || '预览',
   identity: form.value.identity,
   description: form.value.description,

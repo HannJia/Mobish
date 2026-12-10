@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { characterAvatars, genericAvatars, inferAvatarEra, matchBookAvatars, novelAvatarEra, type AvatarBook, type AvatarCharacter } from './characterAvatars'
+import { characterAvatars, genericAvatars, inferAvatarEra, matchBookAvatars, novelAvatarEra, pinAutoAvatars, type AvatarBook, type AvatarCharacter } from './characterAvatars'
 
 const person = (id: string, name: string, extra: Partial<AvatarCharacter> = {}): AvatarCharacter => ({ id, name, identity: '', ...extra })
 const book = (characters: AvatarCharacter[], extra: Partial<AvatarBook> = {}): AvatarBook => ({ characters, chapters: [], storyArcs: [], ...extra })
@@ -64,7 +64,7 @@ describe('整本书配头像', () => {
   })
 
   it('follows the gender and importance the author set, and keeps manual portraits out of the pool', () => {
-    const manual = person('m', '白鹭', { avatarId: 'ancient-heroine-03' })
+    const manual = person('m', '白鹭', { avatarId: 'ancient-heroine-03', autoAvatarId: 'ink-healer-f' })
     const healer = person('h', '柳昭', { identity: '医女', gender: 'female', important: true })
     const minor = person('n', '顾行舟', { identity: '主角', gender: 'male', important: false })
     const matches = matchBookAvatars(book([manual, healer, minor]), 'ancient')
@@ -76,13 +76,18 @@ describe('整本书配头像', () => {
   })
 
   it('uses the uploaded picture as one whole tile and leaves no picture when the author turns it off', () => {
-    const uploaded = person('u', '白鹭', { avatarImage: 'data:image/webp;base64,AAAA', gender: 'female', important: true })
-    const off = person('o', '顾行舟', { avatarOff: true, gender: 'male', important: true })
-    const matches = matchBookAvatars(book([uploaded, off, person('h', '柳昭', { identity: '医女', gender: 'female', important: true })]), 'ancient')
+    const uploaded = person('u', '白鹭', { avatarImage: 'data:image/webp;base64,AAAA', autoAvatarId: 'ink-scholar-f', gender: 'female', important: true })
+    const off = person('o', '顾行舟', { avatarOff: true, autoAvatarId: 'ink-scholar-m', gender: 'male', important: true })
+    const minor = person('n', '小舟', { autoAvatarId: 'ink-warrior-m', gender: 'male', important: false })
+    const story = book([uploaded, off, minor, person('h', '柳昭', { identity: '医女', gender: 'female', important: true })])
+    const matches = matchBookAvatars(story, 'ancient')
     expect(matches.get('u')).toMatchObject({ manual: true, avatar: { src: 'data:image/webp;base64,AAAA', grid: 1, col: 0, row: 0 } })
     expect(matches.get('o')).toMatchObject({ manual: true, important: true })
     expect(matches.get('o')!.avatar).toBeUndefined()
     expect(characterAvatars.some(item => item.id === matches.get('h')!.avatar!.id)).toBe(true)
+    expect(matches.get('n')!.avatar!.id).toBe('generic-ancient-male')
+    pinAutoAvatars(story, 'ancient')
+    for (const character of [uploaded, off, minor]) expect(character.autoAvatarId).toBeUndefined()
   })
 
   it('previews the form draft against the rest of the book without saving', () => {
@@ -92,6 +97,50 @@ describe('整本书配头像', () => {
     const match = matchBookAvatars(book([saved]), 'ancient', draft).get('a')!
     expect(characterAvatars.find(item => item.id === match.avatar!.id)).toMatchObject({ gender: 'female' })
     expect(matchBookAvatars(book([saved]), 'ancient', person('preview', '新人', { gender: 'male' })).get('preview')!.avatar!.id).toBe('generic-ancient-male')
+  })
+
+  const competingHealers = () => book([
+    person('a', '白舟', { identity: '医者', gender: 'male', important: true }),
+    person('b', '白鹭', { identity: '医者', gender: 'male', important: true }),
+  ])
+
+  it('keeps legacy assignments and retains the second portrait after deleting the first character', () => {
+    const story = competingHealers()
+    const matches = matchBookAvatars(story, 'ancient')
+    expect(matches.get('a')!.avatar!.id).toBe('ink-healer-m')
+    expect(matches.get('b')!.avatar!.id).toBe('ink-support-03')
+    pinAutoAvatars(story, 'ancient')
+    expect(matchBookAvatars({ ...story, characters: story.characters.slice(1) }, 'ancient').get('b')!.avatar!.id).toBe('ink-support-03')
+  })
+
+  it('changes only the portrait whose hard conditions changed', () => {
+    const story = competingHealers()
+    pinAutoAvatars(story, 'ancient')
+    const [first, second] = story.characters
+    first.identity = '剑客，42岁'
+    expect(matchBookAvatars(story, 'ancient').get(first.id)!.avatar!.id).toBe(first.autoAvatarId)
+    first.gender = 'female'
+    const matches = matchBookAvatars(story, 'ancient')
+    expect(matches.get(first.id)!.avatar!.id).not.toBe(first.autoAvatarId)
+    expect(characterAvatars.find(avatar => avatar.id === matches.get(first.id)!.avatar!.id)!.gender).toBe('female')
+    expect(matches.get(second.id)!.avatar!.id).toBe(second.autoAvatarId)
+  })
+
+  it('previews new and edited characters without moving the current portraits or writing pins', () => {
+    const story = competingHealers()
+    const [, second] = story.characters
+    const matches = matchBookAvatars(story, 'ancient')
+    const draft = { ...second, id: 'new', name: '新人', firstAppearChapter: 0 }
+    const preview = matchBookAvatars(story, 'ancient', draft)
+    for (const character of story.characters) {
+      expect(preview.get(character.id)!.avatar).toBe(matches.get(character.id)!.avatar)
+      expect(character.autoAvatarId).toBeUndefined()
+    }
+    expect(matchBookAvatars(story, 'ancient', { ...second, identity: '剑客' }).get(second.id)!.avatar).toBe(matches.get(second.id)!.avatar)
+    pinAutoAvatars(story, 'ancient')
+    const saved = { ...story, characters: [...story.characters, draft] }
+    pinAutoAvatars(saved, 'ancient', draft.id)
+    expect(draft.autoAvatarId).toBe(preview.get(draft.id)!.avatar!.id)
   })
 
   it('is stable for the same book', () => {

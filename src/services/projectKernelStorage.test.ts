@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRequire } from 'node:module'
-import { mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -40,7 +40,7 @@ interface Kernel {
 }
 const kernelModule = require.resolve('../../app-main/projectKernel.cjs')
 const validationModule = require.resolve('../../app-main/projectKernelRpc.cjs')
-const { createProjectKernel } = require(kernelModule) as { createProjectKernel(options: { root: string; validateBackup: (value: unknown) => void; fault?: (stage: string) => void | Promise<void> }): Promise<Kernel> }
+const { createProjectKernel } = require(kernelModule) as { createProjectKernel(options: { root: string; validateBackup: (value: unknown) => void; fault?: (stage: string) => void | Promise<void>; processImage?: (pid: number) => Promise<string> }): Promise<Kernel> }
 const { validateBackup } = require(validationModule) as { validateBackup: (value: unknown) => void }
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
@@ -168,6 +168,35 @@ afterEach(async () => {
 })
 
 describe('main-process project kernel on real files', () => {
+  const executable = path.basename(process.execPath)
+  it.each([
+    { label: 'a different image', image: 'unrelated.exe', reclaim: true },
+    { label: 'the same image', image: process.platform === 'win32' ? executable.toUpperCase() : executable, reclaim: false },
+    { label: 'an unknown image', image: '', reclaim: false },
+  ])('checks a live lock owner once and handles $label', async ({ image, reclaim }) => {
+    const processImage = vi.fn(async (_pid: number) => image)
+    const kernel = await createProjectKernel({ root, validateBackup, processImage })
+    const pid = process.pid
+    const lock = path.join(root, '.writer-lock')
+    const owner = pid + '-' + randomUUID()
+    const ownerFile = path.join(lock, owner)
+    const ownerData = JSON.stringify({ pid })
+    await mkdir(lock)
+    await writeFile(ownerFile, ownerData)
+
+    const committing = kernel.commit({ baseRevision: null, backup: fixture() })
+    if (reclaim) {
+      await expect(committing).resolves.toMatchObject({ revision: expect.any(String) })
+      await expect(readdir(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    } else {
+      await expect(committing).rejects.toMatchObject({ code: 'PROJECT_BUSY' })
+      expect(await readdir(lock)).toEqual([owner])
+      expect(await readFile(ownerFile, 'utf8')).toBe(ownerData)
+    }
+    expect(processImage).toHaveBeenCalledTimes(1)
+    expect(processImage).toHaveBeenCalledWith(pid)
+  })
+
   it('packs older markers without pruning and removes duplicates on the next pass', async () => {
     const backup = fixture(), kernel = await open()
     const commits = path.join(root, 'commits'), novel = backup.novels[0]

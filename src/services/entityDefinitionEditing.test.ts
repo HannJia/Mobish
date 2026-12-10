@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
 import type { Character, EventLogEntry } from '@/types/novel'
+import { matchBookAvatars, novelAvatarEra } from '@/data/characterAvatars'
 import { applyEntityDefinitionEdit, type EntityDefinitionEdit } from './entityDefinitionEditing'
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -26,6 +27,13 @@ describe('author definition editing', () => {
     expect(novel.chapters[0]).toMatchObject({ status: 'writing', contentReview: '旧报告', contentReviewSignature: '' })
     expect(novel.chapters[1]).toMatchObject({ status: 'locked', contentReviewSignature: '' })
     expect(novel.chapters[2].status).toBe('draft')
+  })
+
+  it('uses the draft ID for the character and generates a separate revision ID', () => {
+    const { apply } = fixture()
+    const { entity } = apply({ action: 'create', kind: 'character', entityId: 'draft-1', data: { name: '白舟' } })
+    expect(entity?.id).toBe('draft-1')
+    expect(entity?.provenance?.revisions[0]).toMatchObject({ id: 'author-entity:edit-1' })
   })
 
   it('rejects normalized duplicate names without silently merging author data', () => {
@@ -61,6 +69,32 @@ describe('author definition editing', () => {
     expect(result.entity?.provenance).toBeUndefined()
     expect((result.entity as Character).relationships[0].targetName).toBe('过去的称呼')
     expect(novel.chapters[0]).toMatchObject({ status: 'finalized', contentReviewSignature: 'current' })
+  })
+
+  it('pins existing portraits before an edit without adding revisions to the other characters', () => {
+    const { novel, update } = fixture(), [edited, other] = novel.characters
+    for (const character of [edited, other]) Object.assign(character, { identity: '医者', gender: 'male', important: true })
+    const matches = matchBookAvatars(novel, novelAvatarEra(novel))
+    const provenance = other.provenance
+    const { entity } = update(edited, 'character', { identity: '剑客' })
+    expect(entity).toMatchObject({ autoAvatarId: matches.get(edited.id)!.avatar!.id })
+    expect(other.autoAvatarId).toBe(matches.get(other.id)!.avatar!.id)
+    expect(other.provenance).toBe(provenance)
+  })
+
+  it('retains the remaining automatic portrait after deleting the first important character', () => {
+    const { novel, apply } = fixture()
+    novel.characters = []
+    const create = (entityId: string, name: string) => apply({
+      action: 'create', kind: 'character', entityId, data: { name, identity: '医者', gender: 'male', important: true },
+    }).entity as Character
+    const first = create('first', '白舟')
+    const second = create('second', '白鹭')
+    const previous = second.autoAvatarId
+    expect(previous).toBeDefined()
+    expect(previous).not.toBe(first.autoAvatarId)
+    apply({ action: 'delete', kind: 'character', entityId: first.id, expectedEntity: JSON.stringify(first) })
+    expect(novel.characters).toEqual([expect.objectContaining({ id: second.id, autoAvatarId: previous })])
   })
 
   it('edits gender and importance without adding author revisions or invalidating reviews', () => {

@@ -47,6 +47,7 @@ export interface Character {
   events: string[]          // 关键事件
   avatarColor: string       // 头像卡片颜色
   avatarId?: string         // 内置头像的稳定 ID；省略或空值时按身份匹配
+  autoAvatarId?: string     // 自动专属头像的记录，只用于显示，不发给 AI
   gender?: 'male' | 'female' // 性别：配头像用，也带给 AI；省略表示未填
   important?: boolean        // 作者手动标的重要人物（配专属头像）/ 普通配角；省略时自动判断
   customFields?: Record<string, string> // 自定义栏 ID 对应的非空内容
