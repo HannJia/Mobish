@@ -69,6 +69,30 @@ describe('chat lifecycle and book isolation', () => {
     local.stop(); scope.stop()
   })
 
+  it('sends a secret setting only from the chapter the author allowed, never one kept from the AI, and none without a chapter', async () => {
+    const { first, scope, store } = setup()
+    const chapters = ['第一章正文。', '第二章正文。'].map(content => store.addChapter(first.id, { content })!)
+    store.getNovel(first.id)!.secretSettings = [
+      { id: 'late', content: '白鹭是遇难者的女儿', visibility: { mode: 'from-chapter', chapter: 2 }, updatedAt: first.createdAt },
+      { id: 'kept', content: '盐仓底下另有密室', visibility: { mode: 'never' }, updatedAt: first.createdAt },
+    ]
+    vi.mocked(chatWithOptionalSearch).mockResolvedValue({ content: '建议' })
+    const local = effectScope()
+    const prompts: string[] = []
+    for (const chapterId of [chapters[0].id, chapters[1].id, '']) {
+      const chat = local.run(() => useAssistantChat(() => first.id, () => chapterId))!
+      chat.inputText.value = '这一章怎么写'; await chat.sendMessage()
+      const calls = vi.mocked(chatWithOptionalSearch).mock.calls
+      prompts.push(calls[calls.length - 1][0].messages[0].content)
+    }
+    expect(prompts[0]).not.toContain('白鹭是遇难者的女儿')
+    expect(prompts[1]).toContain('【作者保密设定')
+    expect(prompts[1]).toContain('白鹭是遇难者的女儿')
+    expect(prompts[2]).not.toContain('白鹭是遇难者的女儿')
+    expect(prompts.join('\n')).not.toContain('盐仓底下另有密室')
+    local.stop(); scope.stop()
+  })
+
   it('excludes unconfirmed or stale chapter summaries and uses them only after confirmation', async () => {
     const { chat, first, scope, store } = setup()
     const chapter = store.addChapter(first.id, { content: '作者正文。' })!

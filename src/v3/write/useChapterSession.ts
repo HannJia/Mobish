@@ -319,6 +319,15 @@ export function useChapterSession(options: ChapterSessionOptions) {
     return result
   }
 
+  /** 写作台别处（全书替换、撤销替换）改了本章已保存的正文后，让编辑器跟上。调用前本章应已保存。 */
+  function syncFromStore() {
+    const next = chapter.value
+    if (!next) return
+    persistedContent = next.content
+    setEditor(next.content, next.title)
+    markChanged()
+  }
+
   async function acceptRevision(revisionId?: string, editedSegment?: string) {
     const n = novel.value, c = chapter.value
     const revision = revisionId ? pendingRevisions.value.find(row => row.id === revisionId) : pendingRevision.value
@@ -421,6 +430,6 @@ export function useChapterSession(options: ChapterSessionOptions) {
     stableContent: computed(() => stable.value.content),
     reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime,
     workflow, drafts, pendingRevision, pendingRevisions, hasPlan, saveNow, saveTitle, restoreDraft, discardDraft, restoreVersion,
-    refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged,
+    refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged, syncFromStore,
   }
 }

@@ -108,7 +108,7 @@ describe('模型原始名称与配置备注', () => {
   it('combines about and updates, and highlights the real workflow limits', async () => {
     const wrapper = mountSettings()
     const tabs = wrapper.findAll('.settings-nav-item')
-    expect(tabs.map(tab => tab.text())).toEqual(['模型配置', '联网搜索', 'AI 工作流', '外观', '语义检索', '写作技能', '云同步与历史暂未开发', '关于'])
+    expect(tabs.map(tab => tab.text())).toEqual(['模型配置', '联网搜索', 'AI 工作流', '外观', '语义检索', '写作技能', 'Agent 连接', '云同步与历史暂未开发', '关于'])
     expect(tabs[0].attributes('aria-selected')).toBe('true')
     await tabs.find(tab => tab.text() === '关于')!.trigger('click')
     await flushPromises()
@@ -246,7 +246,7 @@ describe('模型原始名称与配置备注', () => {
     await flushPromises()
     expect(wrapper.get(`input[placeholder="${aliasPlaceholder}"]`).element).toHaveProperty('value', '未保存的配置备注')
     expect(store.models.find(model => model.id === chat.id)?.name).not.toBe('未保存的配置备注')
-    expect(tabs).toHaveLength(8)
+    expect(tabs).toHaveLength(9)
     await tabs[0].trigger('keydown', { key: 'ArrowRight' })
     await flushPromises()
     expect(tabs[1].attributes('aria-selected')).toBe('true')

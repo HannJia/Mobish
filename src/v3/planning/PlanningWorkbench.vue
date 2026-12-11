@@ -288,6 +288,7 @@
                 <span>{{ eventStatusLabel(event.status) }}</span>
                 <span v-if="event.resolvedChapterIndex !== undefined">第 {{ event.resolvedChapterIndex + 1 }} 章兑现</span>
                 <span v-if="event.relatedArcIds?.length">关联：{{ event.relatedArcIds.map(id => novel?.storyArcs?.find(arc => arc.id === id)?.title).filter(Boolean).join('、') }}</span>
+                <span v-if="event.truth" class="m-tag jin" :title="'真相：' + event.truth.content">有真相 · {{ storySecretVisibilityLabel(event.truth.visibility) }}</span>
               </div>
               <blockquote v-if="event.evidence" class="timeline-evidence">原文：{{ event.evidence }}</blockquote>
               <div v-if="event.characters?.length" class="character-tags">
@@ -510,6 +511,11 @@
           <V3Field label="关联弧线" span><V3Select v-model:value="eventForm.relatedArcIds" multiple clearable :options="arcLinkOptions" placeholder="暂无弧线" /></V3Field>
           <V3Field label="正文证据" span><V3Input v-model:value="eventForm.evidence" type="textarea" :rows="2" placeholder="可摘录相关原文" /></V3Field>
           <V3Field label="事件描述" span><V3Input v-model:value="eventForm.description" type="textarea" :rows="4" /></V3Field>
+          <template v-if="eventForm.type === '伏笔'">
+            <V3Field label="真相（只给你看）" span><V3Input v-model:value="eventForm.truth" type="textarea" :rows="3" placeholder="这条伏笔的答案。AI 写作和审校时仍知道这条伏笔、会埋线，但看不到答案，除非你在下面设了从第几章起告诉它。" /></V3Field>
+            <V3Field label="什么时候告诉 AI"><V3Select v-model:value="eventForm.truthMode" :options="truthModeOptions" :disabled="!eventForm.truth.trim()" /></V3Field>
+            <V3Field v-if="eventForm.truthMode === 'from-chapter'" label="从第几章起"><V3Number v-model:value="eventForm.truthChapter" :min="1" :disabled="!eventForm.truth.trim()" /></V3Field>
+          </template>
         </div>
       </fieldset>
       <template #footer><button type="button" class="m-btn" :disabled="eventSaving" @click="showEventModal = false; closePlannerDraft('event')">取消</button><button type="button" class="m-btn zhu" :aria-busy="eventSaving" :disabled="eventSaving || !eventForm.title.trim() || !eventForm.description.trim()" @click="submitEvent">{{ eventSaving ? '保存中…' : '保存' }}</button></template>
@@ -534,6 +540,7 @@ import { useDialog, useMessage } from '@/v3/feedback'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Field from '@/v3/components/form/V3Field.vue'
+import { storySecretVisibilityLabel } from '@/services/storySecrets'
 import V3Input from '@/v3/components/form/V3Input.vue'
 import V3Number from '@/v3/components/form/V3Number.vue'
 import V3Select from '@/v3/components/form/V3Select.vue'
@@ -635,6 +642,7 @@ const arcStatusOptions = [
   { label: '已完成', value: 'completed' }, { label: '已放弃', value: 'abandoned' },
 ]
 const eventTypeOptions = ['主线', '支线', '伏笔', '转折', '战斗', '其他'].map(value => ({ label: value, value }))
+const truthModeOptions = [{ label: '不告诉 AI', value: 'never' }, { label: '从第几章起告诉 AI', value: 'from-chapter' }]
 const eventStatusOptions = [
   { label: '已埋设', value: 'planted' }, { label: '推进中', value: 'developing' },
   { label: '已解决', value: 'resolved' }, { label: '已放弃', value: 'abandoned' },
@@ -1101,7 +1109,7 @@ async function restorePlannerDraft(item: EditorDraft) {
       showArcModal.value = true
       plannerDraftCapture['story-arc'] = true
     } else if (payload.surface === 'event') {
-      eventForm.value = JSON.parse(JSON.stringify(payload.event)) as typeof eventForm.value
+      eventForm.value = { ...emptyEventForm(), ...JSON.parse(JSON.stringify(payload.event)) } as typeof eventForm.value
       editingEventId.value = String(payload.editingEventId || ''); eventEditBaseline.value = String(payload.sourceBaseline || '')
       eventFormChanged.value = true; showEventModal.value = true
       plannerDraftCapture.event = true
@@ -1544,7 +1552,8 @@ watch(eventForm, () => {
 }, { deep: true, flush: 'sync' })
 function emptyEventForm() {
   return { title: '', description: '', type: '主线' as EventLogEntry['type'], status: 'developing' as NonNullable<EventLogEntry['status']>, chapter: Math.max(1, novel.value?.chapters.length || 1), targetChapter: null as number | null, storyTime: '', location: '', importance: 3 as 1 | 2 | 3 | 4 | 5, characters: '', relatedArcIds: [] as string[], evidence: '',
-    scope: 'chapter' as NonNullable<EventLogEntry['scope']>, hintCount: 0, lastProgressChapter: null as number | null, resolvedChapter: null as number | null }
+    scope: 'chapter' as NonNullable<EventLogEntry['scope']>, hintCount: 0, lastProgressChapter: null as number | null, resolvedChapter: null as number | null,
+    truth: '', truthMode: 'never' as 'never' | 'from-chapter', truthChapter: Math.max(1, (novel.value?.chapters.length || 0) + 1) }
 }
 function openEventModal(event?: EventLogEntry) {
   plannerDraftCapture.event = false
@@ -1559,6 +1568,9 @@ function openEventModal(event?: EventLogEntry) {
     scope: event.scope || 'chapter', hintCount: event.hintCount ?? 0,
     lastProgressChapter: event.lastProgressChapterIndex === undefined ? null : event.lastProgressChapterIndex + 1,
     resolvedChapter: event.resolvedChapterIndex === undefined ? null : event.resolvedChapterIndex + 1,
+    truth: event.truth?.content || '', truthMode: event.truth?.visibility.mode || 'never',
+    truthChapter: event.truth?.visibility.mode === 'from-chapter' ? event.truth.visibility.chapter
+      : event.targetChapter !== undefined ? event.targetChapter + 1 : Math.max(1, (novel.value?.chapters.length || 0) + 1),
   } : emptyEventForm()
   showEventModal.value = true
   const metadata = { editingEventId: editingEventId.value, sourceBaseline: eventEditBaseline.value }
@@ -1576,7 +1588,15 @@ function eventPayload() {
     scope: eventForm.value.scope, hintCount: eventForm.value.hintCount,
     lastProgressChapterIndex: eventForm.value.lastProgressChapter === null ? undefined : eventForm.value.lastProgressChapter - 1,
     resolvedChapterIndex: eventForm.value.status === 'resolved' && eventForm.value.resolvedChapter !== null ? eventForm.value.resolvedChapter - 1 : undefined,
+    truth: eventTruthPayload(),
   }
+}
+/** 只有伏笔有真相；空真相等于去掉。 */
+function eventTruthPayload(): EventLogEntry['truth'] {
+  const content = eventForm.value.truth.trim()
+  if (eventForm.value.type !== '伏笔' || !content) return undefined
+  return { content, visibility: eventForm.value.truthMode === 'from-chapter'
+    ? { mode: 'from-chapter', chapter: Math.max(1, Math.floor(eventForm.value.truthChapter || 1)) } : { mode: 'never' } }
 }
 async function submitEvent() {
   if (eventSaving.value) return

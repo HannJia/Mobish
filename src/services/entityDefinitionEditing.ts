@@ -1,5 +1,6 @@
 import type { Character, EventLogEntry, Novel } from '@/types/novel'
 import { CHARACTER_CANON_FIELDS, EVENT_CANON_FIELDS } from '@/types/entityProvenance'
+import { normalizeStorySecret } from './storySecrets'
 import { assertRelationshipDimension } from './characterMemoryIdentity'
 import { assertStoredRelationshipDimensions } from './characterMemoryValidation'
 import { appendEntityRevision, captureEntityRevision } from './entityProvenance'
@@ -69,6 +70,9 @@ function validateEvent(novel: Novel, event: EventLogEntry) {
   if (!['主线', '支线', '伏笔', '转折', '战斗', '其他'].includes(event.type)) fail('事件类型无效。')
   if (novel.eventLog.some(other => other.id !== event.id && other.chapterIndex === event.chapterIndex && other.type === event.type && other.title.trim() === event.title)) fail('同章已存在同名同类事件，请编辑原事件。')
   if (event.relatedArcIds !== undefined && (!Array.isArray(event.relatedArcIds) || event.relatedArcIds.some(id => !novel.storyArcs?.some(arc => arc.id === id)))) fail('关联剧情线已不存在，请重新选择。')
+  const truth = event.type === '伏笔' ? normalizeStorySecret(event.truth) : undefined
+  if (truth) event.truth = truth
+  else delete event.truth
 }
 
 function assertCanDelete(novel: Novel, kind: 'character' | 'event', entity: Character | EventLogEntry) {
@@ -89,7 +93,8 @@ function assertCanDelete(novel: Novel, kind: 'character' | 'event', entity: Char
 /** Only mutates a private transaction draft; callers publish after durable commit. */
 export function applyEntityDefinitionEdit(novel: Novel, edit: EntityDefinitionEdit, now: string, makeId: () => string): EntityDefinitionResult {
   const fields: readonly string[] = edit.kind === 'character' ? CHARACTER_CANON_FIELDS : EVENT_CANON_FIELDS
-  const displayFields = edit.kind === 'character' ? ['avatarId', 'avatarColor', 'gender', 'important', 'customFields', 'avatarImage', 'avatarOff'] : []
+  // 伏笔真相是作者自己的答案，不是故事事实：不记设定来源，也不单独让全书审校失效（只有发给 AI 的那几章会因取材变化重新审校）。
+  const displayFields = edit.kind === 'character' ? ['avatarId', 'avatarColor', 'gender', 'important', 'customFields', 'avatarImage', 'avatarOff'] : ['truth']
   let before: Character | EventLogEntry | undefined, target: Character | EventLogEntry
   let canonical = true
   if (edit.action === 'create') {

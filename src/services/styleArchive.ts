@@ -7,7 +7,13 @@ import { parseAiJsonObject } from '@/utils/aiJson'
 export const STYLE_MATERIAL_LIMIT = 12_000
 export const styleChars = (text: string) => [...text].length
 export const styleParagraphs = (text: string) => text.split(/\r\n|[\r\n]/).map(line => line.trim()).filter(Boolean)
-export interface StyleMaterial { label: string; text: string }
+export interface StyleMaterial {
+  label: string
+  text: string
+  /** 每段的出处（与 text 的段落一一对应）；作者改过段落后对不上就只用素材名 */
+  origins?: string[]
+  link?: { novelId: string; chapterId: string }
+}
 
 function bodyLength(text: string) {
   return (text.match(/[\p{L}\p{N}]/gu) || []).length
@@ -97,7 +103,7 @@ export function styleExtractionInput(source: StyleSource, stats: StyleStats, mat
 }
 
 export async function extractArchiveStyle(model: ModelConfig, source: StyleSource, sourceLabel: string, stats: StyleStats,
-  input: ReturnType<typeof styleExtractionInput>, signal: AbortSignal): Promise<StyleProfile> {
+  input: ReturnType<typeof styleExtractionInput>, signal: AbortSignal, materials: readonly StyleMaterial[] = []): Promise<StyleProfile> {
   if (input.sendChars > STYLE_MATERIAL_LIMIT || input.fragments.reduce((count, item) => count + item.paragraphs.length, 0) < 3) {
     throw new Error('请选择至少三段素材，发送内容最多 12000 字。')
   }
@@ -107,12 +113,12 @@ export async function extractArchiveStyle(model: ModelConfig, source: StyleSourc
   if (answer.finishReason === 'length') throw new Error('文风档案没写完：模型输出达到上限。请在模型设置里调高「最大输出」，或减少本次素材后重新提取。')
   if (answer.finishReason && answer.finishReason !== 'stop') throw new Error(`模型提前结束输出（原因：${answer.finishReason}），请重试或换一个模型。`)
 
-  return parseArchiveStyle(answer.content, input.fragments, source, sourceLabel, stats)
+  return parseArchiveStyle(answer.content, input.fragments, source, sourceLabel, stats, materials)
 }
 
 /** 解析模型返回的文风档案。按真实模型的常见写法放宽：要点可为数组，片段号可为数字字符串，超长内容截断，无效锚点丢弃。 */
 export function parseArchiveStyle(content: string, fragments: ReturnType<typeof styleExtractionInput>['fragments'],
-  source: StyleSource, sourceLabel: string, stats: StyleStats): StyleProfile {
+  source: StyleSource, sourceLabel: string, stats: StyleStats, materials: readonly StyleMaterial[] = []): StyleProfile {
   const clip = (value: string, max: number) => [...value].slice(0, max).join('').trim()
   const text = (value: unknown): string => Array.isArray(value) ? value.map(text).filter(Boolean).join('\n')
     : typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : ''
@@ -137,7 +143,11 @@ export function parseArchiveStyle(content: string, fragments: ReturnType<typeof 
     const key = fragment + ':' + paragraph
     if (!Number.isInteger(fragment) || !Number.isInteger(paragraph) || !match || !note || seen.has(key)) return []
     seen.add(key)
-    return [{ fragment, paragraph, note: clip(note, 80), excerpt: [...match.text].slice(0, source === 'own' ? 150 : 60).join('') }]
+    const material = materials[fragment - 1]
+    const origins = material?.origins && material.origins.length === fragments[fragment - 1].paragraphs.length ? material.origins : undefined
+    const origin = material ? clip(`${material.label} · ${origins?.[paragraph - 1] || `第 ${paragraph} 段`}`, 120) : ''
+    return [{ fragment, paragraph, note: clip(note, 80), excerpt: [...match.text].slice(0, source === 'own' ? 150 : 60).join(''),
+      ...(origin ? { origin } : {}), ...(source === 'own' && material?.link ? { link: { ...material.link } } : {}) }]
   }).slice(0, 6)
   if (!anchors.length) throw new Error('返回的档案没有可对应原文的示例段落，请选择至少三段风格明显的素材后重试。')
   const now = new Date().toISOString()
@@ -149,5 +159,31 @@ export function bindStyleProfile(profile: StyleProfile, selected: readonly numbe
     ? profile.anchors.filter((_, index) => selected.includes(index)).flatMap(anchor => anchor.excerpt ? [anchor.excerpt] : []).slice(0, 2)
     : []
   return { profileId: profile.id, name: profile.name, source: profile.source, writingRules: profile.writingRules,
-    ...(ownExamples.length ? { ownExamples } : {}), boundAt: new Date().toISOString(), profileUpdatedAt: profile.updatedAt }
+    ...(ownExamples.length ? { ownExamples } : {}), stats: JSON.parse(JSON.stringify(profile.stats)), boundAt: new Date().toISOString(), profileUpdatedAt: profile.updatedAt }
+}
+
+export interface StyleComparisonRow { label: string; chapter: number; profile: number; unit: string; verdict: string; off: boolean }
+
+/** 文风体检和审校里的本地对照：同一套统计口径，不花 Token。相差不到两成算接近。 */
+export function compareStyleStats(chapter: StyleStats, profile: StyleStats): StyleComparisonRow[] {
+  const rows: Array<[string, number, number, string, string, string]> = [
+    ['平均句长', chapter.meanSentenceLength, profile.meanSentenceLength, '字', '偏长', '偏短'],
+    ['短句占比', chapter.sentenceSharePct.short, profile.sentenceSharePct.short, '%', '偏多', '偏少'],
+    ['长句占比', chapter.sentenceSharePct.long, profile.sentenceSharePct.long, '%', '偏多', '偏少'],
+    ['平均段长', chapter.meanParagraphLength, profile.meanParagraphLength, '字', '偏长', '偏短'],
+    ['每百字叹号', chapter.punctuationPer100Chars.exclaim, profile.punctuationPer100Chars.exclaim, '个', '偏多', '偏少'],
+    ['每百字引号', chapter.punctuationPer100Chars.quote, profile.punctuationPer100Chars.quote, '个', '对白偏多', '对白偏少'],
+  ]
+  return rows.map(([label, mine, target, unit, more, less]) => {
+    const floor = unit === '%' ? 5 : unit === '个' ? 0.3 : 1
+    const ratio = (mine - target) / Math.max(Math.abs(target), floor)
+    const off = Math.abs(ratio) >= 0.2
+    // 档案里这一项几乎为零时，百分比没有意义（0 对 0.1 也会算出几成），改说差了多少。
+    const gap = Math.round(Math.abs(mine - target) * 10) / 10
+    const amount = Math.abs(target) < floor
+      ? (unit === '个' ? `每百字差 ${gap} 个` : unit === '%' ? `差 ${gap} 个百分点` : `差 ${gap} 字`)
+      : `${Math.round(Math.abs(ratio) * 100)}%`
+    return { label, chapter: mine, profile: target, unit, off,
+      verdict: off ? `${ratio > 0 ? more : less} ${amount}` : '接近' }
+  })
 }

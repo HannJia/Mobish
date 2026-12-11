@@ -25,6 +25,10 @@ export interface StyleAnchor {
   paragraph: number
   note: string
   excerpt?: string
+  /** 出处，例如「《雾港》第 3 章 · 第 12 段」；素材原文不保存，作者靠它回看 */
+  origin?: string
+  /** 本人作品的段落：可以直接打开原章 */
+  link?: { novelId: string; chapterId: string }
 }
 
 export interface StyleBinding {
@@ -33,6 +37,8 @@ export interface StyleBinding {
   source: StyleSource
   writingRules: string
   ownExamples?: string[]
+  /** 绑定时的统计快照：文风体检和审校里的本地对照用，不发给模型 */
+  stats?: StyleStats
   boundAt: string
   profileUpdatedAt: string
 }

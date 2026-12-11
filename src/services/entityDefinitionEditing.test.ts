@@ -29,6 +29,27 @@ describe('author definition editing', () => {
     expect(novel.chapters[2].status).toBe('draft')
   })
 
+  it('keeps a foreshadowing truth as author-only data without a provenance revision or whole-book reopening', () => {
+    const { novel, apply, update } = fixture()
+    novel.chapters[0].status = 'finalized'
+    const truth = { content: ' 古灯属于凶手 ', visibility: { mode: 'from-chapter' as const, chapter: 3 } }
+    const event = apply({ action: 'create', kind: 'event', data: { chapterIndex: 0, title: '古灯', description: '古灯一直没亮', characters: [], type: '伏笔', truth } }).entity as EventLogEntry
+    expect(event.truth).toEqual({ content: '古灯属于凶手', visibility: { mode: 'from-chapter', chapter: 3 } })
+    novel.chapters[0].status = 'finalized'
+    const revisions = event.provenance?.revisions.length
+    const result = update(event, 'event', { truth: { content: '古灯属于师父', visibility: { mode: 'never' } } })
+    const saved = result.entity as EventLogEntry
+    expect(saved.truth).toEqual({ content: '古灯属于师父', visibility: { mode: 'never' } })
+    expect(saved.provenance?.revisions.length).toBe(revisions)
+    expect(result.reviewChapterIds).toEqual([])
+    expect(novel.chapters[0].status).toBe('finalized')
+    const cleared = update(saved, 'event', { truth: { content: '  ', visibility: { mode: 'never' } } }).entity as EventLogEntry
+    expect('truth' in cleared).toBe(false)
+    expect(() => update(cleared, 'event', { truth: { content: '答案', visibility: { mode: 'from-chapter', chapter: 0 } } })).toThrow('什么时候告诉 AI')
+    const plain = apply({ action: 'create', kind: 'event', data: { chapterIndex: 0, title: '相遇', description: '两人相遇', characters: [], type: '主线', truth } }).entity as EventLogEntry
+    expect('truth' in plain).toBe(false)
+  })
+
   it('uses the draft ID for the character and generates a separate revision ID', () => {
     const { apply } = fixture()
     const { entity } = apply({ action: 'create', kind: 'character', entityId: 'draft-1', data: { name: '白舟' } })

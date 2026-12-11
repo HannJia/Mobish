@@ -3,7 +3,7 @@ import { canUseReviewFinding, carryReviewFindings, localFindingRange } from '@/s
 import { storyDecisionSourceVersion } from '@/services/storyDecisions'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
-import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock } from '@/types/novel'
+import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock, StorySecretSetting } from '@/types/novel'
 import { genres } from '@/data/genres'
 import { loadAllNovelsFromDb, saveNovelToDb, deleteNovelFromDb } from '@/services/db/novels'
 import { createRevisionPersistence, type PreparedPersistence } from './revisionPersistence'
@@ -33,6 +33,8 @@ import { captureStoryImpact } from '@/services/storyImpactAnalysis'
 import { appendStoryImpactReport, captureStoryContextBaseline, editCharacterFieldsWithImpact, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
   editVolumeWithImpact, editVolumeCollectionWithImpact, invalidateWrittenChapterReviews,
   type StoryContextField } from '@/services/storyImpactTransactions'
+import { retainChapterStatus } from '@/services/chapterReviewInvalidationRequests'
+import { normalizeSecretSettings } from '@/services/storySecrets'
 import { applyStoryArcEdit, type StoryArcEdit, type ArcEditImpact } from '@/services/storyArcEditing'
 import { storyProposalSourceIsCurrent } from '@/services/storyProposalSource'
 import { characterFieldsAiKey, newBookCharacterFields } from '@/services/characterFields'
@@ -460,6 +462,72 @@ export const useNovelStore = defineStore('novel', () => {
       const reviewChapterIds = invalidateWrittenChapterReviews(aggregate, unchanged)
       appendStoryImpactReport(aggregate, before, [{ target: { kind: 'chapter', id: chapter.id, label: chapter.title || '未命名章节' },
         action: 'update', fields }], reviewChapterIds, now, generateId, undefined, 'changed-inputs')
+      return true
+    }, changed => !changed)
+  }
+
+  /**
+   * 一次改多章正文（写作台全书替换及撤销）。和恢复历史版本走同一套处理：每章先存一份 label 版本，
+   * 改过的章回到写作中、需要重新审校。expected 是预览时的正文，任何一章对不上就整次不改。已锁定的章不改。
+   * 返回实际改了的章节 ID。
+   */
+  async function replaceChapterContents(novelId: string, edits: ReadonlyArray<{ chapterId: string; expected: string; next: string }>,
+    label: string): Promise<string[]> {
+    if (!edits.length) return []
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
+      const { novel, workspace } = aggregate
+      const targets = edits.map(edit => {
+        const chapter = novel.chapters.find(item => item.id === edit.chapterId)
+        if (!chapter) throw new Error('有章节已被删除，请重新预览。')
+        if (chapter.status === 'locked') throw new Error(`「${chapter.title || '未命名章节'}」已锁定，不能替换。`)
+        if (chapter.content !== edit.expected) throw new Error('有章节的正文已经变化，请重新预览。')
+        return { chapter, next: edit.next }
+      }).filter(({ chapter, next }) => chapter.content !== next)
+      if (!targets.length) return []
+      const before = captureStoryImpact(novel, workspace), now = new Date().toISOString()
+      const signature = (item: Chapter) => buildChapterReviewSignature(item.content, buildReviewContextVersion(novel, item,
+        useKnowledgeStore().knowledgeBases, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories))
+      const inputs = new Map(novel.chapters.filter(item => item.content.trim()).map(item => [item.id, signature(item)]))
+      for (const { chapter, next } of targets) {
+        chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), label)
+        const status: Chapter['status'] = !next.trim() ? 'draft' : chapter.status === 'draft' ? 'writing' : chapter.status
+        Object.assign(chapter, { content: next, wordCount: countNovelWords(next), updatedAt: now, status,
+          contentReviewSignature: '', contentReviewCoverage: undefined, reviewRewriteBlockedSignature: '' })
+      }
+      // 作者选的是「替换后保留完成状态」：这次替换让哪些章的审校失效，都只清审校，不把章改回写作中。
+      for (const item of novel.chapters) retainChapterStatus(novel, item)
+      invalidateStoryTimeSources(novel)
+      novel.currentWordCount = novel.chapters.reduce((sum, item) => sum + item.wordCount, 0)
+      novel.updatedAt = now
+      const unchanged = novel.chapters.filter(item => inputs.get(item.id) === signature(item)).map(item => item.id)
+      const reviewChapterIds = invalidateWrittenChapterReviews(aggregate, unchanged)
+      appendStoryImpactReport(aggregate, before, targets.map(({ chapter }) => ({
+        target: { kind: 'chapter' as const, id: chapter.id, label: chapter.title || '未命名章节' }, action: 'update' as const, fields: ['content'] })),
+      reviewChapterIds, now, generateId, undefined, 'changed-inputs')
+      return targets.map(({ chapter }) => chapter.id)
+    }, changed => !changed.length)
+  }
+
+  /**
+   * 整组保存保密设定。expected 是打开编辑时的 JSON，期间被别处改过就不保存。
+   * 只有本章能看到的那些章的审校依据会变，事务结束时按实际取材重算审校，不整本失效。
+   */
+  async function saveSecretSettings(novelId: string, expected: string,
+    items: ReadonlyArray<{ id: string; content: string; visibility: StorySecretSetting['visibility'] }>): Promise<boolean> {
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
+      const { novel, workspace } = aggregate
+      const current = novel.secretSettings || []
+      if (JSON.stringify(current) !== expected) throw new Error('保密设定在编辑期间被改过，请关掉重新打开。')
+      const now = new Date().toISOString()
+      const next = normalizeSecretSettings(items, current, now)
+      if (JSON.stringify(next) === JSON.stringify(current)) return false
+      const before = captureStoryImpact(novel, workspace)
+      if (next.length) novel.secretSettings = next
+      else delete novel.secretSettings
+      novel.updatedAt = now
+      const after = captureStoryImpact(novel, workspace)
+      const target = after.refs.get(JSON.stringify(['novel', novel.id]))
+      if (target) appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields: ['secretSettings'] }], [], now, generateId, after, 'changed-inputs')
       return true
     }, changed => !changed)
   }
@@ -1505,6 +1573,8 @@ export const useNovelStore = defineStore('novel', () => {
     saveChapterSummary,
     addSceneNote,
     restoreChapterVersion,
+    replaceChapterContents,
+    saveSecretSettings,
     proposeChapterRevision,
     acceptChapterRevision,
     rejectChapterRevision,

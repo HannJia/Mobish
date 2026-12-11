@@ -177,7 +177,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useRoute, useRouter } from 'vue-router'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import { useDialog } from '@/v3/feedback'
-import { readKnowledgeFile } from '@/services/knowledgeImport'
+import { BOOK_IMPORT_TEXT_CHARACTERS, readKnowledgeFile } from '@/services/knowledgeImport'
 import { canUseKnowledgeEntry } from '@/services/knowledgeVisibility'
 import { loadBreakdownSource } from '@/services/bookBreakdownDb'
 import { BREAKDOWN_TOPICS, knowledgeBreakdownSource, makeBreakdownSource, manuscriptBreakdownSource, openingSections, type BreakdownSource } from '@/services/bookBreakdownSource'
@@ -306,7 +306,7 @@ async function importSource(event: Event) {
   importing.value = true
   error.value = ''
   try {
-    const text = await readKnowledgeFile(file)
+    const text = await readKnowledgeFile(file, { maxCharacters: BOOK_IMPORT_TEXT_CHARACTERS })
     const currentJob = job.value
     const next = makeBreakdownSource(currentJob?.title || file.name, text, { kind: 'file' })
     if (!next.sections.length) throw new Error('文件没有可拆解的正文。')

@@ -28,6 +28,7 @@ import '@fontsource-variable/jetbrains-mono/wght.css'
 import 'lxgw-wenkai-webfont/lxgwwenkai-regular.css'
 import './v3/styles/v3.css'
 import { startWritingLog } from './v3/writingLog'
+import { startAgentBridge } from '@/composables/useAgentBridge'
 
 async function bootstrap() {
   const app = createApp(App)
@@ -72,6 +73,7 @@ async function bootstrap() {
       () => decideWindowClose(router.currentRoute.value.path),
     )
     window.electronAPI?.onBeforeUpdate?.(prepareUpdateInstall)
+    startAgentBridge(router)
   } catch (err) {
     console.error('数据初始化失败:', err)
     showRecoveryScreen(err)

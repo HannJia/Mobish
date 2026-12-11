@@ -98,6 +98,19 @@ describe('getRelationshipProjection', () => {
     ])
   })
 
+  it('keeps the written order of several author relations in one direction, independent of collation', () => {
+    // 写的先后与拼音序（敌对、同事、协作）、码位序（协作、同事、敌对）都不同，任何按文字排序都会被拦住。
+    const result = getRelationshipProjection(novel([
+      character('a', '甲', 0, [
+        { targetId: 'b', targetName: '乙', relation: '同事' },
+        { targetId: 'b', targetName: '乙', relation: '敌对' },
+        { targetId: 'b', targetName: '乙', relation: '协作' },
+      ]),
+      character('b', '乙'),
+    ]), [])
+    expect(result.edges.map(edge => edge.relation)).toEqual(['同事', '敌对', '协作'])
+  })
+
   it('uses first appearance and canonical provenance at before and through boundaries without mutating input', () => {
     const characters = [
       character('a', '甲', 0, [{ targetId: 'b', targetName: '乙', relation: '同伴' }]),

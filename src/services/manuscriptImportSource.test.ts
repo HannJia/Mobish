@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { scanBookHeadings } from './bookBreakdownSource'
-import { chapterBody, mergeWithNext, previewManuscript, renameChapter, splitChapter } from './manuscriptImportSource'
+import { KNOWLEDGE_IMPORT_LIMITS } from './knowledgeImport'
+import { chapterBody, mergeWithNext, parseManuscriptFile, previewManuscript, renameChapter, splitChapter } from './manuscriptImportSource'
 
 describe('manuscriptImportSource', () => {
   it('按卷章划分正文并保留前言、卷首文字和全部非空白字符', () => {
@@ -87,5 +88,15 @@ describe('manuscriptImportSource', () => {
     expect(renamed.chapters[0]).toEqual({ ...preview.chapters[0], title: '新标题' })
     expect(preview.chapters[0].title).toBe('第1章')
     expect(renamed.text).toBe(preview.text)
+  })
+
+  it('整本书超过知识库的 500 万字上限也能读进来分章（GitHub #3）', async () => {
+    const chapter = '　　' + '风'.repeat(4998) + '\n'
+    const text = Array.from({ length: 1001 }, (_, index) => `第${index + 1}章 第${index + 1}回\n${chapter}`).join('')
+    expect(text.length).toBeGreaterThan(KNOWLEDGE_IMPORT_LIMITS.textCharacters)
+    const preview = await parseManuscriptFile(new File([text], '长篇.txt'))
+    expect(preview.chapters).toHaveLength(1001)
+    expect(preview.chapters[1000].title).toBe('第1001章 第1001回')
+    expect(chapterBody(preview, preview.chapters[500])).toBe(chapter.trimEnd())
   })
 })

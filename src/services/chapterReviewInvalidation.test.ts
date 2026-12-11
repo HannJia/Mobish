@@ -174,6 +174,25 @@ describe('chapter review invalidation coordinator', () => {
     }
   })
 
+  it('reopens only the chapters an author secret becomes visible to, and none for a secret kept from the AI', () => {
+    const { novel } = characterStateFixture()
+    expect(novel.chapters.length).toBeGreaterThanOrEqual(3)
+    const finalize = () => novel.chapters.forEach((chapter, index) => {
+      chapter.content = '第' + (index + 1) + '章已写正文'; chapter.status = 'finalized'; chapter.contentReviewSignature = 'old'
+    })
+    finalize()
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
+    withStoryReviewInvalidation({ novel, workspace }, [], () => {
+      novel.secretSettings = [{ id: 'kept', content: '天幕之外另有一界', visibility: { mode: 'never' }, updatedAt: now }]
+    })
+    expect(novel.chapters.map(chapter => chapter.status)).toEqual(novel.chapters.map(() => 'finalized'))
+    withStoryReviewInvalidation({ novel, workspace }, [], () => {
+      novel.secretSettings!.push({ id: 'late', content: '师父是主谋', visibility: { mode: 'from-chapter', chapter: 2 }, updatedAt: now })
+    })
+    expect(novel.chapters[0]).toMatchObject({ status: 'finalized', contentReviewSignature: 'old' })
+    expect(novel.chapters.slice(1).map(chapter => chapter.status)).toEqual(novel.chapters.slice(1).map(() => 'writing'))
+  })
+
   it('keeps the public invalidation helper conservative outside a transaction', () => {
     const { novel } = characterStateFixture()
     const chapter = novel.chapters[0]

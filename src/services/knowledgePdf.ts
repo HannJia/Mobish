@@ -14,6 +14,11 @@ export type PdfReadProgress = {
   documentPages?: number
   pagePercent?: number
 }
+/** 导入上限的说法：「500 万字」；不到一万字时写具体字数。 */
+export function charactersLabel(value: number, round: (value: number) => number = Math.round): string {
+  return value >= 10_000 ? `${round(value / 10_000)} 万字` : `${value} 字`
+}
+
 export type PdfReadOptions = {
   model?: ModelConfig
   mode?: PdfReadMode
@@ -188,7 +193,7 @@ export async function readKnowledgePdf(
               method: 'vision', decoderVersion: PDF_DECODER_VERSION }
           }
           signal.throwIfAborted()
-          if (length + result.text.length > limits.characters) throw new Error('提取文本超过 500 万字符，请拆分后导入')
+          if (length + result.text.length > limits.characters) throw new Error(`提取出的文字超过 ${charactersLabel(limits.characters)}的上限，请拆分后导入`)
           await savePdfPage(fingerprint, result)
           progress.completed++
         } finally { page.cleanup() }
@@ -201,7 +206,7 @@ export async function readKnowledgePdf(
       options.onPage?.(result)
       const section = result.text ? `## 第 ${index} 页\n${result.text}` : ''
       length += section.length + 7
-      if (length > limits.characters) throw new Error('提取文本超过 500 万字符，请拆分后导入')
+      if (length > limits.characters) throw new Error(`提取出的文字超过 ${charactersLabel(limits.characters)}的上限，请拆分后导入`)
       if (section) pages.push(section)
       report()
     }

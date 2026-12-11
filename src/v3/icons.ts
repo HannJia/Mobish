@@ -1,5 +1,6 @@
 // V3 线性图标（24×24，描边）。内容为固定代码常量，供 V3Icon 用 innerHTML 渲染。
 export const ICONS = {
+  plug: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v4"/>',
   shelf: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5 1-3.6 14.5-3.4-1z"/>',
   pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',

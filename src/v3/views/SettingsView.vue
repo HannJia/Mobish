@@ -32,6 +32,7 @@
     </nav>
     <div ref="contentEl" class="settings-content">
       <p v-if="hasUnsavedChanges" class="settings-draft-note" role="status">有未保存的模型或技能草稿。切换条目或分区会暂存，离开设置前请保存。</p>
+      <AgentConnectionPanel v-if="activeTab === 'agent'" />
       <section v-show="activeTab === 'cloud'" class="settings-section cloud-settings-section">
         <CloudSyncPanel v-if="CLOUD_SYNC_AVAILABLE" />
         <ProjectHistoryPanel />
@@ -383,6 +384,7 @@
           </div>
           <button type="button" class="m-btn" @click="openTaskAssignments">前往任务分配</button>
         </div>
+        <EmbeddingSetupGuide v-if="!assignedEmbeddingModel" />
         <section class="retrieval-howto"><h3>使用方式</h3><div><article><strong>1 · 整理资料</strong><p>将设定与参考资料整理到知识库，并挂载到作品。</p></article><article><strong>2 · 建立索引</strong><p>在项目记忆中同步索引，按需生成资料向量。</p></article><article><strong>3 · 按需检索</strong><p>写作与检索时，根据问题寻找相关资料。</p></article></div></section>
         <details class="retrieval-advanced">
           <summary>高级设置</summary>
@@ -485,6 +487,7 @@
         </V3Modal>
         <SkillRepoImportModal v-model:show="repoImport.show" :check-url="repoImport.checkUrl" />
       </section>
+      <PromptSectionsPanel v-if="activeTab === 'skills'" />
 
       <!-- 关于 -->
       <section v-show="activeTab === 'about'" class="settings-section paper-panel about-section">
@@ -579,6 +582,9 @@ import { getAiWorkflowPolicy } from '@/services/aiWorkflow'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import StyleLearningPanel from '@/v3/components/StyleLearningPanel.vue'
 import SkillRepoImportModal from '@/v3/components/SkillRepoImportModal.vue'
+import AgentConnectionPanel from '@/v3/components/AgentConnectionPanel.vue'
+import EmbeddingSetupGuide from '@/v3/components/EmbeddingSetupGuide.vue'
+import PromptSectionsPanel from '@/v3/components/PromptSectionsPanel.vue'
 import { createBuiltInSkills } from '@/data/skills'
 import { STYLE_CHECKLIST, STYLE_CHECKLIST_SOURCES } from '@/data/styleChecklist'
 import { parseSkillMarkdown, skillTextStats } from '@/services/skillImport'
@@ -645,7 +651,7 @@ const route = useRoute()
 const router = useRouter()
 const theme = useThemeStore()
 
-type SettingsTab = 'models' | 'websearch' | 'workflow' | 'look' | 'retrieval' | 'skills' | 'cloud' | 'about'
+type SettingsTab = 'models' | 'websearch' | 'workflow' | 'look' | 'retrieval' | 'skills' | 'agent' | 'cloud' | 'about'
 // 任务分配在模型配置页内，不单列导航；保留 section=assign，供“前往任务分配”等入口定位到该区域。
 // 软件更新统一放在“关于”页。
 const navItems: Array<{ key: string; label: string; icon: IconName; tab: SettingsTab; anchor?: string; hidden?: boolean }> = [
@@ -656,6 +662,7 @@ const navItems: Array<{ key: string; label: string; icon: IconName; tab: Setting
   { key: 'look', label: '外观', icon: 'sun', tab: 'look' },
   { key: 'retrieval', label: '语义检索', icon: 'search', tab: 'retrieval' },
   { key: 'skills', label: '写作技能', icon: 'pen', tab: 'skills' },
+  { key: 'agent', label: 'Agent 连接', icon: 'plug', tab: 'agent' },
   // 云同步未开放时，这一页只剩本地的项目历史；section=cloud 的链接保持可用。
   CLOUD_SYNC_AVAILABLE ? { key: 'cloud', label: '云同步与历史', icon: 'cloud', tab: 'cloud' } : { key: 'cloud', label: '项目历史', icon: 'clock', tab: 'cloud' },
   { key: 'about', label: '关于', icon: 'info', tab: 'about' },

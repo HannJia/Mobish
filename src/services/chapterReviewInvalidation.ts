@@ -178,9 +178,11 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
         && review.status !== 'running' && review.status !== 'failed')
     if (matchingReview) continue
     clearChapterReview(chapter)
-    // Keep the analysis receipt only for an explicit own-candidate acceptance and
-    // an identical body. Review signature/coverage remain cleared until rereview.
-    if (scope.completedSources.get(chapter.id) === chapter.content) chapter.status = 'completed'
+    // Keep a finished status only where the operation asked for it (own-candidate
+    // acceptance, full-book replace) and for the body it registered. Review
+    // signature/coverage remain cleared until rereview.
+    const retained = scope.retainedStatuses.get(chapter.id)
+    if (retained && retained.content === chapter.content) chapter.status = retained.status
     if (current) invalidated.add(chapter.id)
   }
   // Keep every returned registration array live while narrowing it to the actual

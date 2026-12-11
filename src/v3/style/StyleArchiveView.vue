@@ -32,7 +32,7 @@
     :closable="!saving" @update:show="closed">
     <div v-if="!draft" class="archive-form">
       <V3Field label="素材来源">
-        <V3Select v-model:value="source" :options="sourceOptions" :disabled="!!run || importing || materials.length > 0 || materialMode === '本人作品'" />
+        <V3Select v-model:value="source" :options="sourceOptions" :disabled="!!run || importing || materials.length > 0 || materialMode === '本人作品' || materialMode === '拆书原文'" />
       </V3Field>
       <p v-if="materials.length" class="m-muted m-tiny">移除本批素材后可切换来源。</p>
       <V3Field label="素材出处"><V3Input v-model:value="label" :disabled="!!run" placeholder="例如书名、章节或样文名称" /></V3Field>
@@ -46,6 +46,19 @@
       <template v-else-if="materialMode === '导入文件'">
         <label>导入 TXT / MD / DOCX / EPUB / PDF <input type="file" accept=".txt,.md,.docx,.epub,.pdf" :disabled="!!run || importing" @change="importFile"></label>
         <p v-if="importing" role="status">正在读取素材…</p>
+      </template>
+      <template v-else-if="materialMode === '拆书原文'">
+        <p v-if="!breakdownOptions.length" class="m-muted m-tiny">还没有拆书记录。先在「拆书」里导入一本书，就能从原文里挑段落。</p>
+        <template v-else>
+          <V3Field label="拆书记录"><V3Select v-model:value="breakdownJob" :options="breakdownOptions" :disabled="!!run" /></V3Field>
+          <p v-if="breakdownLoading" role="status">正在读取原文…</p>
+          <V3Field v-if="breakdownSectionOptions.length" label="章节"><V3Select v-model:value="breakdownSection" :options="breakdownSectionOptions" :disabled="!!run" /></V3Field>
+          <div v-if="breakdownParagraphs.length" class="sample-paragraphs">
+            <label v-for="(paragraph, index) in breakdownParagraphs" :key="index"><input v-model="selectedParagraphs" class="m-check" type="checkbox" :value="index" :disabled="!!run"> {{ index + 1 }}. {{ paragraph }}</label>
+          </div>
+          <button type="button" class="m-btn sm" :disabled="!!run || !selectedParagraphs.length" @click="addBreakdown">添加选中段落</button>
+          <p class="m-muted m-tiny">可以换章节继续添加；按「参考作品」处理，写作时不会发送原文。</p>
+        </template>
       </template>
       <template v-else>
         <V3Field label="作品"><V3Select v-model:value="sampleBook" :options="bookOptions" :disabled="!!run" /></V3Field>
@@ -86,8 +99,10 @@
       <p class="m-muted m-tiny">正文生成时会发送这些要点。</p>
       <section aria-label="原文锚点" class="archive-form">
         <article v-for="(anchor, index) in draft.anchors" :key="index" class="m-card archive-card">
-          <b>片段 {{ anchor.fragment }} · 第 {{ anchor.paragraph }} 段</b>
+          <b>{{ anchor.origin || `片段 ${anchor.fragment} · 第 ${anchor.paragraph} 段` }}</b>
           <p>{{ anchor.note }}</p><blockquote v-if="anchor.excerpt">{{ anchor.excerpt }}</blockquote>
+          <router-link v-if="anchor.link && books.some(book => book.id === anchor.link!.novelId)" class="m-link m-tiny"
+            :to="`/write/${anchor.link.novelId}/${anchor.link.chapterId}`">打开原章回看 →</router-link>
           <label v-if="draft.source === 'own' && anchor.excerpt"><input v-model="examples" class="m-check" type="checkbox"
             :value="index" :disabled="examples.length >= 2 && !examples.includes(index)"> 用作本书写作示例</label>
         </article>
@@ -134,7 +149,7 @@ const modelId = ref('')
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { STYLE_SECTIONS } from '@/types/styleProfile'
 import { bindStyleProfile, extractArchiveStyle, measureStyle, sampleStyleMaterial, styleChars, styleExtractionInput, styleParagraphs, STYLE_MATERIAL_LIMIT } from '@/services/styleArchive'
@@ -143,6 +158,9 @@ import { errorText } from '@/services/userFacingError'
 import { useConfigStore } from '@/stores/config'
 import { useNovelStore } from '@/stores/novel'
 import { useStyleArchiveStore } from '@/stores/styleArchive'
+import { useBookBreakdownStore } from '@/stores/bookBreakdown'
+import { loadBreakdownSource } from '@/services/bookBreakdownDb'
+import type { BreakdownSource } from '@/services/bookBreakdownSource'
 import { useDialog, useMessage } from '@/v3/feedback'
 import { readReturnTo, returnLabel } from '@/v3/returnTo'
 import V3Field from '@/v3/components/form/V3Field.vue'
@@ -156,7 +174,7 @@ const dialog = useDialog(), message = useMessage()
 const returnTo = computed(() => readReturnTo(route.query.returnTo))
 const sourceNames = { own: '本人样文', reference: '参考作品' }
 const sourceOptions = [{ value: 'reference', label: sourceNames.reference }, { value: 'own', label: sourceNames.own }]
-const modes = ['粘贴', '导入文件', '本人作品'] as const
+const modes = ['粘贴', '导入文件', '本人作品', '拆书原文'] as const
 const materialMode = ref<typeof modes[number]>('粘贴')
 const editing = ref(!!run.value)
 const pasted = ref(''), sampleBook = ref(''), sampleChapter = ref(''), selectedParagraphs = ref<number[]>([])
@@ -173,11 +191,43 @@ const chapterOptions = computed(() => (sampleNovel.value?.chapters || []).filter
   .map(chapter => ({ value: chapter.id, label: chapter.title || `第 ${chapter.chapterIndex + 1} 章` })))
 const chapterParagraphs = computed(() => styleParagraphs(sampleNovel.value?.chapters.find(chapter => chapter.id === sampleChapter.value)?.content || ''))
 watch(sampleBook, () => { sampleChapter.value = ''; selectedParagraphs.value = [] })
+// 拆书原文：原文存在本机拆书记录里，这里只读取，不另存。
+const breakdown = useBookBreakdownStore()
+const breakdownJob = ref(''), breakdownSection = ref(''), breakdownLoading = ref(false)
+const breakdownSource = shallowRef<BreakdownSource>()
+const breakdownOptions = computed(() => breakdown.jobs.map(job => ({ value: job.id, label: job.title || job.source.title })))
+const breakdownSectionOptions = computed(() => (breakdownSource.value?.sections || []).filter(section => section.blocks.length)
+  .map(section => ({ value: section.key, label: section.title || '正文' })))
+const breakdownParagraphs = computed(() => {
+  const section = breakdownSource.value?.sections.find(item => item.key === breakdownSection.value)
+  if (!section?.blocks.length || !breakdownSource.value) return []
+  return styleParagraphs(breakdownSource.value.text.slice(section.blocks[0].start, section.blocks[section.blocks.length - 1].end))
+})
+watch(materialMode, mode => {
+  if (mode === '拆书原文') breakdown.initialize().catch(error => { failure.value = errorText(error, '读取拆书记录失败') })
+})
+watch(breakdownJob, async id => {
+  breakdownSection.value = ''
+  selectedParagraphs.value = []
+  breakdownSource.value = undefined
+  const job = breakdown.jobs.find(item => item.id === id)
+  if (!job) return
+  breakdownLoading.value = true
+  try {
+    const loaded = await loadBreakdownSource(job.id, job.source.version)
+    if (breakdownJob.value !== id) return
+    if (!loaded) failure.value = '这条拆书记录的原文已不在本机，请回到「拆书」重新导入。'
+    breakdownSource.value = loaded
+  } catch (error) {
+    if (breakdownJob.value === id) failure.value = errorText(error, '读取拆书原文失败')
+  } finally { if (breakdownJob.value === id) breakdownLoading.value = false }
+})
+watch(breakdownSection, () => { selectedParagraphs.value = [] })
 watch(sampleChapter, () => { selectedParagraphs.value = [] })
 watch([materialMode, () => materials.value.length], ([mode, count], [previous]) => {
   if (count) return
   if (mode === '本人作品') source.value = 'own'
-  else if (previous === '本人作品') source.value = 'reference'
+  else if (mode === '拆书原文' || previous === '本人作品') source.value = 'reference'
 })
 const modelOptions = computed(() => config.models.filter(model => model.kind !== 'embedding')
   .map(model => ({ value: model.id, label: model.name || model.modelName })))
@@ -216,8 +266,8 @@ function edit(profile: StyleProfile) {
   modelId.value = config.getModelForTask('outline')?.id || ''
   editing.value = true
 }
-function addMaterial(title: string, text: string, fullText?: string) {
-  materials.value.push({ id: crypto.randomUUID(), label: title, text, fullText, countWhole: !!fullText })
+function addMaterial(title: string, text: string, fullText?: string, extra: Pick<StyleMaterial, 'origins' | 'link'> = {}) {
+  materials.value.push({ id: crypto.randomUUID(), label: title, text, fullText, countWhole: !!fullText, ...extra })
 }
 function addPaste() {
   addMaterial(label.value.trim() || '粘贴段落', pasted.value.trim())
@@ -231,8 +281,27 @@ function addChapter() {
   }
   const selected = selectedParagraphs.value.slice().sort((a, b) => a - b)
   source.value = 'own'
-  addMaterial(`《${sampleNovel.value.title}》${chapterOptions.value.find(chapter => chapter.value === sampleChapter.value)?.label || ''} · 段 ${selected.map(index => index + 1).join('、')}`,
-    selected.map(index => chapterParagraphs.value[index]).join('\n'))
+  const chapterLabel = chapterOptions.value.find(chapter => chapter.value === sampleChapter.value)?.label || ''
+  addMaterial(`《${sampleNovel.value.title}》${chapterLabel} · 段 ${selected.map(index => index + 1).join('、')}`,
+    selected.map(index => chapterParagraphs.value[index]).join('\n'), undefined,
+    { origins: selected.map(index => `第 ${index + 1} 段`), link: { novelId: sampleNovel.value.id, chapterId: sampleChapter.value } })
+  selectedParagraphs.value = []
+  failure.value = ''
+}
+function addBreakdown() {
+  const job = breakdown.jobs.find(item => item.id === breakdownJob.value)
+  const section = breakdownSectionOptions.value.find(item => item.value === breakdownSection.value)
+  if (!job || !section) return
+  if (materials.value.length && source.value !== 'reference') {
+    failure.value = '请先移除本人作品的素材，再添加拆书原文。'
+    return
+  }
+  const selected = selectedParagraphs.value.slice().sort((a, b) => a - b)
+  source.value = 'reference'
+  const title = job.source.title || job.title
+  addMaterial(`《${title}》${section.label} · 段 ${selected.map(index => index + 1).join('、')}`,
+    selected.map(index => breakdownParagraphs.value[index]).join('\n'), undefined, { origins: selected.map(index => `第 ${index + 1} 段`) })
+  if (!label.value.trim()) label.value = `《${title}》`
   selectedParagraphs.value = []
   failure.value = ''
 }
@@ -260,7 +329,8 @@ async function extract() {
   failure.value = ''
   try {
     draft.value = await extractArchiveStyle(model.value, source.value,
-      (label.value.trim() || materials.value.map(item => item.label).join('、')).slice(0, 400), stats.value, input.value, controller.signal)
+      (label.value.trim() || materials.value.map(item => item.label).join('、')).slice(0, 400), stats.value, input.value, controller.signal,
+      materials.value.map(({ label, text, origins, link }) => ({ label, text, origins, link })))
     materials.value = []
     pasted.value = ''
   } catch (error) {

@@ -6,6 +6,7 @@ import type { ChapterSourceBinding } from './derivedSources'
 import type { EntityProvenance } from './entityProvenance'
 import type { StoryTimeOrigin, StoryTimeRecord, StoryTimePointSource } from './storyTime'
 import type { StructuredChapterPlan } from './reconstruction'
+import type { KnowledgeVisibility } from './knowledge'
 
 // 小说分类类型
 export interface Genre {
@@ -63,6 +64,11 @@ interface CharacterRelation {
   relation: string          // 关系描述
 }
 
+/** 只给作者看的答案：不发给 AI，或从第几章（从 1 数）起写作、审校、对话才带上。见 services/storySecrets.ts。 */
+export interface StorySecret { content: string; visibility: KnowledgeVisibility }
+/** 作品的保密设定：和作品设定（settings）分开存，因为对话会把 settings 整份发给 AI。 */
+export interface StorySecretSetting extends StorySecret { id: string; updatedAt: string }
+
 // 事件记录类型
 export interface EventLogEntry {
   id: string
@@ -81,6 +87,7 @@ export interface EventLogEntry {
   source?: 'user' | 'ai'
   relatedArcIds?: string[]  // 与已有弧线关联，不复制弧线内容
   evidence?: string        // 首次记录时的正文原句
+  truth?: StorySecret      // 伏笔真相：作者自己的答案，按权限才发给 AI，不进语义索引
   lastProgressChapterIndex?: number
   resolvedChapterIndex?: number
   updatedAt?: string
@@ -563,6 +570,7 @@ export interface Novel {
   chatWebSearchEnabled?: boolean // 默认关闭，按书记忆对话联网选择
   storyClock?: StoryClock  // 故事内时间轴，用于驱动数据面板自动计算
   knowledgeBaseIds: string[]  // 绑定的知识库 ID 列表
+  secretSettings?: StorySecretSetting[] // 保密设定：按权限才发给 AI，不进语义索引
   eventLog: EventLogEntry[]   // 事件表（自动+手动）
   storyArcs?: StoryArc[]      // 跨章节叙事弧线
   chapterPlans?: ChapterPlan[] // next / near / far 三层章节计划

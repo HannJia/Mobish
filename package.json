@@ -1,6 +1,6 @@
 {
   "name": "ai-novel-writer",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "description": "墨笔生花 mobish，本地优先的 AI 长篇小说写作软件，支持作者主笔、AI 协作、知识库与长篇记忆",
   "author": "HannJia",
   "license": "MIT",
@@ -40,9 +40,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "electron-updater": "^6.8.9",
     "semver": "7.8.5",
-    "sql.js": "^1.14.1"
+    "sql.js": "^1.14.1",
+    "zod": "^4.2.0"
   },
   "devDependencies": {
     "@floating-ui/dom": "1.8.0",

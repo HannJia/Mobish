@@ -8,6 +8,7 @@ import type { ChatSearchProtocol } from '@/types/chat'
 import type { ChatSearchAdapter } from '@/services/modelProviders'
 import type { AiProtocol } from '@/services/aiProtocols'
 import { DEFAULT_WEB_SEARCH_SERVICE, WEB_SEARCH_PROVIDERS, type WebSearchServiceConfig } from '@/services/webSearchService'
+import { PROMPT_SECTION_MAX_LENGTH, normalizePromptOverrides, setPromptOverrides, type PromptOverrides, type PromptSectionId } from '@/services/promptSections'
 
 // API 模型配置
 export interface ModelConfig {
@@ -70,6 +71,8 @@ export interface ConfigData {
   pdfVisionEnabled?: boolean
   /** 独立联网搜索服务，只保存在本机，不参与云端配置同步。 */
   webSearchService?: WebSearchServiceConfig
+  /** 作者改过的主要提示词段落，只保存在本机，不参与云端配置同步。 */
+  promptOverrides?: PromptOverrides
 }
 
 interface SessionSecrets {
@@ -238,6 +241,7 @@ export const useConfigStore = defineStore('config', () => {
   const skills = ref<WritingSkill[]>(createBuiltInSkills())
   const aiWorkflowMode = ref<AiWorkflowMode>('balanced')
   const pdfVisionEnabled = ref(false)
+  const promptOverrides = ref<PromptOverrides>({})
   const webSearchService = reactive<WebSearchServiceConfig>({ ...DEFAULT_WEB_SEARCH_SERVICE })
   const securityStatus = reactive<ConfigSecurityStatus>({
     environment: 'browser',
@@ -310,6 +314,8 @@ export const useConfigStore = defineStore('config', () => {
     aiWorkflowMode.value = normalizeAiWorkflowMode(data?.aiWorkflowMode)
     pdfVisionEnabled.value = data?.pdfVisionEnabled === true
     Object.assign(webSearchService, normalizeWebSearchService(data?.webSearchService))
+    promptOverrides.value = normalizePromptOverrides(data?.promptOverrides)
+    setPromptOverrides(promptOverrides.value)
     isConfigured.value = models.value.some(m => m.kind !== 'embedding')
   }
 
@@ -380,6 +386,7 @@ export const useConfigStore = defineStore('config', () => {
       aiWorkflowMode: aiWorkflowMode.value,
       pdfVisionEnabled: pdfVisionEnabled.value,
       webSearchService: { ...webSearchService },
+      promptOverrides: { ...promptOverrides.value },
     }
   }
 
@@ -430,6 +437,7 @@ export const useConfigStore = defineStore('config', () => {
     const candidate = JSON.parse(JSON.stringify(data)) as ConfigData
     // 云端配置不含独立搜索服务，恢复时保留本机设置。
     if (candidate.webSearchService === undefined) candidate.webSearchService = { ...webSearchService }
+    if (candidate.promptOverrides === undefined) candidate.promptOverrides = { ...promptOverrides.value }
     for (const model of candidate.models) {
       const local = models.value.find(item => item.id === model.id && item.baseUrl === model.baseUrl && item.modelName === model.modelName)
       if (local?.apiProtocol && model.apiProtocol === undefined && model.kind !== 'embedding') model.apiProtocol = local.apiProtocol
@@ -630,6 +638,21 @@ export const useConfigStore = defineStore('config', () => {
     void saveConfig()
   }
 
+  /** text 为空或与默认相同时恢复默认。 */
+  async function setPromptOverride(id: PromptSectionId, text: string) {
+    if (text.trim().length > PROMPT_SECTION_MAX_LENGTH) throw new Error(`这一段最多 ${PROMPT_SECTION_MAX_LENGTH} 字。`)
+    const next = normalizePromptOverrides({ ...promptOverrides.value, [id]: text })
+    if (!text.trim()) delete next[id]
+    const previous = promptOverrides.value
+    promptOverrides.value = next
+    setPromptOverrides(next)
+    try { await saveConfig() } catch (error) {
+      promptOverrides.value = previous
+      setPromptOverrides(previous)
+      throw error
+    }
+  }
+
   function setPdfVisionEnabled(enabled: boolean) {
     pdfVisionEnabled.value = enabled
     void saveConfig().catch(() => undefined)
@@ -687,6 +710,8 @@ export const useConfigStore = defineStore('config', () => {
     skills,
     aiWorkflowMode,
     pdfVisionEnabled,
+    promptOverrides,
+    setPromptOverride,
     webSearchService,
     setWebSearchService,
     securityStatus,

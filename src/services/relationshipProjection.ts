@@ -145,6 +145,8 @@ export function getRelationshipProjection(
     }
   }
 
+  // 同一方向同一维度只会有多条作者关系（章节变化每个方向只留一条，且会盖掉作者关系），
+  // 靠稳定排序保留作者在人物卡里写的先后；不按关系文字排，否则顺序随系统语言变（中文系统按拼音、其他按码位）。
   return {
     edges: [
       ...authorEdges.filter(edge => {
@@ -152,7 +154,7 @@ export function getRelationshipProjection(
         return !overriddenDirections.has(key) && !invalidDirections.has(key)
       }),
       ...chapterEdges,
-    ].sort((a,b) => directionKey(a.source.id,a.target.id,a.dimension).localeCompare(directionKey(b.source.id,b.target.id,b.dimension)) || a.relation.localeCompare(b.relation)),
+    ].sort((a,b) => directionKey(a.source.id,a.target.id,a.dimension).localeCompare(directionKey(b.source.id,b.target.id,b.dimension))),
     invalid,
   }
 }

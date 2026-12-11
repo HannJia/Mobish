@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
-import { KNOWLEDGE_IMPORT_LIMITS, readKnowledgeFile, validateKnowledgeZip } from './knowledgeImport'
+import { BOOK_IMPORT_TEXT_CHARACTERS, KNOWLEDGE_IMPORT_LIMITS, readKnowledgeFile, validateKnowledgeZip } from './knowledgeImport'
 vi.mock('./knowledgePdfCache', () => ({ loadPdfPages: vi.fn(async () => new Map()), savePdfPage: vi.fn() }))
 // Vitest resolves Mammoth's Node entry; production Vite uses its browser map.
 vi.mock('mammoth', async original => {
@@ -51,6 +51,18 @@ describe('bounded knowledge imports', () => {
     }
     await expect(readKnowledgeFile({ name: '资料.txt', size: 100 * 1024 * 1024 + 1, arrayBuffer } as unknown as File)).rejects.toThrow('100 MB')
     expect(arrayBuffer).toHaveBeenCalledTimes(2)
+  })
+  it('keeps 5 million characters for knowledge files and lets whole-book imports read up to 10 million (GitHub #3)', async () => {
+    const asciiFile = (length: number, name = '长篇.txt') =>
+      ({ name, size: length, arrayBuffer: async () => new TextEncoder().encode('a'.repeat(length)).buffer } as unknown as File)
+    await expect(readKnowledgeFile(asciiFile(KNOWLEDGE_IMPORT_LIMITS.textCharacters + 1)))
+      .rejects.toThrow('这份文件约 501 万字，超过 500 万字的上限，请拆分后导入')
+    const book = { maxCharacters: BOOK_IMPORT_TEXT_CHARACTERS }
+    expect(await readKnowledgeFile(asciiFile(BOOK_IMPORT_TEXT_CHARACTERS), book)).toHaveLength(BOOK_IMPORT_TEXT_CHARACTERS)
+    await expect(readKnowledgeFile(asciiFile(BOOK_IMPORT_TEXT_CHARACTERS + 1), book))
+      .rejects.toThrow('这份文件约 1001 万字，超过 1000 万字的上限，请拆分后导入')
+    const longEpub = await epub().generateAsync({ type: 'arraybuffer' })
+    await expect(readKnowledgeFile(new File([longEpub], '长篇.epub'), { maxCharacters: 5 })).rejects.toThrow('提取出的文字超过 5 字的上限，请拆分后导入')
   })
   it('continues to read Word text after the XML dependency security update', async () => {
     const zip = new JSZip()

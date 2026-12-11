@@ -11,6 +11,7 @@ export const PERFORMANCE_TESTS = [
   'src/services/db/novels.performance.test.ts',
   'src/services/semanticIndex.test.ts',
   'src/services/semanticIndex.incremental.test.ts',
+  'src/services/contractInit.performance.test.ts',
 ]
 export const BASE_EXCLUDE = ['.compare/**', '.local-recovery/**', 'node_modules/**', 'scripts/model-team/*.test.cjs']
 

@@ -38,6 +38,12 @@ interface ElectronAPI {
   updateOpenRelease: () => Promise<void>
   onUpdateState: (callback: (state: import('./types/update').AppUpdateState) => void) => () => void
   onBeforeUpdate: (callback: () => void | Promise<void>) => () => void
+  mcpGetState?: () => Promise<import('./types/agent').AgentConnectionState>
+  mcpUpdate?: (patch: import('./types/agent').AgentConnectionPatch) => Promise<import('./types/agent').AgentConnectionState>
+  mcpRegenerateToken?: () => Promise<import('./types/agent').AgentConnectionState>
+  mcpClearLog?: () => Promise<import('./types/agent').AgentConnectionState>
+  onMcpState?: (callback: (state: import('./types/agent').AgentConnectionState) => void) => () => void
+  onMcpCall?: (handler: (call: import('./types/agent').AgentToolCall) => Promise<import('./types/agent').AgentToolReply>) => () => void
 }
 
 interface Window {

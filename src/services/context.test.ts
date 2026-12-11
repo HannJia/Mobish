@@ -325,6 +325,56 @@ describe('写作上下文', () => {
     expect(context.outlineContext).toContain('密信之谜')
   })
 
+  it('伏笔真相只在作者允许的章节起发给 AI，不进语义索引', () => {
+    const novel = createNovel(['林青'])
+    const first = novel.chapters[0]
+    novel.chapters = Array.from({ length: 10 }, (_, index) => {
+      const content = `第${index + 1}章正文：林青追查密信。`
+      const summary = `第${index + 1}章经历`
+      const chapter = { ...first, id: `chapter-${index}`, chapterIndex: index, title: `第${index + 1}章`, content, summary, wordCount: content.length }
+      return { ...chapter, summarySource: createChapterSourceBinding(chapter, summary, 'ai', novel.createdAt) }
+    })
+    novel.eventLog = [{
+      id: 'promise', chapterIndex: 1, title: '密信之谜', description: '找到密信的主人', characters: [], type: '伏笔', status: 'planted',
+      timestamp: novel.createdAt, truth: { content: '密信是师父亲笔', visibility: { mode: 'from-chapter', chapter: 6 } },
+    }, {
+      id: 'plan', chapterIndex: -1, title: '古灯', description: '古灯一直没亮', characters: [], type: '伏笔', status: 'planted',
+      timestamp: novel.createdAt, truth: { content: '古灯属于凶手', visibility: { mode: 'never' } },
+    }]
+    const early = buildWritingContext(novel, novel.chapters[4], 8000)
+    expect(early.outlineContext).toContain('密信之谜')
+    expect(early.outlineContext).toContain('古灯')
+    expect(JSON.stringify(early)).not.toContain('密信是师父亲笔')
+    expect(buildChapterFactCard(novel, novel.chapters[4], early)).not.toContain('密信是师父亲笔')
+    const late = buildWritingContext(novel, novel.chapters[5], 8000)
+    expect(late.outlineContext).toContain('作者设定的真相：密信是师父亲笔')
+    expect(buildChapterFactCard(novel, novel.chapters[5], late)).toContain('作者设定的真相：密信是师父亲笔')
+    expect(JSON.stringify([late, buildChapterFactCard(novel, novel.chapters[9], late)])).not.toContain('古灯属于凶手')
+    expect(JSON.stringify(buildSemanticRecords(novel, []))).not.toContain('密信是师父亲笔')
+  })
+
+  it('保密设定只在作者允许的章节起进入写作和审校，「不告诉」的永远不发，也不进作品设定和语义索引', () => {
+    const novel = createNovel(['林青'])
+    const first = novel.chapters[0]
+    novel.chapters = Array.from({ length: 8 }, (_, index) => ({ ...first, id: `chapter-${index}`, chapterIndex: index, title: `第${index + 1}章`,
+      content: `第${index + 1}章正文。`, wordCount: 6 }))
+    novel.secretSettings = [
+      { id: 'teacher', content: '师父就是灭门案主谋', visibility: { mode: 'from-chapter', chapter: 4 }, updatedAt: novel.createdAt },
+      { id: 'world', content: '天幕之外\n另有一界', visibility: { mode: 'never' }, updatedAt: novel.createdAt },
+    ]
+    const early = buildWritingContext(novel, novel.chapters[2], 8000)
+    expect(JSON.stringify(early)).not.toContain('师父就是灭门案主谋')
+    expect(JSON.stringify(buildReviewContext(novel, novel.chapters[2], '正文'))).not.toContain('师父就是灭门案主谋')
+    const late = buildWritingContext(novel, novel.chapters[3], 8000)
+    expect(late.outlineContext).toContain('【作者保密设定')
+    expect(late.outlineContext).toContain('师父就是灭门案主谋')
+    const review = buildReviewContext(novel, novel.chapters[3], '正文')
+    expect(review.settings).toContain('师父就是灭门案主谋')
+    expect(JSON.stringify([late, review, buildWritingContext(novel, novel.chapters[7], 8000)])).not.toContain('另有一界')
+    expect(JSON.stringify(novel.settings)).not.toContain('师父')
+    expect(JSON.stringify(buildSemanticRecords(novel, []))).not.toContain('师父就是灭门案主谋')
+  })
+
   it('上下文排除过期和未确认摘要，重新确认后恢复', () => {
     const novel = createNovel(['林青'])
     novel.id = 'summary-validation-context'

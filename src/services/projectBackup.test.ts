@@ -100,6 +100,33 @@ describe('项目备份格式', () => {
     }
   })
 
+  it('round trips a foreshadowing truth and rejects a broken AI permission', () => {
+    const book = validBook()
+    applyEntityDefinitionEdit(book, { action: 'create', kind: 'event', data: { chapterIndex: -1, title: '古灯', description: '古灯一直没亮',
+      characters: [], type: '伏笔', truth: { content: '古灯属于凶手', visibility: { mode: 'from-chapter', chapter: 12 } } } }, book.createdAt, () => 'truth-event')
+    const backup = createProjectBackup([book], [])
+    expect(parseProjectBackup(JSON.stringify(backup)).novels[0].eventLog[0].truth)
+      .toEqual({ content: '古灯属于凶手', visibility: { mode: 'from-chapter', chapter: 12 } })
+    for (const visibility of [{ mode: 'from-chapter', chapter: 0 }, { mode: 'always' }, { mode: 'from-chapter', chapter: 1.5 }]) {
+      const corrupt = JSON.parse(JSON.stringify(backup))
+      corrupt.novels[0].eventLog[0].truth.visibility = visibility
+      expect(() => parseProjectBackup(JSON.stringify(corrupt))).toThrow('truth')
+    }
+  })
+
+  it('round trips secret settings and rejects a broken one', () => {
+    const book = validBook()
+    book.secretSettings = [{ id: 'teacher', content: '师父是主谋', visibility: { mode: 'from-chapter', chapter: 3 }, updatedAt: book.createdAt },
+      { id: 'world', content: '天幕之外另有一界', visibility: { mode: 'never' }, updatedAt: book.createdAt }]
+    const backup = createProjectBackup([book], [])
+    expect(parseProjectBackup(JSON.stringify(backup)).novels[0].secretSettings).toEqual(book.secretSettings)
+    for (const change of [(item: any) => { item.visibility = { mode: 'always' } }, (item: any) => { delete item.id }, (item: any) => { item.content = 3 }]) {
+      const corrupt = JSON.parse(JSON.stringify(backup))
+      change(corrupt.novels[0].secretSettings[0])
+      expect(() => parseProjectBackup(JSON.stringify(corrupt))).toThrow('secretSettings')
+    }
+  })
+
   it('round trips character field settings, custom values and avatar choices, and rejects broken ones', () => {
     const book = validBook()
     book.settings.characterFields = { order: ['identity', 'aliases', 'personality', 'powerLevel', 'faction', 'status', 'description'],

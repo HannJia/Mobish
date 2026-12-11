@@ -1,13 +1,14 @@
 import type { Chapter, Novel } from '@/types/novel'
 
-interface ReviewInvalidationScope { requests: string[][]; completedSources: Map<string, string> }
+interface ReviewInvalidationScope { requests: string[][]; retainedStatuses: Map<string, { content: string; status: Chapter['status'] }> }
+const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
 const scopes = new WeakMap<Novel, ReviewInvalidationScope>()
 
 /** Clear one chapter's active review while retaining its durable review history. */
 export function clearChapterReview(chapter: Chapter) {
   chapter.contentReviewSignature = ''
   chapter.contentReviewCoverage = undefined
-  if (['completed', 'reviewed', 'finalized'].includes(chapter.status)) chapter.status = 'writing'
+  if (FINISHED_STATUSES.includes(chapter.status)) chapter.status = 'writing'
 }
 
 /** Register a conservative invalidation request without importing the heavy projection coordinator. */
@@ -23,13 +24,24 @@ export function registerChapterReviewInvalidation(novel: Novel, chapterIds: stri
 /** Own candidate decisions change review inputs, not the already extracted manuscript. */
 export function retainCompletedCandidateSource(novel: Novel, chapterId: string) {
   const chapter = novel.chapters.find(row => row.id === chapterId)
-  if (chapter?.status === 'completed') scopes.get(novel)?.completedSources.set(chapterId, chapter.content)
+  if (chapter?.status === 'completed') retainChapterStatus(novel, chapter)
+}
+
+/**
+ * The author chose to keep this chapter's finished status through the current
+ * transaction (full-book replace). Its review still lapses until rereviewed;
+ * only the status survives, and only while the body is the one registered here.
+ */
+export function retainChapterStatus(novel: Novel, chapter: Chapter) {
+  if (FINISHED_STATUSES.includes(chapter.status) && chapter.content.trim()) {
+    scopes.get(novel)?.retainedStatuses.set(chapter.id, { content: chapter.content, status: chapter.status })
+  }
 }
 
 /** Open the private per-novel registration scope used by the transaction coordinator. */
 export function beginChapterReviewInvalidationScope(novel: Novel) {
   if (scopes.has(novel)) throw new Error('故事审校事务不能嵌套执行')
-  const scope: ReviewInvalidationScope = { requests: [], completedSources: new Map() }
+  const scope: ReviewInvalidationScope = { requests: [], retainedStatuses: new Map() }
   scopes.set(novel, scope)
   return scope
 }

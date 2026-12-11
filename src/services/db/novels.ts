@@ -43,6 +43,7 @@ interface NovelRow {
   writing_style: string; settings: string; outline: string; synopsis: string
   writing_mode?: string
   cover_id?: string | null
+  secret_settings?: string | null
   chapter_length_policy?: string
   chat_web_search?: number
   inspiration_history?: string
@@ -88,6 +89,7 @@ function rowToNovel(row: NovelRow): Novel {
     outline: row.outline || '',
     synopsis: row.synopsis || '',
     knowledgeBaseIds: JSON.parse(row.knowledge_base_ids || '[]'),
+    ...(row.secret_settings ? { secretSettings: JSON.parse(row.secret_settings) } : {}),
     status: row.status as Novel['status'],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -223,6 +225,7 @@ export function readAllNovelRows(): Novel[] {
       lastProgressChapterIndex: r.last_progress_chapter ?? undefined,
       resolvedChapterIndex: r.resolved_chapter ?? undefined,
       provenance: r.provenance ? JSON.parse(r.provenance) : undefined,
+      ...(r.truth ? { truth: JSON.parse(r.truth) } : {}),
       timestamp: r.created_at,
       updatedAt: r.updated_at || r.created_at,
     }))
@@ -317,7 +320,7 @@ export async function saveNovelToDb(novel: Novel) {
 // Synchronous SQL writer, also used by a single whole-project import transaction.
 export function writeNovelRows(novel: Novel) {
     // 1. 更新主表
-    upsertRow('novels', 'id, title, genre, sub_genre, genre_label, sub_genre_label, tags, target_min, target_max, current_word_count, writing_style, settings, outline, synopsis, knowledge_base_ids, chapter_plans, chapter_plan_confirmed, story_state_proposals, story_clock, status, created_at, updated_at, writing_mode, chat_web_search, inspiration_history, chapter_length_policy, cover_id', [
+    upsertRow('novels', 'id, title, genre, sub_genre, genre_label, sub_genre_label, tags, target_min, target_max, current_word_count, writing_style, settings, outline, synopsis, knowledge_base_ids, chapter_plans, chapter_plan_confirmed, story_state_proposals, story_clock, status, created_at, updated_at, writing_mode, chat_web_search, inspiration_history, chapter_length_policy, cover_id, secret_settings', [
       novel.id, novel.title, novel.genre, novel.subGenre, novel.genreLabel, novel.subGenreLabel,
       JSON.stringify(novel.tags), novel.targetWordCountMin, novel.targetWordCountMax, novel.currentWordCount,
       JSON.stringify(novel.writingStyle), JSON.stringify(novel.settings), novel.outline, novel.synopsis,
@@ -327,6 +330,7 @@ export function writeNovelRows(novel: Novel) {
       JSON.stringify(novel.inspirationHistory || []),
       novel.chapterLengthPolicy ? JSON.stringify(resolveChapterLengthPolicy(novel.chapterLengthPolicy)) : null,
       novel.coverId || null,
+      novel.secretSettings?.length ? JSON.stringify(novel.secretSettings) : null,
     ])
 
     // 2. 分卷：只写入有变化的行 + 删除已移除的
@@ -398,12 +402,12 @@ export function writeNovelRows(novel: Novel) {
     }
     for (const e of novel.eventLog || []) {
       const category = eventTypeToCategory(e.type)
-      upsertRow('story_events', 'id, novel_id, chapter_index, category, scope, title, description, characters, status, hint_count, story_time, location, target_chapter, importance, source, related_arc_ids, evidence, last_progress_chapter, resolved_chapter, created_at, updated_at, provenance', [
+      upsertRow('story_events', 'id, novel_id, chapter_index, category, scope, title, description, characters, status, hint_count, story_time, location, target_chapter, importance, source, related_arc_ids, evidence, last_progress_chapter, resolved_chapter, created_at, updated_at, provenance, truth', [
         e.id, novel.id, e.chapterIndex, category, e.scope ?? null,
         e.title, e.description, JSON.stringify(e.characters), e.status ?? null, e.hintCount ?? null,
         e.storyTime ?? null, e.location ?? null, e.targetChapter ?? null, e.importance ?? null, e.source || 'user',
         e.relatedArcIds ? JSON.stringify(e.relatedArcIds) : null, e.evidence ?? null, e.lastProgressChapterIndex ?? null, e.resolvedChapterIndex ?? null,
-        e.timestamp, e.updatedAt || e.timestamp, e.provenance ? JSON.stringify(e.provenance) : null
+        e.timestamp, e.updatedAt || e.timestamp, e.provenance ? JSON.stringify(e.provenance) : null, e.truth ? JSON.stringify(e.truth) : null
       ])
     }
 

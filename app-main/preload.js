@@ -74,4 +74,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('app:exit-confirm', listener)
   },
   sendExitChoice: (confirmed) => ipcRenderer.send('app:exit-choice', confirmed),
+  // Agent 连接（MCP）
+  mcpGetState: () => ipcRenderer.invoke('mcp:state'),
+  mcpUpdate: (patch) => ipcRenderer.invoke('mcp:update', patch),
+  mcpRegenerateToken: () => ipcRenderer.invoke('mcp:regenerate-token'),
+  mcpClearLog: () => ipcRenderer.invoke('mcp:clear-log'),
+  onMcpState: (callback) => {
+    const listener = (_event, state) => callback(state)
+    ipcRenderer.on('mcp:state', listener)
+    return () => ipcRenderer.removeListener('mcp:state', listener)
+  },
+  // handler 返回 { text, summary }；抛错时把错误信息回给 Agent。
+  onMcpCall: (handler) => {
+    const listener = (_event, { requestId, ...call }) => {
+      Promise.resolve().then(() => handler(call))
+        .then(result => ipcRenderer.send('mcp:result', { requestId, ok: true, text: result?.text || '', summary: result?.summary || '' }))
+        .catch(error => ipcRenderer.send('mcp:result', { requestId, ok: false, error: error instanceof Error ? error.message : String(error) }))
+    }
+    ipcRenderer.on('mcp:call', listener)
+    return () => ipcRenderer.removeListener('mcp:call', listener)
+  },
 })

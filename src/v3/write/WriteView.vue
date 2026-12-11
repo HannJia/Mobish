@@ -83,7 +83,7 @@
         <button v-if="!find.open" type="button" class="m-ibtn" title="新建章节" aria-label="新建章节" :disabled="busy" @click="addChapter"><V3Icon name="plus" size="s" /></button>
       </div>
       <WriteSearchPanel v-if="find.open" ref="findPanel" :chapters="chapters" :volume-chapter-ids="currentGroup?.chapters.map(item => item.id) ?? []"
-        :current-chapter-id="chapterId" :current-content="session.content.value" @jump="onFind" />
+        :current-chapter-id="chapterId" :current-content="session.content.value" :apply-replace="applyBookReplace" :undo-replace="undoBookReplace" @jump="onFind" />
       <div v-show="!find.open" ref="chapterTreeEl" class="chapter-tree">
         <section v-for="group in chapterGroups" :key="group.key" class="tree-volume">
           <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="toggleGroup(group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
@@ -262,6 +262,10 @@
           <div class="coverage-bars" aria-label="审校覆盖情况"><i v-for="index in deskReview.total" :key="index" :class="{ off: index > deskReview.completed }" /></div>
           <div class="review-summary-foot"><span class="m-muted">基础检查 · 信息提取 · 连贯性 · 语义审校 · 作者确认</span><button class="m-btn ghost sm" type="button" :disabled="busy || !session.content.value.trim()" @click="reviewChapter">↻ 重审</button></div>
         </div>
+        <details v-if="session.novel.value?.writingStyle.styleBinding" class="review-style-compare">
+          <summary>对照绑定文风（本地统计，不花钱）</summary>
+          <StyleBindingComparison :binding="session.novel.value.writingStyle.styleBinding" :content="session.stableContent.value" />
+        </details>
         <div class="review-filters" role="toolbar" aria-label="审校筛选">
           <button v-for="filter in reviewFilters" :key="filter.id" type="button" class="m-chip" :class="{ on: reviewFilter === filter.id }" @click="reviewFilter = filter.id">{{ filter.label }} <span class="m-num">{{ filter.count }}</span></button>
         </div>
@@ -368,7 +372,7 @@
           <small>找出不像本书文风的句子，可定位、改写</small></div>
         <StyleCheckPanel :novel-id="novelId" :chapter-id="chapterId" :content="session.stableContent.value" :model="styleCheckModel"
           :style-rules="session.novel.value?.writingStyle.sampleRules || ''" :replacements="styleReplacements" :selection="selection"
-          :rewrite-disabled="busy || locked" @locate="range => editor?.revealRange(range.start, range.end)"
+          :rewrite-disabled="busy || locked" :binding="session.novel.value?.writingStyle.styleBinding" @locate="range => editor?.revealRange(range.start, range.end)"
           @rewrite="(range, instruction) => runStyleRewrite(range, instruction)" @marks="marks => { styleEditorMarks = marks }" />
       </section>
 
@@ -456,6 +460,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import type { GuideBeaconId } from '@/services/onboardingGuide'
 import PlainTextEditor, { type EditorMark, type SelectionInfo } from '../editor/PlainTextEditor.vue'
 import StyleCheckPanel from './StyleCheckPanel.vue'
+import StyleBindingComparison from './StyleBindingComparison.vue'
 import ImportSummaryBar from './ImportSummaryBar.vue'
 import { useStyleLearningStore } from '@/stores/styleLearning'
 import { revisionSegments } from '@/services/styleLearning'
@@ -469,6 +474,7 @@ import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
 import WriteSearchPanel from './WriteSearchPanel.vue'
 import { nthIndex, useFindState, type FindTarget } from './writeFind'
+import type { BookReplaceRequest } from './bookReplace'
 import { deriveDeskReview } from '../selectors/reviewDesk'
 import { candidatePreview } from '../selectors/candidatePreview'
 import StoryCandidateEditor from '@/v3/write/StoryCandidateEditor.vue'
@@ -1539,6 +1545,39 @@ function revealFind(tries = 0) {
   else if (tries < 30) requestAnimationFrame(() => revealFind(tries + 1))
 }
 watch([() => session.loading.value, editor], () => void nextTick(() => revealFind()), { flush: 'post', immediate: true })
+/** 写作台里各章已保存的正文。替换和撤销前先保存本章，再拿这份核对。 */
+async function storedChapters() {
+  const n = session.novel.value
+  if (!n) throw new Error('作品不存在，请重新打开。')
+  if (!session.saved.value) await session.saveNow()
+  return { novelId: n.id, chapters: new Map((novels.getNovel(n.id)?.chapters ?? []).map(chapter => [chapter.id, chapter])) }
+}
+/** 全书替换：核对每章正文还是预览时的样子，再一次保存所有改动；本章被改到时让编辑器跟上。 */
+async function applyBookReplace(request: BookReplaceRequest) {
+  const { novelId: id, chapters: stored } = await storedChapters()
+  if (request.plans.some(plan => stored.get(plan.chapterId)?.content !== plan.before)) throw new Error('正文在预览后有变化，请关掉预览重新打开。')
+  const changed = new Set(await novels.replaceChapterContents(id,
+    request.plans.map(plan => ({ chapterId: plan.chapterId, expected: plan.before, next: plan.after })), '全书替换前版本'))
+  if (changed.has(chapterId.value)) session.syncFromStore()
+  const done = request.plans.filter(plan => changed.has(plan.chapterId))
+  find.lastReplace = { query: request.query, replacement: request.replacement, count: done.reduce((sum, plan) => sum + plan.count, 0),
+    chapters: done.map(plan => ({ chapterId: plan.chapterId, before: plan.before, after: plan.after })) }
+}
+/** 撤销上一次全书替换：只恢复替换后没再改过、也没锁定的章，其余留给各章「版本历史」。 */
+async function undoBookReplace() {
+  const record = find.lastReplace
+  if (!record) return { restored: 0, skipped: 0 }
+  const { novelId: id, chapters: stored } = await storedChapters()
+  const restorable = record.chapters.filter(item => {
+    const chapter = stored.get(item.chapterId)
+    return chapter?.status !== 'locked' && chapter?.content === item.after
+  })
+  const changed = new Set(await novels.replaceChapterContents(id,
+    restorable.map(item => ({ chapterId: item.chapterId, expected: item.after, next: item.before })), '撤销全书替换前版本'))
+  if (changed.has(chapterId.value)) session.syncFromStore()
+  find.lastReplace = undefined
+  return { restored: changed.size, skipped: record.chapters.length - restorable.length }
+}
 function onKey(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
@@ -1744,6 +1783,9 @@ const previousPendingCanon = computed(() => {
 .desk-panel { padding: 14px; }
 .desk-panel > .panel-title { margin: -14px -14px 14px; padding: 12px 14px; }
 .review-summary { padding: 14px; margin-bottom: 12px; border-radius: var(--r-m); background: var(--paper); border: 1px solid var(--line); }
+.review-style-compare { padding: 10px 14px; margin-bottom: 12px; border-radius: var(--r-m); background: var(--paper); border: 1px solid var(--line); }
+.review-style-compare summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.review-style-compare[open] summary { margin-bottom: 8px; }
 .review-summary-head, .review-summary-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .review-summary-head strong { font: 600 14px var(--f-serif); letter-spacing: .03em; }
 .review-summary-meta { margin-top: 6px; font-size: 13px; }

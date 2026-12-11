@@ -221,6 +221,36 @@ describe('novel store data panel integration', () => {
     expect(getCurrentChapterSummary(chapter)).toBe('')
   })
 
+  it('replaces several chapters in one transaction, keeping a version per chapter and the finished status of each chapter', async () => {
+    vi.spyOn(storyAggregate, 'readStoryAggregate').mockResolvedValue({ novel: null, workspace: { candidates: [], reviewFindings: [], canonMutations: [] } })
+    vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
+    const store = useNovelStore(), novel = createBook('全书替换')
+    const first = store.addChapter(novel.id, { content: '林澈进城。' })!
+    const second = store.addChapter(novel.id, { content: '林澈出城，林澈回头。' })!
+    const third = store.addChapter(novel.id, { content: '林澈睡了。' })!
+    store.updateChapter(novel.id, second.id, { status: 'completed', contentReviewSignature: 'old-review' })
+    store.updateChapter(novel.id, third.id, { status: 'finalized' })
+    const changed = await store.replaceChapterContents(novel.id, [
+      { chapterId: first.id, expected: '林澈进城。', next: '林澄进城。' },
+      { chapterId: second.id, expected: '林澈出城，林澈回头。', next: '林澄出城，林澈回头。' },
+      { chapterId: third.id, expected: '林澈睡了。', next: '' },
+    ], '全书替换前版本')
+    const book = store.getNovel(novel.id)!
+    const [one, two, three] = [first.id, second.id, third.id].map(id => book.chapters.find(chapter => chapter.id === id)!)
+    expect(changed).toEqual([first.id, second.id, third.id])
+    expect([one.content, two.content, three.content]).toEqual(['林澄进城。', '林澄出城，林澈回头。', ''])
+    // 作者选择保留完成状态：完成的章不回到写作中，但审校结果作废；替换成空正文的章回到草稿。
+    expect([one.status, two.status, three.status]).toEqual(['writing', 'completed', 'draft'])
+    expect(two.contentReviewSignature).toBe('')
+    const kept = two.versions![two.versions!.length - 1]
+    expect([kept.label, JSON.parse(kept.snapshot).content]).toEqual(['全书替换前版本', '林澈出城，林澈回头。'])
+    await expect(store.replaceChapterContents(novel.id, [
+      { chapterId: first.id, expected: '林澄进城。', next: '甲' },
+      { chapterId: second.id, expected: '林澈出城，林澈回头。', next: '乙' },
+    ], '全书替换前版本')).rejects.toThrow('正文已经变化')
+    expect(store.getNovel(novel.id)!.chapters.find(chapter => chapter.id === first.id)!.content).toBe('林澄进城。')
+  })
+
   it('archives every inspiration message independently from assistant retention and clearing', () => {
     const store = useNovelStore()
     const first = createBook('灵感书')

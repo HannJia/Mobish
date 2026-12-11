@@ -116,6 +116,10 @@ function assertKindPayload(draft: EditorDraft): void {
       for (const key of ['chapter', 'hintCount', 'importance']) if (typeof payload[key] !== 'number' || !Number.isFinite(payload[key])) fail('事件表单字段 ' + key)
       for (const key of ['targetChapter', 'lastProgressChapter', 'resolvedChapter']) if (payload[key] !== null && (typeof payload[key] !== 'number' || !Number.isFinite(payload[key]))) fail('事件表单字段 ' + key)
       if (!Array.isArray(payload.relatedArcIds) || payload.relatedArcIds.some(item => typeof item !== 'string')) fail('事件关联弧线')
+      // 伏笔真相（1.2.9 起）：旧草稿没有这三项，恢复时用空真相补齐。
+      if (payload.truth !== undefined && typeof payload.truth !== 'string') fail('事件表单字段 truth')
+      if (payload.truthMode !== undefined && payload.truthMode !== 'never' && payload.truthMode !== 'from-chapter') fail('事件表单字段 truthMode')
+      if (payload.truthChapter !== undefined && (typeof payload.truthChapter !== 'number' || !Number.isFinite(payload.truthChapter))) fail('事件表单字段 truthChapter')
     }
   }
 }

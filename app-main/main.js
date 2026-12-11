@@ -17,6 +17,7 @@ const { approveWindowUnload } = require('./windowClose.cjs')
 const { createClipboardWriter } = require('./clipboard.cjs')
 const { createWebSearchProxy } = require('./webSearchProxy.cjs')
 const { macMenuTemplate } = require('./macMenu.cjs')
+const { createMcpService, loadMcpSdk } = require('./mcpService.cjs')
 
 const isSmokeTest = process.env.AI_NOVEL_WRITER_SMOKE_TEST === '1'
 // 开发模式下的 Vite 服务器地址
@@ -1167,10 +1168,66 @@ for (const method of ['read', 'write']) {
   })
 }
 
+// Agent 连接（MCP）：工具调用转给界面执行，界面用 mcp:result 回执。
+const mcpCalls = new Map()
+let mcpService = null
+function callRendererForMcp(payload) {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+    return Promise.resolve({ ok: false, error: '墨笔生花的窗口没有打开。' })
+  }
+  const requestId = crypto.randomUUID()
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { mcpCalls.delete(requestId); resolve({ ok: false, error: '软件界面没有及时响应。' }) }, 65000)
+    mcpCalls.set(requestId, result => { clearTimeout(timer); resolve(result) })
+    mainWindow.webContents.send('mcp:call', { requestId, ...payload })
+  })
+}
+function getMcpService() {
+  if (mcpService) return mcpService
+  ensureUserDataDir()
+  const userData = app.getPath('userData')
+  mcpService = createMcpService({
+    settingsPath: path.join(userData, 'novel-writer-mcp.json'),
+    logPath: path.join(userData, 'novel-writer-mcp-log.json'),
+    encrypt: value => {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，不能保存 Agent 访问令牌。')
+      return `enc:${safeStorage.encryptString(value).toString('base64')}`
+    },
+    decrypt: value => {
+      if (!value.startsWith('enc:') || !safeStorage.isEncryptionAvailable()) return ''
+      return safeStorage.decryptString(Buffer.from(value.slice(4), 'base64'))
+    },
+    callRenderer: callRendererForMcp,
+    version: app.getVersion(),
+    loadSdk: loadMcpSdk,
+  })
+  mcpService.onState(state => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('mcp:state', state)
+  })
+  return mcpService
+}
+ipcMain.on('mcp:result', (event, result) => {
+  if (!isMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame
+    || !isTrustedRendererUrl(event.senderFrame?.url) || typeof result?.requestId !== 'string') return
+  const resolve = mcpCalls.get(result.requestId)
+  if (!resolve) return
+  mcpCalls.delete(result.requestId)
+  resolve({ ok: result.ok === true, text: String(result.text || ''), summary: String(result.summary || ''), error: String(result.error || '') })
+})
+ipcMain.handle('mcp:state', event => { assertUpdateSender(event); return isSmokeTest ? { available: false } : getMcpService().state() })
+ipcMain.handle('mcp:update', (event, patch) => { assertUpdateSender(event); if (isSmokeTest) throw new Error('测试模式不启用 Agent 连接。'); return getMcpService().update(patch) })
+ipcMain.handle('mcp:regenerate-token', event => { assertUpdateSender(event); if (isSmokeTest) throw new Error('测试模式不启用 Agent 连接。'); return getMcpService().regenerateToken() })
+ipcMain.handle('mcp:clear-log', event => { assertUpdateSender(event); if (isSmokeTest) throw new Error('测试模式不启用 Agent 连接。'); return getMcpService().clearLog() })
+app.on('before-quit', () => { void mcpService?.stop() })
+
 if (hasInstanceLock) app.whenReady().then(() => {
   if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(macMenuTemplate('墨笔生花')))
   powerMonitor.on('resume', () => { void updates?.wake() })
   createWindow()
+  // 作者开着 Agent 连接时，随软件启动；启动失败（比如端口被占）在设置页显示原因。
+  if (!isSmokeTest) {
+    try { void getMcpService().start().catch(() => undefined) } catch { /* Agent 连接出错不影响软件启动，原因在设置页显示 */ }
+  }
 })
 
 app.on('window-all-closed', () => {

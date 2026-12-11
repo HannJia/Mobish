@@ -10,6 +10,11 @@
       <button type="button" class="m-btn sm" :disabled="!content.trim() || aiBusy || !model" :title="model ? '' : '请先在设置页配置审查或写作模型'" @click="prepareAi">AI 逐段体检…</button>
     </div>
 
+    <details v-if="binding" class="style-words style-binding-compare">
+      <summary>对照绑定文风「{{ binding.name }}」</summary>
+      <StyleBindingComparison :binding="binding" :content="content" />
+    </details>
+
     <p v-if="stale" class="style-stale" role="status">正文已改，结果可能对不上原句。<button type="button" class="m-link" @click="runLocal">重新体检</button></p>
 
     <div v-if="aiPlan" class="style-ai-plan" role="group" aria-label="AI 逐段体检确认">
@@ -84,6 +89,8 @@ import { errorText } from '@/services/userFacingError'
 import type { EditorMark } from '@/v3/editor/PlainTextEditor.vue'
 import { styleMarks } from './marks'
 import { useStyleLearningStore } from '@/stores/styleLearning'
+import type { StyleBinding } from '@/types/styleProfile'
+import StyleBindingComparison from './StyleBindingComparison.vue'
 
 const learning = useStyleLearningStore()
 
@@ -97,6 +104,8 @@ const props = defineProps<{
   replacements: readonly { from: string; to: string }[]
   selection: { start: number; end: number }
   rewriteDisabled: boolean
+  /** 本书绑定的文风档案；有绑定时可以本地对照 */
+  binding?: StyleBinding
 }>()
 const emit = defineEmits<{
   locate: [range: { start: number; end: number }]

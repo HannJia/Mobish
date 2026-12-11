@@ -204,7 +204,7 @@ describe('PDF visual imports', () => {
     await expect(readKnowledgePdf(file(), { model })).rejects.toThrow('写盘失败')
     expect(callAI).not.toHaveBeenCalled()
     await expect(readKnowledgePdf(file(), { model }, { pages: 2, characters: 5000 })).rejects.toThrow('超过 2 页')
-    await expect(readKnowledgePdf(file(), { model }, { pages: 1000, characters: 3 })).rejects.toThrow('500 万')
+    await expect(readKnowledgePdf(file(), { model }, { pages: 1000, characters: 3 })).rejects.toThrow('提取出的文字超过 3 字的上限，请拆分后导入')
     expect(state.destroy).toHaveBeenCalledTimes(3)
   })
 })

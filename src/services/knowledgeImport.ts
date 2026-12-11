@@ -1,11 +1,25 @@
 import type JSZip from 'jszip'
-import { readKnowledgePdf, type PdfReadOptions } from './knowledgePdf'
+import { charactersLabel, readKnowledgePdf, type PdfReadOptions } from './knowledgePdf'
 import { decodeHtmlBytes, htmlToKnowledgeText } from './knowledgeHtml'
 import { decodeTextBytes } from './textBytes'
 
 export const KNOWLEDGE_IMPORT_LIMITS = {
   fileBytes: 100 * 1024 * 1024, archiveEntries: 2000, entryBytes: 128 * 1024 * 1024,
   expandedBytes: 256 * 1024 * 1024, textCharacters: 5_000_000, pdfPages: 1000,
+}
+
+/**
+ * 导入已有作品续写和拆书读的是整本书，常见长篇网文在 500 万字以上（GitHub #3）。
+ * 这两个入口放宽到 1000 万字符；知识库等其他入口仍按 KNOWLEDGE_IMPORT_LIMITS.textCharacters。
+ */
+export const BOOK_IMPORT_TEXT_CHARACTERS = 10_000_000
+
+export type KnowledgeFileOptions = PdfReadOptions & { maxCharacters?: number }
+
+function textLimitError(limit: number, length?: number): Error {
+  return new Error(length === undefined
+    ? `提取出的文字超过 ${charactersLabel(limit)}的上限，请拆分后导入`
+    : `这份文件约 ${charactersLabel(length, Math.ceil)}，超过 ${charactersLabel(limit)}的上限，请拆分后导入`)
 }
 
 // Inspect the central directory before asking a ZIP library to allocate entry
@@ -125,7 +139,7 @@ function htmlText(html: string): string {
     }).trim()
 }
 
-async function readArchive(buffer: ArrayBuffer, extension: string): Promise<string> {
+async function readArchive(buffer: ArrayBuffer, extension: string, maxCharacters: number): Promise<string> {
   validateKnowledgeZip(buffer)
   const Zip = (await import('jszip')).default
   const zip = await Zip.loadAsync(buffer)
@@ -183,21 +197,22 @@ async function readArchive(buffer: ArrayBuffer, extension: string): Promise<stri
     if (!href) throw new Error('EPUB 阅读顺序引用了不存在的章节')
     const text = htmlText(await readText(archivePath(rootPath, href)))
     length += text.length
-    if (length > KNOWLEDGE_IMPORT_LIMITS.textCharacters) throw new Error('提取文本超过 500 万字符')
+    if (length > maxCharacters) throw textLimitError(maxCharacters)
     if (text) chapters.push(text)
   }
   return chapters.join('\n\n---\n\n')
 }
 
-export async function readKnowledgeFile(file: File, options?: PdfReadOptions): Promise<string> {
+export async function readKnowledgeFile(file: File, options: KnowledgeFileOptions = {}): Promise<string> {
   if (file.size > KNOWLEDGE_IMPORT_LIMITS.fileBytes) throw new Error('导入文件超过 100 MB，请拆分后导入')
+  const { maxCharacters = KNOWLEDGE_IMPORT_LIMITS.textCharacters, ...pdfOptions } = options
   const extension = file.name.split('.').pop()?.toLowerCase()
   let result: string
-  if (extension === 'docx' || extension === 'epub') result = await readArchive(await file.arrayBuffer(), extension)
-  else if (extension === 'pdf') result = await readKnowledgePdf(file, options)
+  if (extension === 'docx' || extension === 'epub') result = await readArchive(await file.arrayBuffer(), extension, maxCharacters)
+  else if (extension === 'pdf') result = await readKnowledgePdf(file, pdfOptions, { pages: KNOWLEDGE_IMPORT_LIMITS.pdfPages, characters: maxCharacters })
   else if (extension === 'txt' || extension === 'md' || extension === 'markdown') result = decodeTextBytes(await file.arrayBuffer())
   else if (extension === 'html' || extension === 'htm') result = htmlToKnowledgeText(decodeHtmlBytes(await file.arrayBuffer()))
   else throw new Error('只支持 TXT、Markdown、HTML、DOCX、EPUB 和 PDF')
-  if (result.length > KNOWLEDGE_IMPORT_LIMITS.textCharacters) throw new Error('提取文本超过 500 万字符')
+  if (result.length > maxCharacters) throw textLimitError(maxCharacters, result.length)
   return result
 }

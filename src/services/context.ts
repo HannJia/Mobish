@@ -26,6 +26,7 @@ import { formatApprovedPlanning, getApprovedPlanning } from './reconstructionPla
 import { formatCharacterStateContext } from './reconstructionCharacterState'
 import { getRelationshipProjection } from './relationshipProjection'
 import { customFieldLines, isCharacterFieldVisible } from './characterFields'
+import { foreshadowTruthNote, formatSecretSettingsContext } from './storySecrets'
 
 
 export interface WritingContext {
@@ -250,7 +251,7 @@ function buildTimelineContext(novel: Novel, currentChapter: Chapter, budget: Con
     const actual = event.chapterIndex < 0 ? '全书规划' : `第${event.chapterIndex + 1}章`
     const target = event.targetChapter !== undefined ? `，预计第${event.targetChapter + 1}章推进` : ''
     const timePlace = [event.storyTime, event.location].filter(Boolean).join(' / ')
-    return `• ${actual}${target} [${event.type}/${event.status || 'resolved'}] ${event.title}${timePlace ? `（${timePlace}）` : ''}：${event.description}`
+    return `• ${actual}${target} [${event.type}/${event.status || 'resolved'}] ${event.title}${timePlace ? `（${timePlace}）` : ''}：${event.description}${foreshadowTruthNote(event, chapterIndex + 1)}`
   })
   return limitText(`\n\n【故事时间线（已发生事实优先；预计章节只用于节奏参考）】\n${lines.join('\n')}`, budget.timeline)
 }
@@ -365,14 +366,14 @@ export function buildWritingContext(
   if (activeGlobalPlans.length > 0) {
     const lines = activeGlobalPlans.map(event => {
       const statusLabel = event.status === 'planted' ? '待推进' : '推进中'
-      return `• [${statusLabel}] ${event.title}：${event.description}${event.hintCount ? `（已铺垫${event.hintCount}次）` : ''}`
+      return `• [${statusLabel}] ${event.title}：${event.description}${event.hintCount ? `（已铺垫${event.hintCount}次）` : ''}${foreshadowTruthNote(event, chapterIdx + 1)}`
     })
     globalPlanContext = limitText(`\n\n【全书规划（请在合适时机自然推进，不要强行收束）】\n${lines.join('\n')}`, budget.globalPlans)
   }
   if (activePromises.length > 0) {
     const promiseBudget = Math.max(180, Math.floor(budget.timeline * 0.45))
     const lines = activePromises.slice(0, 5).map(event =>
-      `• ${event.title}（第${event.chapterIndex + 1}章提出${event.targetChapter !== undefined ? `，预计第${event.targetChapter + 1}章推进` : ''}）：${limitText(event.description, 100)}`)
+      `• ${event.title}（第${event.chapterIndex + 1}章提出${event.targetChapter !== undefined ? `，预计第${event.targetChapter + 1}章推进` : ''}）：${limitText(event.description, 100)}${foreshadowTruthNote(event, chapterIdx + 1)}`)
     globalPlanContext += limitText(`\n\n【尚未兑现的读者期待（保持连续性，不提前兑现）】\n${lines.join('\n')}`, promiseBudget)
   }
 
@@ -404,8 +405,10 @@ export function buildWritingContext(
     )
   }
 
+  const secretSettings = formatSecretSettingsContext(novel, chapterIdx + 1)
+  const secretContext = secretSettings ? '\n\n' + secretSettings : ''
   const result = {
-    outlineContext: limitText('\n\n【V3 结构化故事状态】\n' + structuredState + storyClockContext + outlineContext + volumeContext + storyArcContext + timelineContext + characterContext + globalPlanContext + knowledgeContext + (semanticEvidence ? '\n\n【语义记忆召回】\n' + semanticEvidence : ''), maxContext),
+    outlineContext: limitText('\n\n【V3 结构化故事状态】\n' + structuredState + storyClockContext + secretContext + outlineContext + volumeContext + storyArcContext + timelineContext + characterContext + globalPlanContext + knowledgeContext + (semanticEvidence ? '\n\n【语义记忆召回】\n' + semanticEvidence : ''), maxContext),
     previousSummary,
     lastParagraph,
     chapterGuidance,
@@ -484,17 +487,17 @@ export function buildChapterFactCard(
   const recentEvents = (novel.eventLog || [])
     .filter(e => e.chapterIndex < chapterIdx && !isActiveGlobalPlan(e))
     .slice(-8)
-    .map(e => `• ${e.chapterIndex < 0 ? '全书规划' : `第${e.chapterIndex + 1}章`} [${e.type}] ${e.title}：${e.description}`)
+    .map(e => `• ${e.chapterIndex < 0 ? '全书规划' : `第${e.chapterIndex + 1}章`} [${e.type}] ${e.title}：${e.description}${foreshadowTruthNote(e, chapterIdx + 1)}`)
   const activeGlobalPlans = (novel.eventLog || [])
     .filter(isActiveGlobalPlan)
     .slice(0, 10)
-    .map(event => `• [${event.status === 'planted' ? '待推进' : '推进中'}] ${event.title}：${event.description}${event.hintCount ? `（已铺垫${event.hintCount}次）` : ''}`)
+    .map(event => `• [${event.status === 'planted' ? '待推进' : '推进中'}] ${event.title}：${event.description}${event.hintCount ? `（已铺垫${event.hintCount}次）` : ''}${foreshadowTruthNote(event, chapterIdx + 1)}`)
   const openPromises = (novel.eventLog || [])
     .filter(event => event.type === '伏笔' && event.chapterIndex >= 0 && event.chapterIndex < chapterIdx
       && event.status !== 'resolved' && event.status !== 'abandoned' && event.status !== 'unverified')
     .sort((a, b) => (b.lastProgressChapterIndex ?? b.chapterIndex) - (a.lastProgressChapterIndex ?? a.chapterIndex))
     .slice(0, 5)
-    .map(event => `• ${event.title}：${limitText(event.description, 100)}`)
+    .map(event => `• ${event.title}：${limitText(event.description, 100)}${foreshadowTruthNote(event, chapterIdx + 1)}`)
   const allDataPanels = novel.dataPanels || []
   const relatedData = allDataPanels
     .filter(item => {
@@ -562,7 +565,7 @@ export function buildReviewContext(
   const recentEvents = limitText((novel.eventLog || [])
     .filter(e => e.chapterIndex < currentChapter.chapterIndex && !isActiveGlobalPlan(e))
     .slice(-10)
-    .map(e => `${e.chapterIndex < 0 ? '全书规划' : `第${e.chapterIndex + 1}章`} [${e.type}] ${e.title}：${e.description}`)
+    .map(e => `${e.chapterIndex < 0 ? '全书规划' : `第${e.chapterIndex + 1}章`} [${e.type}] ${e.title}：${e.description}${foreshadowTruthNote(e, currentChapter.chapterIndex + 1)}`)
     .join('\n') || '暂无事件记录', budget.reviewEvents)
   const structuredState = formatReconstructionContextPack(reconstructionPack || buildReconstructionContextPack(novel, currentChapter, {
     creationDraft,
@@ -574,7 +577,8 @@ export function buildReviewContext(
 
   const { characterFields: _, ...settings } = novel.settings
   return {
-    settings: limitText(JSON.stringify(settings), 1200),
+    // 保密设定单独放在设定栏末尾：大纲栏会按预算截断，不能指望它带到。
+    settings: [limitText(JSON.stringify(settings), 1200), formatSecretSettingsContext(novel, currentChapter.chapterIndex + 1)].filter(Boolean).join('\n\n'),
     style: limitText(JSON.stringify(novel.writingStyle), 500),
     characters: limitText(characters, budget.characters),
     outline: limitText(writingContext.outlineContext, budget.outline + budget.volume),

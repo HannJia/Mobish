@@ -1,4 +1,4 @@
-import { readKnowledgeFile } from './knowledgeImport'
+import { BOOK_IMPORT_TEXT_CHARACTERS, readKnowledgeFile } from './knowledgeImport'
 import { scanBookHeadings } from './bookBreakdownSource'
 
 export interface ImportChapterDraft {
@@ -17,7 +17,7 @@ export interface ManuscriptPreview {
 }
 
 export async function parseManuscriptFile(file: File): Promise<ManuscriptPreview> {
-  return previewManuscript(file.name, await readKnowledgeFile(file))
+  return previewManuscript(file.name, await readKnowledgeFile(file, { maxCharacters: BOOK_IMPORT_TEXT_CHARACTERS }))
 }
 
 export function previewManuscript(fileName: string, text: string): ManuscriptPreview {
