@@ -1,6 +1,6 @@
 # 更新日志
 
-## [1.2.9](https://github.com/HannJia/mobish/releases/tag/v1.2.9) - 2026-12-10
+## [1.2.9](https://github.com/HannJia/mobish/releases/tag/v1.2.9) - 2026-12-11
 
 - 续写导入和拆书支持约 1000 万字的整本长篇；写作台支持全书替换、按条勾选和撤销。
 - 伏笔可填写真相，新增保密设定，可设定从第几章起交给 AI 写作和审校。
