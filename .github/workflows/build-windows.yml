@@ -59,7 +59,8 @@ jobs:
           $name = "mobish-$version.zip"
           $file = Join-Path release $name
           $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$file.sha256" -Value "$sha  $name" -Encoding ascii
+          # 只用 LF 换行，和安装包的 .sha256 一致；CRLF 会让 sha256sum -c 找不到文件。
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path release) "$name.sha256"), "$sha  $name`n", [Text.Encoding]::ASCII)
 
       - name: Audit packaged release artifacts
         run: node scripts/audit-release.cjs
