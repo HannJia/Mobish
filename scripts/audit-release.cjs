@@ -24,7 +24,8 @@ assert.equal(manifest.files[0].sha512, sha512)
 assert.ok(fs.statSync(`${installer}.blockmap`).size > 0)
 
 const files = asar.listPackage(archive).map(file => file.replace(/^[/\\]/, '').replaceAll('\\', '/'))
-const privateFiles = /(?:^|\/)(?:\.env(?:\..*)?|\.ssh|\.local-recovery|server|mojian-v3-config\.json|mojian-v3-cloud-session)(?:\/|$)|\.(?:db|sqlite|sqlite3|pfx|p12|pem|key)(?:-(?:wal|shm))?$/
+// 「server」只拦本项目的服务端目录；第三方依赖里同名的目录（如 @modelcontextprotocol/server）不算。
+const privateFiles = /(?:^|\/)(?:\.env(?:\..*)?|\.ssh|\.local-recovery|mojian-v3-config\.json|mojian-v3-cloud-session)(?:\/|$)|^(?!node_modules\/)(?:.*\/)?server(?:\/|$)|\.(?:db|sqlite|sqlite3|pfx|p12|pem|key)(?:-(?:wal|shm))?$/
 assert.deepEqual(files.filter(file => privateFiles.test(file)), [], 'Private or server-side files included')
 const packaged = JSON.parse(asar.extractFile(archive, 'package.json').toString())
 assert.equal(packaged.version, version)
