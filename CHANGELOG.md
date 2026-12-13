@@ -1,5 +1,13 @@
 # 更新日志
 
+## [1.2.10](https://github.com/HannJia/mobish/releases/tag/v1.2.10) - 2026-12-13
+
+- 安全更新：Electron 升到 43.9.2（修复 12 条安全公告），zod 升到 4.6.7。
+- 命令行静默安装指定文件夹时自动装进其中的 mobish 文件夹，卸载不再删除同一文件夹里的其他软件。
+- 开发和打包工具升级，GitHub Actions 改用 v7。
+
+完整说明见 [1.2.10 发布说明](docs/releases/1.2.10.md)。
+
 ## [1.2.9](https://github.com/HannJia/mobish/releases/tag/v1.2.9) - 2026-12-11
 
 - 续写导入和拆书支持约 1000 万字的整本长篇；写作台支持全书替换、按条勾选和撤销。

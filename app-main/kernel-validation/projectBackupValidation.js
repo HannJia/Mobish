@@ -28,6 +28,14 @@ const integer = (value, path) => { number(value, path); if (!Number.isInteger(va
     fail(path); };
 const positiveInteger = (value, path) => { integer(value, path); if (value < 1)
     fail(path); };
+/** 「不发给 AI」或「第几章起发给 AI」：知识条目、伏笔真相共用。 */
+const aiVisibility = (value, path) => {
+    const visibility = value;
+    if (visibility?.mode === 'never')
+        object({ mode: oneOf('never') })(value, path);
+    else
+        object({ mode: oneOf('from-chapter'), chapter: positiveInteger })(value, path);
+};
 // -1 is the explicit "未分卷" chapter assignment; actual volumes remain nonnegative.
 const chapterVolumeIndex = (value, path) => { if (value !== -1)
     integer(value, path); };
@@ -284,7 +292,10 @@ const book = object({
     writingStyle: object({ ...strings('narrativePov toneStyle descriptionDensity dialogueStyle combatStyle pacingControl emotionExpression'),
         sampleRules: optional(text), styleBinding: optional((value, path) => {
             object({ profileId: id, name: text, source: oneOf('own', 'reference'), writingRules: text,
-                ownExamples: optional(list(text, 2)), boundAt: date, profileUpdatedAt: date })(value, path);
+                ownExamples: optional(list(text, 2)), stats: optional(object({ bodyChars: number, sentenceCount: number, meanSentenceLength: number,
+                    sentenceLengthSD: number, sentenceSharePct: object({ short: number, medium: number, long: number }), paragraphCount: number,
+                    meanParagraphLength: number, punctuationPer100Chars: object({ comma: number, period: number, exclaim: number, question: number, quote: number }) })),
+                boundAt: date, profileUpdatedAt: date })(value, path);
             const binding = value;
             if (binding.name.length > 60 || binding.writingRules.length > 3000
                 || (binding.source === 'reference' && binding.ownExamples !== undefined)
@@ -326,11 +337,13 @@ const book = object({
     }), 20000),
     chatHistory: list(dialogue, 100000),
     inspirationHistory: optional(list(dialogue, 100000)),
+    secretSettings: optional(list(object({ id, content: text, visibility: aiVisibility, updatedAt: date }))),
     eventLog: list(object({ id, chapterIndex: number, ...strings('title description'), characters: list(text),
         type: oneOf('主线', '支线', '伏笔', '转折', '战斗', '其他'), scope: optional(oneOf('global', 'volume', 'chapter')),
         status: optional(oneOf('planted', 'developing', 'resolved', 'abandoned', 'unverified')), hintCount: optional(number),
         storyTime: optional(text), location: optional(text), targetChapter: optional(number), importance: optional(number), source: optional(source),
         relatedArcIds: optional(list(id)), evidence: optional(text), lastProgressChapterIndex: optional(number), resolvedChapterIndex: optional(number),
+        truth: optional(object({ content: text, visibility: aiVisibility })),
         timestamp: date, updatedAt: optional(date),
     })),
     storyArcs: optional(list(object({ id, ...strings('title description reactivateAt'),
@@ -371,17 +384,9 @@ const knowledge = object({ id, name: text, description: text, createdAt: date, .
     summaryUpdatedAt: optional((value, path) => { if (value !== '')
         summaryDate(value, path); }),
     entries: list(object({ id, ...strings('category title content summary'), tags: list(text), ...times, ...knowledgeSummaryFields,
-        visibility: optional((value, path) => {
-            const visibility = value;
-            if (visibility?.mode === 'never')
-                object({ mode: oneOf('never') })(value, path);
-            else
-                object({ mode: oneOf('from-chapter'), chapter: (chapter, chapterPath) => {
-                        if (typeof chapter !== 'number' || !Number.isSafeInteger(chapter) || chapter < 1)
-                            fail(chapterPath);
-                    } })(value, path);
-        }),
-        mergedSources: optional(list(object({ entryId: id, title: text, category: text, sourceVersionId: id }))), })) });
+        visibility: optional(aiVisibility),
+        mergedSources: optional(list(object({ entryId: id, title: text, category: text, sourceVersionId: id }))),
+    })) });
 function checkTree(value, path, depth = 0) {
     if (depth > 40)
         fail(`${path}（嵌套过深）`);
