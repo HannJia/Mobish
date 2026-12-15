@@ -1,6 +1,6 @@
 # 更新日志
 
-## [1.3.0](https://github.com/HannJia/mobish/releases/tag/v1.3.0) - 2026-12-14
+## [1.3.0](https://github.com/HannJia/mobish/releases/tag/v1.3.0) - 2026-12-15
 
 - 写作台改稿逐段对照，段内只标出改动的字，可以只采纳勾选的几处。
 - 写作技能支持按书开关和按需使用，选中正文可按技能改写；拆书成果和提炼的写法能存为技能，技能可导出为 SKILL.md；新增内置技能「场景描写」「章末钩子」。
