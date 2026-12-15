@@ -22,12 +22,18 @@ async function main() {
   let downloads = 0
   const filename = 'mobish-1.0.3.exe'
   const metadata = { version: '1.0.3', files: [{ url: filename, size: payload.length, sha512 }] }
+  const manifestBytes = Buffer.from(JSON.stringify(metadata))
+  const stalledManifest = Buffer.from('{')
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  const signManifest = bytes => crypto.sign(null, bytes, privateKey).toString('base64') + '\n'
+  const signature = signManifest(manifestBytes)
+  const tamperedSignature = (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1)
   const officialYaml = [
     'version: 1.0.3', 'files:', '  - url: ' + filename, '    size: ' + payload.length,
     '    sha512: ' + sha512, "releaseDate: '2026-11-27T00:00:00Z'",
   ].join('\n')
   const officialScenarios = [
-    'official-check', 'official-manifest', 'official-download', 'official-lagging',
+    'official-check', 'official-manifest', 'official-download', 'official-lagging', 'official-signature',
     'official-manifest-redirect', 'official-installer-redirect', 'official-checksum', 'official-gitee', 'official-cancelled',
   ]
   const requests = []
@@ -39,13 +45,15 @@ async function main() {
     requests.push(request.url)
     const [, source, scenario, file] = request.url.split('/')
     if (source === 'official') {
-      if (file === 'latest.yml') {
-        if (scenario === 'official-manifest-redirect') {
+      if (scenario === 'missing-signature') { response.writeHead(503).end(); return }
+      if (file === 'latest.yml' || file === 'latest.yml.sig') {
+        if (file === 'latest.yml' && scenario === 'official-manifest-redirect') {
           response.writeHead(302, { Location: 'http://127.0.0.1:' + foreign.address().port + '/untrusted' }).end()
           return
         }
         const yaml = scenario === 'official-lagging' ? officialYaml.replace('version: 1.0.3', 'version: 1.0.2') : officialYaml
-        response.end(yaml)
+        const bytes = Buffer.from(yaml)
+        response.end(file === 'latest.yml.sig' ? signManifest(bytes) : bytes)
         return
       }
       if (file === filename) {
@@ -59,18 +67,25 @@ async function main() {
       }
     }
     if (['github', 'gitee'].includes(source)) {
+      if (file === 'latest.yml.sig') {
+        if (source === 'github' && scenario === 'missing-signature') { response.writeHead(404).end(); return }
+        if (source === 'github' && scenario === 'official-signature') response.end(tamperedSignature)
+        else if (source === 'github' && scenario === 'manifest-timeout') response.end(signManifest(stalledManifest))
+        else response.end(signature)
+        return
+      }
       if (file === 'latest.yml') {
         if (source === 'github' && ['manifest', 'official-manifest'].includes(scenario)) { response.writeHead(404).end(); return }
         if (source === 'github' && scenario === 'manifest-timeout') {
           response.writeHead(200)
-          response.write('{')
+          response.write(stalledManifest)
           return
         }
         if (source === 'gitee') {
           response.writeHead(302, { Location: '/mirror-manifest' }).end()
           return
         }
-        response.end(JSON.stringify(metadata))
+        response.end(manifestBytes)
         return
       }
       if (file === filename) {
@@ -95,10 +110,12 @@ async function main() {
         return
       }
     }
-    if (request.url === '/mirror-manifest') { response.end(JSON.stringify(metadata)); return }
-    if (request.url.startsWith('/latest.yml')) {
+    if (request.url === '/mirror-manifest') { response.end(manifestBytes); return }
+    if (request.url.startsWith('/latest.yml.sig')) {
+      response.end(signature)
+    } else if (request.url.startsWith('/latest.yml')) {
       response.setHeader('Content-Type', 'application/json')
-      response.end(JSON.stringify(metadata))
+      response.end(manifestBytes)
     } else if (request.url === `/${filename}`) {
       downloads++
       const bytes = corrupt ? Buffer.from(payload.toString().replace('NON_EXECUTABLE', 'BAD_EXECUTABLE')) : payload
@@ -147,7 +164,7 @@ async function main() {
       }
       console.log(`UPDATE_DOWNLOAD_SMOKE ${test}: passed`)
     }
-    const giteeScenarios = ['github', 'manifest', 'manifest-timeout', 'failed', 'checksum', 'size', 'stalled', 'redirect', 'both-fail', 'cancelled']
+    const giteeScenarios = ['github', 'manifest', 'manifest-timeout', 'failed', 'checksum', 'size', 'stalled', 'redirect', 'both-fail', 'cancelled', 'missing-signature']
     const fetchImpl = createElectronUpdateFetch(net)
     const testOrigin = new URL(url).origin
     const errors = {
@@ -160,9 +177,11 @@ async function main() {
       const release = { tag_name: 'v1.0.3', assets: [
         { name: filename, state: 'uploaded', size: payload.length },
         { name: 'latest.yml', state: 'uploaded', size: 200 },
+        { name: 'latest.yml.sig', state: 'uploaded', size: 88 },
       ] }
       const officialBase = url + 'official/' + scenario + '/'
       const isOfficial = officialScenarios.includes(scenario)
+      const missingSignature = scenario === 'missing-signature'
       const cancelled = ['cancelled', 'official-cancelled'].includes(scenario)
       const controller = createUpdateController({
         supported: true, autoCheck: false, currentVersion: '1.0.2',
@@ -171,11 +190,12 @@ async function main() {
           return release
         },
         officialBase,
-        fetchOfficial: isOfficial
+        fetchOfficial: isOfficial || missingSignature
           ? signal => fetchOfficialManifest(new URL('latest.yml', officialBase), signal, fetchImpl, testOrigin)
           : undefined,
         fetchGitee: !isOfficial || scenario === 'official-gitee' ? async (_signal, tag) => {
           assert.equal(tag, 'v1.0.3')
+          if (missingSignature) throw new Error('Gitee unavailable')
           return release
         } : undefined,
         getUpdater: () => updater,
@@ -188,7 +208,7 @@ async function main() {
             setFeedURL({ ...options, url: feedUrl })
           }
           return createUpdateTransport({ ...candidate, feedUrl }, {
-            testOrigin, metadataSignal: signal, manifestTimeoutMs: 500, stallTimeoutMs: 500, fetchImpl,
+            testOrigin, publicKey, metadataSignal: signal, manifestTimeoutMs: 500, stallTimeoutMs: 500, fetchImpl,
           })
         },
         verifyDownload: verifyDownloadedFile, publish: () => {},
@@ -199,7 +219,14 @@ async function main() {
       if (cancelled) startDownload = () => controller.cancel()
       const state = await controller.download()
       startDownload = undefined
-      if (cancelled || errors[scenario]) {
+      if (missingSignature) {
+        assert.equal(state.phase, 'available')
+        assert.equal(state.release.canDownload, false)
+        assert.equal(state.error, '更新清单签名缺失或无效，已停止自动更新。请到发布页手动下载。')
+        assert.ok(requests.includes('/github/missing-signature/latest.yml.sig'))
+        assert.ok(requests.includes('/official/missing-signature/latest.yml'))
+        assert.ok(!requests.some(request => request.endsWith('/' + filename)))
+      } else if (cancelled || errors[scenario]) {
         assert.equal(state.phase, cancelled ? 'idle' : 'error')
         if (errors[scenario]) assert.match(state.error, errors[scenario])
         assert.deepEqual(await fs.readdir(updater.downloadedUpdateHelper.cacheDirForPendingUpdate), [])
@@ -212,7 +239,7 @@ async function main() {
         assert.deepEqual(pending.sort(), [filename, 'update-info.json'].sort())
       }
       if (!isOfficial) {
-        if (scenario === 'github' || cancelled) assert.ok(!requests.some(url => url.startsWith('/gitee/')))
+        if (scenario === 'github' || cancelled || missingSignature) assert.ok(!requests.some(url => url.startsWith('/gitee/')))
         else assert.ok(requests.includes('/gitee/' + scenario + '/latest.yml'))
       }
       if (isOfficial) {

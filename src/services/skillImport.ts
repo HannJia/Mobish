@@ -2,6 +2,22 @@ import { SKILL_SEND_LIMIT } from '@/stores/config'
 
 export interface ParsedSkill { name: string; description: string; instructions: string }
 
+/** 单行纯文本直接写；可能被当成引号、块标记或跨行的值改用 | 块写法，保证 parseSkillMarkdown 读回原样。 */
+function frontmatterField(key: string, value: string): string {
+  const text = value.trim()
+  if (!/[\n\r]/.test(text) && !/^["'|>]/.test(text)) return key + ': ' + text
+  return key + ': |\n' + text.split(/\r?\n/).map(line => line ? '  ' + line : '').join('\n')
+}
+
+/** 导出成 SKILL.md：开头写名称和说明，正文是执行规则。 */
+export function skillToMarkdown(skill: ParsedSkill): string {
+  return ['---', frontmatterField('name', skill.name), frontmatterField('description', skill.description), '---', '', skill.instructions.trim(), ''].join('\n')
+}
+
+export function skillFileName(name: string): string {
+  return (name.trim() || '写作技能').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 80) + '.md'
+}
+
 export function parseSkillMarkdown(text: string, filename?: string): ParsedSkill {
   const lines = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n')
   const metadata = { name: '', description: '' }

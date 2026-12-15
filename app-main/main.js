@@ -1,5 +1,5 @@
 // Electron 主进程 - CommonJS 格式
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, net, powerMonitor, nativeImage, clipboard, Menu } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell, net, powerMonitor, nativeImage, clipboard, Menu } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const crypto = require('crypto')
@@ -12,10 +12,12 @@ const { createElectronUpdateFetch, createUpdateTransport, fetchReleaseJson, fetc
 const GITEE_STATIC_UPDATE_BASE = undefined
 const { createUpdateHandshake } = require('./updateHandshake.cjs')
 const { createCloudSessionStorage } = require('./cloudSession.cjs')
+const { createStorageSync } = require('./storageSync.cjs')
 const { createProjectKernelHandler, validateBackup } = require('./projectKernelRpc.cjs')
 const { approveWindowUnload } = require('./windowClose.cjs')
 const { createClipboardWriter } = require('./clipboard.cjs')
 const { createWebSearchProxy } = require('./webSearchProxy.cjs')
+const { createPdfRenderer } = require('./pdfExport.cjs')
 const { macMenuTemplate } = require('./macMenu.cjs')
 const { createMcpService, loadMcpSdk } = require('./mcpService.cjs')
 
@@ -1159,6 +1161,11 @@ ipcMain.handle('config:security-status', async (event) => {
   return { encryptionAvailable: safeStorage.isEncryptionAvailable() }
 })
 
+ipcMain.handle('export:pdf', async (event, html) => {
+  assertMainWindowSender(event)
+  return createPdfRenderer({ BrowserWindow, session, fs, tempDir: app.getPath('temp') })(html)
+})
+
 for (const method of ['read', 'write']) {
   ipcMain.handle(`cloud-session:${method}`, (event, value) => {
     assertUpdateSender(event)
@@ -1167,6 +1174,26 @@ for (const method of ['read', 'write']) {
     return method === 'read' ? storage.read() : storage.write(value)
   })
 }
+
+const storageSync = createStorageSync({
+  filename: path.join(app.getPath('userData'), 'storage-sync.json'),
+  safeStorage,
+})
+for (const [channel, method] of [
+  ['get-config', 'getConfig'], ['configure', 'configure'], ['clear-config', 'clearConfig'],
+  ['test', 'test'], ['manifest', 'manifest'], ['pull', 'pull'], ['push', 'push'],
+]) {
+  ipcMain.handle(`storage-sync:${channel}`, (event, ...args) => {
+    assertUpdateSender(event)
+    ensureUserDataDir()
+    return storageSync[method](...args)
+  })
+}
+ipcMain.on('storage-sync:cancel', (event, requestId) => {
+  if (!isMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame
+    || !isTrustedRendererUrl(event.senderFrame?.url)) return
+  storageSync.cancel(requestId)
+})
 
 // Agent 连接（MCP）：工具调用转给界面执行，界面用 mcp:result 回执。
 const mcpCalls = new Map()

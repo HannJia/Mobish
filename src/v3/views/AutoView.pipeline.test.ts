@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { useConfigStore } from '@/stores/config'
@@ -25,7 +26,7 @@ let wrapper: ReturnType<typeof mount> | undefined
 
 beforeEach(() => {
   localStorage.clear()
-  vi.stubGlobal('indexedDB', undefined)
+  stubBrowserDatabase()
   vi.clearAllMocks()
   pinia = createPinia()
   setActivePinia(pinia)

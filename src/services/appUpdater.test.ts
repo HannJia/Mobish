@@ -8,11 +8,16 @@ const { createUpdateController, parseOfficialManifest, parseRelease, validateMan
   OFFICIAL_UPDATE_BASE, OFFICIAL_DOWNLOAD_URL } = requireLocal('./updater.cjs')
 const { createUpdateTransport, fetchOfficialManifest } = requireLocal('./updateTransport.cjs')
 const { createUpdateHandshake } = requireLocal('./updateHandshake.cjs')
+const { ManifestSignatureError } = requireLocal('./updateSignature.cjs')
 const installer = 'mobish-1.0.3.exe'
 const giteeReleaseUrl = 'https://gitee.com/hannjia/Mobish/releases/tag/v1.0.3'
 function release() {
   return { tag_name: 'v1.0.3', body: '# 修复问题', published_at: '2026-09-13T08:00:00Z',
-    assets: [{ name: installer, state: 'uploaded', size: 300 }, { name: 'latest.yml', state: 'uploaded', size: 200 }] }
+    assets: [
+      { name: installer, state: 'uploaded', size: 300 },
+      { name: 'latest.yml', state: 'uploaded', size: 200 },
+      { name: 'latest.yml.sig', state: 'uploaded', size: 88 },
+    ] }
 }
 const manifest = () => ({ version: '1.0.3', files: [{ url: installer, size: 300, sha512: Buffer.alloc(64, 1).toString('base64') }] })
 const officialManifest = (version = '1.0.3') => 'version: ' + version + '\nreleaseDate: "2026-09-14T08:00:00Z"\n'
@@ -50,6 +55,11 @@ describe('GitHub release validation', () => {
   it('does not offer automatic downloads without both metadata and a matching installer', () => {
     expect(parseRelease({ ...release(), assets: release().assets.slice(0, 1) }, '1.0.2').canDownload).toBe(false)
     expect(parseRelease(release(), '1.0.2', 'arm64').canDownload).toBe(false)
+  })
+  it('does not offer automatic downloads without the manifest signature asset', () => {
+    const data = release()
+    const assets = data.assets.filter(asset => asset.name !== 'latest.yml.sig')
+    expect(parseRelease({ ...data, assets }, '1.0.2').canDownload).toBe(false)
   })
   it('pins the manifest version, payload name and checksum, excluding web installers and external URLs', () => {
     const info = parseRelease(release(), '1.0.2')
@@ -366,6 +376,20 @@ describe('official update fallback', () => {
     controller.dispose()
   })
 
+  it('reports a manifest signature error when all update sources fail', async () => {
+    const fetchOfficial = vi.fn(async () => officialManifest())
+    const fetchGitee = vi.fn(async () => { throw new Error('fetch failed') })
+    const { controller, updater } = setup({ fetchOfficial, fetchGitee })
+    updater.checkForUpdates.mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new ManifestSignatureError())
+    expect(await controller.check()).toMatchObject({
+      phase: 'available', release: { canDownload: false },
+      error: '更新清单签名缺失或无效，已停止自动更新。请到发布页手动下载。',
+    })
+    expect(fetchGitee).toHaveBeenCalledOnce()
+    controller.dispose()
+  })
+
   it('clears a failed GitHub download and verifies the same version from the official source', async () => {
     const fetchOfficial = vi.fn(async () => officialManifest())
     const verifyDownload = vi.fn(async () => undefined)
@@ -419,8 +443,10 @@ describe('official update fallback', () => {
     await expect(createUpdateTransport({
       source: 'official', feedUrl: OFFICIAL_UPDATE_BASE, staticOrigin: 'https://github.com',
     }, { fetchImpl }).request()).rejects.toThrow('不受信任')
-    expect(fetchImpl).toHaveBeenCalledTimes(2)
-    expect(fetchImpl).toHaveBeenLastCalledWith(url, expect.objectContaining({ redirect: 'manual' }))
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ redirect: 'manual' }))
+    expect(fetchImpl).toHaveBeenLastCalledWith(new URL('latest.yml.sig', OFFICIAL_UPDATE_BASE),
+      expect.objectContaining({ redirect: 'manual' }))
   })
 
   it('bounds official metadata reads', async () => {

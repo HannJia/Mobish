@@ -19,6 +19,8 @@ export function reviewOutputTokens(model: Pick<ModelConfig, 'baseUrl' | 'maxToke
 export async function requestCoveredContentReview(options: {
   source: string
   chapterIndex: number
+  /** 审校哪本书；按这本书的写作技能开关注入审校技能。 */
+  novelId?: string
   model: ModelConfig
   buildContext: (text: string) => ReviewContext
   ensureCurrent: () => void
@@ -36,7 +38,7 @@ export async function requestCoveredContentReview(options: {
 }): Promise<string> {
   const getBinding = (contexts = materializeReviewContexts(options.source, options.buildContext)) => buildAnalysisSourceVersionId(JSON.stringify({
     protocol: 'covered-review-v2', chapterIndex: options.chapterIndex, key: options.checkpointKey || '',
-    contexts, skill: getActivePinia() ? useConfigStore().getSkillPrompt('review') : '',
+    contexts, skill: getActivePinia() ? useConfigStore().getSkillPrompt('review', options.novelId) : '',
     model: { id: options.model.id, baseUrl: options.model.baseUrl, modelName: options.model.modelName,
       maxTokens: options.model.maxTokens, contextWindow: options.model.contextWindow, temperature: options.model.temperature, topP: options.model.topP },
   }))
@@ -61,7 +63,7 @@ export async function requestCoveredContentReview(options: {
     for (let attempt = 0; attempt < 2; attempt++) {
       let report = ''
       const result = await callAI({
-        model: options.model, skillTask: 'review', messages, stream: true, maxTokens: effectiveMaxTokens,
+        model: options.model, skillTask: 'review', novelId: options.novelId, messages, stream: true, maxTokens: effectiveMaxTokens,
         taskName: kind === 'global' ? '内容审查（全章关系复核）' : part.total > 1 ? `内容审查（分段 ${part.index + 1}/${part.total}）` : attempt ? '内容审查（重试）' : '内容审查',
         signal: options.signal, noAutomaticRetry: true, activityParentId: options.activityParentId,
         requestLifecycle: options.requestLifecycle, idleTimeoutMs: options.idleTimeoutMs,

@@ -8,6 +8,7 @@ import { useNovelStore } from '@/stores/novel'
 import { useConfigStore, type ModelConfig } from '@/stores/config'
 import * as aiService from '@/services/ai'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { revisionSegments } from '@/services/styleLearning'
 import type { useChapterSession } from './useChapterSession'
 import type { useChapterAi } from './useChapterAi'
 import type { ChapterWorkflow } from '../selectors/chapterWorkflow'
@@ -383,7 +384,7 @@ describe('V3 写作台原型交互', () => {
     await items[0].get('.style-quote').trigger('click')
     await items[0].findAll('button').find(item => item.text() === '改写此处')!.trigger('click')
     await flushPromises()
-    expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.any(String), { start: 1, end: 4 })
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.any(String), { start: 1, end: 4 }, undefined)
     await items[0].findAll('button').find(item => item.text().startsWith('本书忽略'))!.trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.style-panel > .style-list li')).toHaveLength(0)
@@ -616,9 +617,37 @@ describe('V3 写作台原型交互', () => {
     })
     await mountDesk()
     await button('换一版').trigger('click'); await flushPromises()
-    expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', expect.stringContaining('不同'), { start: 0, end: 2 })
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', expect.stringContaining('不同'), { start: 0, end: 2 }, undefined)
     expect(state.session.rejectRevision).toHaveBeenCalledWith('r1', 'rerolled')
     expect(state.session.content.value).toBe(original)
+  })
+  it('整章修订有多处改动时逐处勾选，只采纳勾选的，其余保留原文', async () => {
+    const original = state.session.content.value
+    const lines = original.split('\n')
+    const proposedLines = [...lines]
+    proposedLines[0] = lines[0].replace('灯还亮着', '灯已经灭了')
+    proposedLines[2] = lines[2].replace('他没有拆信', '他拆开了信')
+    const proposed = proposedLines.join('\n')
+    ;(state.session.pendingRevision as unknown as Ref<ChapterRevision | undefined>).value = { id: 'r1', novelId: state.session.novel.value!.id, chapterId: currentChapter.id,
+      baseContent: original, proposedContent: proposed, source: 'ai', status: 'pending', diff: '', reason: '整章润色', createdAt: '', updatedAt: '' }
+    await mountDesk()
+    await wrapper.findAll('[role="tab"]').find(item => item.text().includes('候选'))!.trigger('click')
+    const card = wrapper.get('.revision-card')
+    expect(card.text()).toContain('共 2 处改动')
+    expect(card.findAll('ins').map(item => item.text())).toEqual(['已经灭了', '拆开了'])
+    const boxes = card.findAll('input[type="checkbox"]')
+    expect(boxes).toHaveLength(2)
+    await boxes[1].setValue(false)
+    expect(card.text()).toContain('第 2 处：保留原文')
+    await button('采纳勾选的 1 处').trigger('click'); await flushPromises()
+    const [id, segment] = vi.mocked(state.session.acceptRevision).mock.calls[0]
+    expect(id).toBe('r1')
+    const row = state.session.pendingRevision.value!
+    const { start, end } = revisionSegments(row)
+    expect(row.proposedContent.slice(0, start) + segment + row.proposedContent.slice(end))
+      .toBe([proposedLines[0], ...lines.slice(1)].join('\n'))
+    await boxes[0].setValue(false)
+    expect(button('采纳勾选的 0 处').attributes('disabled')).toBeDefined()
   })
   it('修订候选多于一条时可以全部不用，确认期间新生成的候选不受影响', async () => {
     const original = state.session.content.value
@@ -664,8 +693,27 @@ describe('V3 写作台原型交互', () => {
     const polish = wrapper.get('[aria-label="选区 AI 操作"]').findAll('button').find(item => item.text() === '润色')!
     expect(polish.attributes('disabled')).toBeUndefined()
     await polish.trigger('click'); await flushPromises()
-    expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', '', { start: 0, end: 3 })
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('polish', '', { start: 0, end: 3 }, undefined)
     expect(wrapper.get('.desk-tabs button.on').text()).toBe('对话')
+  })
+  it('选区可按需技能改写：只列本书启用的按需技能，点选后连同技能一起生成候选', async () => {
+    const original = state.session.content.value
+    await mountDesk()
+    const select = async () => {
+      wrapper.getComponent(EditorDouble).vm.$emit('selection', { start: 0, end: 3, text: original.slice(0, 3), rect: { left: 100, right: 200, top: 220, bottom: 250 } })
+      await flushPromises()
+    }
+    await select()
+    const tools = () => wrapper.get('[aria-label="选区 AI 操作"]')
+    await tools().findAll('button').find(item => item.text() === '按技能改写')!.trigger('click')
+    const picks = wrapper.get('[aria-label="按技能改写"]').findAll('button')
+    expect(picks.map(item => item.text())).toEqual(['场景描写'])
+    await picks[0].trigger('click'); await flushPromises()
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.stringContaining('场景描写'), { start: 0, end: 3 }, ['builtin-scene-detail'])
+
+    useConfigStore().setBookSkill(state.session.novel.value!.id, 'builtin-scene-detail', false)
+    await select()
+    expect(tools().findAll('button').some(item => item.text() === '按技能改写')).toBe(false)
   })
   it('选区候选锚点在视口外时自动滚入可视区，窄屏隐藏页边时自动切到候选标签', async () => {
     const original = state.session.content.value

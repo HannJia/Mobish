@@ -152,6 +152,7 @@
     <form class="handoff-form" @submit.prevent="confirmHandoff">
       <label class="field">用途<select class="m-in" v-model="handoffKind" @change="changeHandoffKind"><option v-for="(label, kind) in HANDOFF_NAMES" :key="kind" :value="kind">{{ label }}</option></select></label>
       <label v-if="handoffKind === 'knowledge'" class="field">目标知识库<select class="m-in" v-model="targetId"><option value="">请选择</option><option v-for="base in knowledge.knowledgeBases" :key="base.id" :value="base.id">{{ base.name }}</option></select></label>
+      <label v-else-if="handoffKind === 'skill'" class="field">在哪些作品使用<select class="m-in" v-model="targetId"><option value="">所有作品</option><option v-for="novel in availableNovels" :key="novel.id" :value="novel.id">只在《{{ novel.title }}》</option></select></label>
       <label v-else-if="handoffKind === 'inspiration'" class="field">讨论<select class="m-in" v-model="targetId"><option value="">新对话</option><option v-for="session in sessions.sessions" :key="session.id" :value="session.id">{{ session.title }}</option></select></label>
       <template v-else>
         <label class="field">目标作品<select class="m-in" v-model="targetId" @change="targetChapterId = ''"><option value="">请选择</option><option v-for="novel in availableNovels" :key="novel.id" :value="novel.id">{{ novel.title }}</option></select></label>
@@ -159,8 +160,9 @@
           <option v-for="chapter in targetNovel?.chapters || []" :key="chapter.id" :value="chapter.id">第{{ chapter.chapterIndex + 1 }}章 · {{ chapter.title }}</option>
         </select></label>
       </template>
-      <label class="field">{{ handoffKind === 'codex' ? '在目标作品中的角色名' : '标题' }}<input class="m-in" v-model.trim="handoffTitle" maxlength="160" required></label>
-      <label class="field">{{ handoffKind === 'codex' ? '改写候选人物的背景、动机与关系' : '确认要采用的文字' }}<textarea class="m-in" v-model.trim="handoffText" rows="7" maxlength="10000" required /></label>
+      <label class="field">{{ handoffKind === 'codex' ? '在目标作品中的角色名' : handoffKind === 'skill' ? '技能名称' : '标题' }}<input class="m-in" v-model.trim="handoffTitle" :maxlength="handoffKind === 'skill' ? 80 : 160" required></label>
+      <label class="field">{{ handoffKind === 'codex' ? '改写候选人物的背景、动机与关系' : handoffKind === 'skill' ? '技能规则（写给模型看的要求）' : '确认要采用的文字' }}<textarea class="m-in" v-model.trim="handoffText" rows="7" maxlength="10000" required /></label>
+      <p v-if="handoffKind === 'skill'" class="m-muted m-tiny">保存后在设置的「写作技能」里，正文写作时会带上这些规则。只选一本作品时，其他作品不受影响。</p>
       <p v-if="handoffError" class="breakdown-error" role="alert">{{ handoffError }}</p>
       <div class="actions">
         <button v-if="suggesting" type="button" class="m-btn" @click="stopSuggestion">取消生成</button>
@@ -446,7 +448,7 @@ async function showEvidence(card: BreakdownCard, index: number, version = job.va
 function changeHandoffKind() {
   targetId.value = ''
   targetChapterId.value = ''
-  handoffTitle.value = handoffKind.value === 'codex' ? '' : handoffCards.value.map(card => card.title).join('、').slice(0, 160)
+  handoffTitle.value = handoffKind.value === 'codex' ? '' : handoffCards.value.map(card => card.title).join('、').slice(0, handoffKind.value === 'skill' ? 80 : 160)
   handoffText.value = breakdownHandoffDraft(handoffCards.value, handoffKind.value).slice(0, 10000)
 }
 function openHandoff() {
@@ -464,7 +466,7 @@ function stopSuggestion() {
 async function suggestHandoff() {
   const current = job.value
   const kind = handoffKind.value
-  if (!current || kind === 'knowledge' || kind === 'inspiration') return
+  if (!current || kind === 'knowledge' || kind === 'inspiration' || kind === 'skill') return
   if (kind !== 'codex' && !targetChapterId.value) {
     handoffError.value = '请选择目标章节。'
     return
@@ -499,12 +501,13 @@ function retryHandoff(receipt: BreakdownHandoff) {
 async function confirmHandoff() {
   if (!job.value || !source.value) return
   const kind = handoffKind.value
-  if (kind !== 'inspiration' && !targetId.value || (kind === 'plan' || kind === 'writing') && !targetChapterId.value) {
+  if (kind !== 'inspiration' && kind !== 'skill' && !targetId.value || (kind === 'plan' || kind === 'writing') && !targetChapterId.value) {
     handoffError.value = '请选择目标作品、知识库或章节。'
     return
   }
   const targetLabel = kind === 'inspiration' ? sessions.sessions.find(item => item.id === targetId.value)?.title || '新灵感对话'
     : kind === 'knowledge' ? knowledge.getKB(targetId.value)?.name || '知识库'
+      : kind === 'skill' ? (targetNovel.value ? '写作技能 · 《' + targetNovel.value.title + '》' : '写作技能 · 所有作品')
       : [targetNovel.value?.title, targetNovel.value?.chapters.find(chapter => chapter.id === targetChapterId.value)?.title].filter(Boolean).join(' / ')
   try {
     const receipt = await publishBreakdownHandoff(job.value, source.value, handoffCards.value, {

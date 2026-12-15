@@ -939,7 +939,7 @@ ${chapTexts}
 ]`,
     }]
 
-    const response = await callAI({ model: { ...model }, messages, signal: request.signal, noAutomaticRetry: true, skillTask: 'planning', stream: true, onChunk: (c) => {
+    const response = await callAI({ model: { ...model }, messages, signal: request.signal, noAutomaticRetry: true, skillTask: 'planning', novelId: bookId, stream: true, onChunk: (c) => {
       if (request.signal.aborted) return
       result += c
       editorRecovery.queue(scanSession, { state: 'partial', rawOutput: result, candidates: [] })

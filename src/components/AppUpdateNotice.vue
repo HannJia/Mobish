@@ -1,5 +1,13 @@
 <template>
-  <div v-if="store.showNotice && store.state.phase === 'downloaded'" class="update-ready-card" role="status" aria-live="polite">
+  <div v-if="store.showWebNotice" class="update-notice" role="status">
+    <span>发现新版本 · v{{ store.webVersion }}。等手头的内容保存好，刷新页面就能用上新版。</span>
+    <div class="notice-actions">
+      <button type="button" class="m-ibtn" title="稍后处理" aria-label="稍后处理" @click="store.dismissWebNotice">
+        <V3Icon name="x" />
+      </button>
+    </div>
+  </div>
+  <div v-else-if="store.showNotice && store.state.phase === 'downloaded'" class="update-ready-card" role="status" aria-live="polite">
     <strong>更新已准备好</strong>
     <p>v{{ store.state.release?.version }} 已下载，点击“安装并重启”应用新版。</p>
     <ReleaseNotes v-if="store.state.release?.notes" class="ready-notes" :notes="store.state.release.notes" />

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, reactive } from 'vue'
+import { computed, ref, reactive } from 'vue'
 import type { WritingSkill, WritingSkillTask } from '@/types/skill'
 import type { ParsedSkill } from '@/services/skillImport'
 import { createBuiltInSkills, upgradeSavedBuiltInSkill } from '@/data/skills'
@@ -7,6 +7,7 @@ import { normalizeAiWorkflowMode, type AiWorkflowMode } from '@/services/aiWorkf
 import type { ChatSearchProtocol } from '@/types/chat'
 import type { ChatSearchAdapter } from '@/services/modelProviders'
 import type { AiProtocol } from '@/services/aiProtocols'
+import { forgetRememberedSecrets, loadRememberedSecrets, rememberSecretsAvailable as hasWebSecretStorage, saveRememberedSecrets } from '@/services/webSecretStore'
 import { DEFAULT_WEB_SEARCH_SERVICE, WEB_SEARCH_PROVIDERS, type WebSearchServiceConfig } from '@/services/webSearchService'
 import { PROMPT_SECTION_MAX_LENGTH, normalizePromptOverrides, setPromptOverrides, type PromptOverrides, type PromptSectionId } from '@/services/promptSections'
 
@@ -67,6 +68,8 @@ export interface ConfigData {
   assignments: Partial<ModelAssignments>
   embedding?: Partial<EmbeddingConfig>
   skills?: WritingSkill[]
+  /** 单书对写作技能的开关：作品 id → 技能 id → 开或关。没记的技能跟随全局开关。只保存在本机，不参与云端配置同步。 */
+  bookSkills?: BookSkillSwitches
   aiWorkflowMode?: AiWorkflowMode
   pdfVisionEnabled?: boolean
   /** 独立联网搜索服务，只保存在本机，不参与云端配置同步。 */
@@ -75,7 +78,7 @@ export interface ConfigData {
   promptOverrides?: PromptOverrides
 }
 
-interface SessionSecrets {
+export interface SessionSecrets {
   models: Record<string, string>
   embedding: string
   webSearch?: string
@@ -83,7 +86,7 @@ interface SessionSecrets {
 
 export interface ConfigSecurityStatus {
   environment: 'electron' | 'browser'
-  storage: 'encrypted' | 'session-only' | 'local-development'
+  storage: 'encrypted' | 'session-only' | 'browser-remembered' | 'local-development'
   encryptionAvailable: boolean
 }
 
@@ -125,15 +128,18 @@ function readSessionSecrets(): SessionSecrets {
   }
 }
 
-function writeSessionSecrets(data: ConfigData) {
-  if (typeof sessionStorage === 'undefined') return
-  const secrets: SessionSecrets = {
+function collectSessionSecrets(data: ConfigData): SessionSecrets {
+  return {
     models: Object.fromEntries(data.models
       .filter(model => model.apiKey && !model.apiKey.startsWith('enc:'))
       .map(model => [model.id, model.apiKey])),
     embedding: data.embedding?.apiKey && !data.embedding.apiKey.startsWith('enc:') ? data.embedding.apiKey : '',
     webSearch: data.webSearchService?.apiKey && !data.webSearchService.apiKey.startsWith('enc:') ? data.webSearchService.apiKey : '',
   }
+}
+
+function writeSessionSecrets(secrets: SessionSecrets) {
+  if (typeof sessionStorage === 'undefined') return
   sessionStorage.setItem(SESSION_SECRET_KEY, JSON.stringify(secrets))
 }
 
@@ -146,13 +152,13 @@ function redactConfigSecrets(data: ConfigData): ConfigData {
   }
 }
 
-function mergeSessionSecrets(data: ConfigData): ConfigData {
+function mergeSessionSecrets(data: ConfigData, remembered: SessionSecrets | null = null): ConfigData {
   const secrets = readSessionSecrets()
   return {
     ...data,
-    models: data.models.map(model => ({ ...model, apiKey: secrets.models[model.id] || model.apiKey || '' })),
-    embedding: data.embedding ? { ...data.embedding, apiKey: secrets.embedding || data.embedding.apiKey || '' } : undefined,
-    webSearchService: data.webSearchService ? { ...data.webSearchService, apiKey: secrets.webSearch || data.webSearchService.apiKey || '' } : undefined,
+    models: data.models.map(model => ({ ...model, apiKey: secrets.models[model.id] || remembered?.models[model.id] || model.apiKey || '' })),
+    embedding: data.embedding ? { ...data.embedding, apiKey: secrets.embedding || remembered?.embedding || data.embedding.apiKey || '' } : undefined,
+    webSearchService: data.webSearchService ? { ...data.webSearchService, apiKey: secrets.webSearch || remembered?.webSearch || data.webSearchService.apiKey || '' } : undefined,
   }
 }
 
@@ -214,6 +220,18 @@ function normalizeWebSearchService(value: Partial<WebSearchServiceConfig> | unde
   return { provider, apiKey: typeof value?.apiKey === 'string' ? value.apiKey : '', baseUrl: typeof value?.baseUrl === 'string' ? value.baseUrl : '', count, freeFallback }
 }
 
+export type BookSkillSwitches = Record<string, Record<string, boolean>>
+function normalizeBookSkills(value: unknown): BookSkillSwitches {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: BookSkillSwitches = {}
+  for (const [novelId, switches] of Object.entries(value)) {
+    if (!switches || typeof switches !== 'object' || Array.isArray(switches)) continue
+    const kept = Object.fromEntries(Object.entries(switches).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'))
+    if (Object.keys(kept).length) result[novelId] = kept
+  }
+  return result
+}
+
 function mergeSkills(saved: WritingSkill[] | undefined): WritingSkill[] {
   const builtIns = createBuiltInSkills()
   const savedById = new Map((saved || []).map(skill => [skill.id, skill]))
@@ -239,6 +257,7 @@ export const useConfigStore = defineStore('config', () => {
   })
   const embedding = reactive<EmbeddingConfig>({ ...DEFAULT_EMBEDDING_CONFIG })
   const skills = ref<WritingSkill[]>(createBuiltInSkills())
+  const bookSkills = ref<BookSkillSwitches>({})
   const aiWorkflowMode = ref<AiWorkflowMode>('balanced')
   const pdfVisionEnabled = ref(false)
   const promptOverrides = ref<PromptOverrides>({})
@@ -248,6 +267,7 @@ export const useConfigStore = defineStore('config', () => {
     storage: isLocalDevelopment() ? 'local-development' : 'session-only',
     encryptionAvailable: false,
   })
+  const rememberSecretsAvailable = computed(() => !hasElectronConfig() && !isLocalDevelopment() && hasWebSecretStorage())
 
   // 当前是否已配置
   const isConfigured = ref(false)
@@ -311,6 +331,7 @@ export const useConfigStore = defineStore('config', () => {
     Object.assign(embedding, DEFAULT_EMBEDDING_CONFIG, data?.embedding || {})
     syncEmbeddingConnection()
     skills.value = mergeSkills(data?.skills)
+    bookSkills.value = normalizeBookSkills(data?.bookSkills)
     aiWorkflowMode.value = normalizeAiWorkflowMode(data?.aiWorkflowMode)
     pdfVisionEnabled.value = data?.pdfVisionEnabled === true
     Object.assign(webSearchService, normalizeWebSearchService(data?.webSearchService))
@@ -358,11 +379,16 @@ export const useConfigStore = defineStore('config', () => {
         }
       } else {
         const persisted = readLocalConfig()
-        if (persisted) {
-          if (!isLocalDevelopment() && containsPersistedSecrets(persisted)) throw new Error('网页版只能保存不含密钥的设置。')
-          data = mergeSessionSecrets(persisted)
+        if (isLocalDevelopment()) {
+          securityStatus.storage = 'local-development'
+          if (persisted) data = mergeSessionSecrets(persisted)
+        } else {
+          if (persisted && containsPersistedSecrets(persisted)) throw new Error('网页版只能保存不含密钥的设置。')
+          // 读不到本机记住的密钥（例如浏览器禁用了存储）时当作没记住，其他设置照常加载。
+          const remembered = hasWebSecretStorage() ? await loadRememberedSecrets().catch(() => null) : null
+          securityStatus.storage = remembered ? 'browser-remembered' : 'session-only'
+          if (persisted) data = mergeSessionSecrets(persisted, remembered)
         }
-        if (isLocalDevelopment()) securityStatus.storage = 'local-development'
       }
       applyConfig(data)
       lastPersistedJson = data ? JSON.stringify(exportConfig()) : undefined
@@ -383,6 +409,7 @@ export const useConfigStore = defineStore('config', () => {
       assignments: { ...assignments },
       embedding: { ...embedding },
       skills: JSON.parse(JSON.stringify(skills.value)),
+      bookSkills: JSON.parse(JSON.stringify(bookSkills.value)),
       aiWorkflowMode: aiWorkflowMode.value,
       pdfVisionEnabled: pdfVisionEnabled.value,
       webSearchService: { ...webSearchService },
@@ -397,15 +424,17 @@ export const useConfigStore = defineStore('config', () => {
         if (securityStatus.encryptionAvailable) {
           await window.electronAPI!.configWrite(JSON.stringify(await encryptConfig(data)))
         } else {
-          writeSessionSecrets(data)
+          writeSessionSecrets(collectSessionSecrets(data))
           await window.electronAPI!.configWrite(JSON.stringify(redactConfigSecrets(data)))
         }
         localStorage.removeItem(STORAGE_KEY)
       } else if (isLocalDevelopment()) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
       } else {
-        writeSessionSecrets(data)
+        const secrets = collectSessionSecrets(data)
+        writeSessionSecrets(secrets)
         localStorage.setItem(STORAGE_KEY, JSON.stringify(redactConfigSecrets(data)))
+        if (securityStatus.storage === 'browser-remembered') await saveRememberedSecrets(secrets)
       }
   }
 
@@ -419,6 +448,25 @@ export const useConfigStore = defineStore('config', () => {
     saveQueue = next.catch(() => undefined)
     await next
     isConfigured.value = models.value.some(model => model.kind !== 'embedding')
+  }
+
+  async function setRememberSecrets(enabled: boolean) {
+    if (hasElectronConfig() || isLocalDevelopment()) throw new Error('当前环境无法设置在此设备记住 API 密钥。')
+
+    const write = async () => {
+      const secrets = collectSessionSecrets(exportConfig())
+      if (enabled) {
+        await saveRememberedSecrets(secrets)
+        securityStatus.storage = 'browser-remembered'
+      } else {
+        writeSessionSecrets(secrets)
+        await forgetRememberedSecrets()
+        securityStatus.storage = 'session-only'
+      }
+    }
+    const next = saveQueue.then(write, write)
+    saveQueue = next.catch(() => undefined)
+    await next
   }
 
   async function flushPendingSaves(): Promise<void> {
@@ -438,6 +486,11 @@ export const useConfigStore = defineStore('config', () => {
     // 云端配置不含独立搜索服务，恢复时保留本机设置。
     if (candidate.webSearchService === undefined) candidate.webSearchService = { ...webSearchService }
     if (candidate.promptOverrides === undefined) candidate.promptOverrides = { ...promptOverrides.value }
+    if (candidate.bookSkills === undefined) candidate.bookSkills = JSON.parse(JSON.stringify(bookSkills.value))
+    for (const skill of candidate.skills || []) {
+      const local = skills.value.find(item => item.id === skill.id)
+      if (skill.onDemand === undefined && local?.onDemand !== undefined) skill.onDemand = local.onDemand
+    }
     for (const model of candidate.models) {
       const local = models.value.find(item => item.id === model.id && item.baseUrl === model.baseUrl && item.modelName === model.modelName)
       if (local?.apiProtocol && model.apiProtocol === undefined && model.kind !== 'embedding') model.apiProtocol = local.apiProtocol
@@ -658,12 +711,13 @@ export const useConfigStore = defineStore('config', () => {
     void saveConfig().catch(() => undefined)
   }
 
-  function addSkill(data: Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'source'>): WritingSkill {
+  function addSkill(data: Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'source'>
+    & Partial<Pick<WritingSkill, 'enabled' | 'onDemand'>>): WritingSkill {
     const now = new Date().toISOString()
     const skill: WritingSkill = {
+      enabled: true,
       ...data,
       id: Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
-      enabled: true,
       builtIn: false,
       createdAt: now,
       updatedAt: now,
@@ -677,7 +731,7 @@ export const useConfigStore = defineStore('config', () => {
     return addSkill({ ...parsed, task })
   }
 
-  function updateSkill(id: string, updates: Partial<Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'enabled' | 'source'>>) {
+  function updateSkill(id: string, updates: Partial<Pick<WritingSkill, 'name' | 'description' | 'task' | 'instructions' | 'enabled' | 'onDemand' | 'source'>>) {
     const skill = skills.value.find(item => item.id === id)
     if (!skill) return
     Object.assign(skill, updates)
@@ -689,12 +743,35 @@ export const useConfigStore = defineStore('config', () => {
     const skill = skills.value.find(item => item.id === id)
     if (!skill || skill.builtIn) return
     skills.value = skills.value.filter(item => item.id !== id)
+    for (const switches of Object.values(bookSkills.value)) delete switches[id]
     void saveConfig()
   }
 
-  function getSkillPrompt(task: Exclude<WritingSkillTask, 'all'>): string {
+  /** 这本书里技能是否生效：本书单独开关过的按本书，否则跟随全局开关。 */
+  function skillEnabledFor(skill: WritingSkill, novelId?: string): boolean {
+    return (novelId ? bookSkills.value[novelId]?.[skill.id] : undefined) ?? skill.enabled
+  }
+
+  /** 改本书的开关；和全局开关一致时不单独记，全局开关以后变化时本书跟着变。 */
+  function setBookSkill(novelId: string, skillId: string, enabled: boolean) {
+    const skill = skills.value.find(item => item.id === skillId)
+    if (!skill) return
+    const switches = { ...bookSkills.value[novelId] }
+    if (enabled === skill.enabled) delete switches[skillId]
+    else switches[skillId] = enabled
+    const next = { ...bookSkills.value }
+    if (Object.keys(switches).length) next[novelId] = switches
+    else delete next[novelId]
+    bookSkills.value = next
+    void saveConfig().catch(() => undefined)
+  }
+
+  /** picked：作者这次点选的按需技能，排在常驻技能前面，不受数量上限挤掉。 */
+  function getSkillPrompt(task: Exclude<WritingSkillTask, 'all'>, novelId?: string, picked: readonly string[] = []): string {
     const active = skills.value
-      .filter(skill => skill.enabled && (skill.task === task || skill.task === 'all'))
+      .filter(skill => skillEnabledFor(skill, novelId) && (skill.task === task || skill.task === 'all')
+        && (skill.onDemand ? picked.includes(skill.id) : true))
+      .sort((a, b) => Number(!!b.onDemand) - Number(!!a.onDemand))
       .slice(0, 12)
     if (active.length === 0) return ''
     return active
@@ -708,6 +785,9 @@ export const useConfigStore = defineStore('config', () => {
     assignments,
     embedding,
     skills,
+    bookSkills,
+    skillEnabledFor,
+    setBookSkill,
     aiWorkflowMode,
     pdfVisionEnabled,
     promptOverrides,
@@ -719,6 +799,8 @@ export const useConfigStore = defineStore('config', () => {
     isInitialized,
     loadConfig,
     saveConfig,
+    rememberSecretsAvailable,
+    setRememberSecrets,
     flushPendingSaves,
     exportConfig,
     importConfig,

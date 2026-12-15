@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from server.app import create_app, digest
+from server.app import VERSION, create_app, digest
 
 
 @pytest.fixture
@@ -42,6 +42,28 @@ def test_registration_requires_invite_and_no_role_escalation(env):
     assert result.status_code == 200
     assert result.json()["user"]["role"] == "user"
     assert client.post("/v1/auth/register", json={"username": "another", "password": "test-password-123", "invite": invite}).status_code == 403
+
+
+def test_health_reports_persistent_instance_id(tmp_path):
+    data_dir = tmp_path / "first"
+    with TestClient(create_app(data_dir)) as client:
+        response = client.get("/v1/health")
+    assert response.status_code == 200
+    health = response.json()
+    instance_id = health.pop("instanceId")
+    assert isinstance(instance_id, str) and len(instance_id) == 32
+    assert health == {
+        "ok": True, "version": VERSION, "protocol": 1,
+        "features": [
+            "inspiration", "change-password", "preferences-v1", "preferences-account-key-v1",
+            "knowledge-parts-v1", "email-account-v1", "web-session-v1", "session-management-v1",
+            "account-deletion-v1",
+        ],
+    }
+    with TestClient(create_app(data_dir)) as client:
+        assert client.get("/v1/health").json()["instanceId"] == instance_id
+    with TestClient(create_app(tmp_path / "second")) as client:
+        assert client.get("/v1/health").json()["instanceId"] != instance_id
 
 
 def test_unauthenticated_access_denied(env):

@@ -167,7 +167,7 @@ async function aiModifyOutline() {
     let result = ''
     const response = await callAI({
       model,
-      skillTask: 'planning',
+      skillTask: 'planning', novelId: owner,
       messages,
       stream: true,
       signal: controller.signal,

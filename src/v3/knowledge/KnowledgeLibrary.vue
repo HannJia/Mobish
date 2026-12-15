@@ -24,7 +24,8 @@
         <V3Input v-model:value="libraryQuery" class="kb-library-search" placeholder="搜索知识库、描述或条目..." clearable aria-label="搜索知识库" />
         <V3Select v-model:value="librarySort" class="kb-library-sort" :options="librarySortOptions" aria-label="知识库排序" />
       </div>
-      <div v-if="knowledgeBases.length === 0" class="empty-state paper-panel">
+      <KnowledgeRestoring />
+      <div v-if="knowledgeBases.length === 0 && !restoringCount" class="empty-state paper-panel">
         <img class="m-art empty-art" :src="libraryArt" alt="">
         <h3>还没有知识库</h3>
         <p>知识库可以存储世界观、人物、势力等设定信息，在 AI 写作时自动注入</p>
@@ -315,6 +316,8 @@ import { errorText } from '@/services/userFacingError'
 import type { KnowledgeVisibility } from '@/types/knowledge'
 import { canUseKnowledgeEntry } from '@/services/knowledgeVisibility'
 import KnowledgeCanonDraft from './KnowledgeCanonDraft.vue'
+import KnowledgeRestoring from './KnowledgeRestoring.vue'
+import { useCloudSyncStore } from '@/stores/cloudSync'
 import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from '@/v3/feedback'
@@ -441,6 +444,8 @@ watch(usedTags, tags => { if (!tags.includes(tagFilter.value)) tagFilter.value =
 
 watch(showImportModal, open => { if (!open) droppedFile.value = null })
 const onboarding = useOnboardingStore()
+// 新设备从云端恢复知识库时，书架还没有它，不要显示「还没有知识库」。
+const restoringCount = computed(() => useCloudSyncStore().restoringLibraries.length)
 const kbBeacons = computed(() => {
   const candidates: GuideBeaconId[] = []
   if (!selectedKBId.value && knowledgeBases.value.length === 0) candidates.push('kb.create')

@@ -3,7 +3,7 @@
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 > [!NOTE]
-> **Status:** SignPath Foundation onboarding is in progress for **墨笔生花 (mobish)**. Releases up to `1.1.8` are unsigned; Windows installers will be signed through SignPath Foundation starting from the first release published after approval.
+> **Status:** Code signing via SignPath Foundation is currently paused (the initial application was declined because the repository is still new; we plan to revisit once the project gains more GitHub stars and community adoption). Current releases are unsigned; verify downloads using the SHA-256 checksums published alongside each release.
 
 ---
 

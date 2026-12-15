@@ -198,8 +198,9 @@ button:focus-visible, a:focus-visible, [tabindex="0"]:focus-visible {
   }
 }
 
+/* 不保留终态：留着 transform 会让页面里 fixed 定位的弹窗改为相对页面居中、超出窗口。 */
 .fade-in {
-  animation: fadeIn 0.4s ease forwards;
+  animation: fadeIn 0.4s ease;
 }
 
 /* 标签样式 */

@@ -12,6 +12,8 @@ export interface StyleMaterial {
   text: string
   /** 每段的出处（与 text 的段落一一对应）；作者改过段落后对不上就只用素材名 */
   origins?: string[]
+  /** 出处前缀，例如「《雾港》第 3 章」；素材名里已列了段号时用它，避免写成「段 2、5 · 第 5 段」 */
+  place?: string
   link?: { novelId: string; chapterId: string }
 }
 
@@ -145,7 +147,7 @@ export function parseArchiveStyle(content: string, fragments: ReturnType<typeof 
     seen.add(key)
     const material = materials[fragment - 1]
     const origins = material?.origins && material.origins.length === fragments[fragment - 1].paragraphs.length ? material.origins : undefined
-    const origin = material ? clip(`${material.label} · ${origins?.[paragraph - 1] || `第 ${paragraph} 段`}`, 120) : ''
+    const origin = material ? clip(`${origins && material.place ? material.place : material.label} · ${origins?.[paragraph - 1] || `第 ${paragraph} 段`}`, 120) : ''
     return [{ fragment, paragraph, note: clip(note, 80), excerpt: [...match.text].slice(0, source === 'own' ? 150 : 60).join(''),
       ...(origin ? { origin } : {}), ...(source === 'own' && material?.link ? { link: { ...material.link } } : {}) }]
   }).slice(0, 6)
@@ -178,11 +180,12 @@ export function compareStyleStats(chapter: StyleStats, profile: StyleStats): Sty
     const floor = unit === '%' ? 5 : unit === '个' ? 0.3 : 1
     const ratio = (mine - target) / Math.max(Math.abs(target), floor)
     const off = Math.abs(ratio) >= 0.2
-    // 档案里这一项几乎为零时，百分比没有意义（0 对 0.1 也会算出几成），改说差了多少。
+    // 占比一律说差几个百分点（「短句占比偏少 100%」容易看错）；档案里这一项几乎为零时，
+    // 百分比也没有意义（0 对 0.1 也会算出几成），同样改说差了多少。
     const gap = Math.round(Math.abs(mine - target) * 10) / 10
-    const amount = Math.abs(target) < floor
-      ? (unit === '个' ? `每百字差 ${gap} 个` : unit === '%' ? `差 ${gap} 个百分点` : `差 ${gap} 字`)
-      : `${Math.round(Math.abs(ratio) * 100)}%`
+    const amount = unit === '%' ? `${gap} 个百分点`
+      : Math.abs(target) < floor ? (unit === '个' ? `每百字差 ${gap} 个` : `${gap} 字`)
+        : `${Math.round(Math.abs(ratio) * 100)}%`
     return { label, chapter: mine, profile: target, unit, off,
       verdict: off ? `${ratio > 0 ? more : less} ${amount}` : '接近' }
   })

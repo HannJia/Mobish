@@ -1,6 +1,6 @@
 {
   "name": "ai-novel-writer",
-  "version": "1.2.10",
+  "version": "1.3.0",
   "description": "墨笔生花 mobish，本地优先的 AI 长篇小说写作软件，支持作者主笔、AI 协作、知识库与长篇记忆",
   "author": "HannJia",
   "license": "MIT",
@@ -34,6 +34,8 @@
     "test:electron": "node scripts/electron-smoke.js",
     "test:electron:packaged": "node scripts/electron-smoke.js --packaged",
     "test:update-download": "node scripts/update-download-smoke.cjs",
+    "build:web": "npm run prepare:ocr && vue-tsc --noEmit && vite build --mode web",
+    "preview:web": "vite preview --mode web --port 4333 --strictPort",
     "build:renderer": "vue-tsc --noEmit && vite build",
     "pack": "npm run build:renderer && electron-builder --dir",
     "build": "vue-tsc && vite build && electron-builder",

@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { loadAllNovelsFromDb, saveNovelToDb } from '@/services/db/novels'
 import type { DataPanelChange, Novel } from '@/types/novel'
 import { getLastTransactionStats } from '@/services/database'
@@ -7,7 +8,9 @@ import { splitReviewChunks } from '@/services/chapterReviewCheckpoint'
 
 const memory = new Map<string, string>()
 
+afterAll(() => vi.unstubAllGlobals())
 beforeAll(() => {
+  stubBrowserDatabase()
   Object.defineProperty(globalThis, 'window', { value: { electronAPI: undefined }, configurable: true })
   Object.defineProperty(globalThis, 'localStorage', {
     value: {

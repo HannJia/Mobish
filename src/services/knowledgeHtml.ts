@@ -1,10 +1,12 @@
-// 把另存为网页（.html / .htm）的资料转成带标题的 Markdown 文本。
+// 把另存为网页（.html / .htm）的资料、或从网页复制后粘贴进来的内容，转成带标题的 Markdown 文本。
 // 只读取正文：去掉脚本、样式、导航等；不加载任何图片、链接或外部资源（DOMParser 解析出的文档不会发请求）。
 
 import { decodeTextBytes } from './textBytes'
 
-const DROP = 'script,style,noscript,template,iframe,object,embed,svg,canvas,nav,header,footer,aside,form,button,select,input,textarea,link,meta'
-const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'BLOCKQUOTE', 'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD', 'ADDRESS', 'CENTER'])
+const DROP_ALWAYS = 'script,style,noscript,template,iframe,object,embed,svg,canvas,button,select,input,textarea,link,meta'
+const DROP_PAGE = DROP_ALWAYS + ',nav,header,footer,aside,form'
+// 页眉、导航等在整页导入时已去掉；粘贴的选区里保留，按普通块处理。
+const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'BLOCKQUOTE', 'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD', 'ADDRESS', 'CENTER', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'FORM'])
 
 /** 按网页声明的编码解码；没有声明且不是有效 UTF-8 时按 GB18030（兼容 GBK、GB2312）解码。 */
 export function decodeHtmlBytes(bytes: ArrayBuffer): string {
@@ -64,13 +66,16 @@ function blocks(node: Element, out: string[]): void {
   }
 }
 
-export function htmlToKnowledgeText(html: string): string {
+/**
+ * fragment：从网页复制的选区。作者自己框选的内容整段保留（不只取 article，也不去掉页眉、导航），只去掉脚本、样式和表单控件。
+ */
+export function htmlToKnowledgeText(html: string, options: { fragment?: boolean } = {}): string {
   const document = new DOMParser().parseFromString(html, 'text/html')
-  document.querySelectorAll(DROP).forEach(element => element.remove())
-  const root = document.querySelector('article') || document.querySelector('main') || document.body
+  document.querySelectorAll(options.fragment ? DROP_ALWAYS : DROP_PAGE).forEach(element => element.remove())
+  const root = options.fragment ? document.body : document.querySelector('article') || document.querySelector('main') || document.body
   if (!root) return ''
   const out: string[] = []
-  const title = clean(document.title || '')
+  const title = options.fragment ? '' : clean(document.title || '')
   blocks(root, out)
   if (title && !out.some(line => /^#\s/.test(line))) out.unshift(`# ${title}`)
   return out.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()

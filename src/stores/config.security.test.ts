@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { forgetRememberedSecrets } from '@/services/webSecretStore'
 import { useConfigStore } from './config'
 
 function storage() {
@@ -109,6 +110,149 @@ describe('模型密钥存储', () => {
     expect(store.models).toEqual([])
     expect(local.getItem('mojian-v3-config')).toBe(original)
     expect(session.getItem('mojian-v3-session-secrets')).toBeNull()
+  })
+})
+
+describe('remembering browser API keys', () => {
+  beforeEach(() => setBrowserLocation('app.mobish.cn'))
+  afterEach(forgetRememberedSecrets)
+
+  const modelConfig = {
+    name: 'Test model', baseUrl: 'https://example.test', apiKey: 'test-model-secret', modelName: 'test-model',
+    maxTokens: 4096, temperature: 0.7, topP: 0.9,
+  }
+
+  async function reloadConfig(clearSession = true) {
+    if (clearSession) session.clear()
+    setActivePinia(createPinia())
+    const store = useConfigStore()
+    expect(await store.loadConfig()).toBe(true)
+    return store
+  }
+
+  async function accessRecords<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('mobish-secrets', 1)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const transaction = db.transaction('secrets', mode)
+        const request = action(transaction.objectStore('secrets'))
+        transaction.oncomplete = () => resolve(request.result)
+        transaction.onabort = () => reject(transaction.error)
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  it('does not remember keys by default', async () => {
+    const store = useConfigStore()
+    expect(store.rememberSecretsAvailable).toBe(true)
+    store.addModel(modelConfig)
+    await store.saveConfig()
+
+    const restored = await reloadConfig()
+    expect(restored.models[0].apiKey).toBe('')
+    expect(restored.securityStatus.storage).toBe('session-only')
+  })
+
+  it('restores all three kinds of keys from encrypted storage and prefers session keys', async () => {
+    const store = useConfigStore()
+    const model = store.addModel(modelConfig)
+    store.addModel({ ...modelConfig, kind: 'embedding', apiKey: 'test-embedding-secret' })
+    await store.setWebSearchService({ ...store.webSearchService, apiKey: 'test-search-secret' })
+    await store.setRememberSecrets(true)
+
+    const records = await accessRecords('readonly', objectStore => objectStore.getAll())
+    expect(records).toHaveLength(1)
+    const [{ key, ciphertext }] = records
+    expect(key.extractable).toBe(false)
+    expect(key.algorithm).toMatchObject({ name: 'AES-GCM', length: 256 })
+    expect(key.usages).toEqual(['encrypt', 'decrypt'])
+    expect(ciphertext.iv).toHaveLength(12)
+    expect(ciphertext.data).toBeInstanceOf(ArrayBuffer)
+    for (const secret of [modelConfig.apiKey, 'test-embedding-secret', 'test-search-secret']) {
+      expect(local.getItem('mojian-v3-config')).not.toContain(secret)
+      expect(JSON.stringify(records)).not.toContain(secret)
+      expect(new TextDecoder().decode(ciphertext.data)).not.toContain(secret)
+    }
+
+    const restored = await reloadConfig()
+    expect(restored.models[0].apiKey).toBe(modelConfig.apiKey)
+    expect(restored.embedding.apiKey).toBe('test-embedding-secret')
+    expect(restored.webSearchService.apiKey).toBe('test-search-secret')
+    expect(restored.securityStatus.storage).toBe('browser-remembered')
+
+    session.setItem('mojian-v3-session-secrets', JSON.stringify({ models: { [model.id]: 'test-session-override' } }))
+    const withSession = await reloadConfig(false)
+    expect(withSession.models[0].apiKey).toBe('test-session-override')
+    expect(withSession.embedding.apiKey).toBe('test-embedding-secret')
+    expect(withSession.webSearchService.apiKey).toBe('test-search-secret')
+  })
+
+  it('updates remembered keys on save', async () => {
+    const store = useConfigStore()
+    store.addModel(modelConfig)
+    await store.setRememberSecrets(true)
+    store.models[0].apiKey = 'test-updated-secret'
+    await store.saveConfig()
+
+    const restored = await reloadConfig()
+    expect(restored.models[0].apiKey).toBe('test-updated-secret')
+    expect(restored.securityStatus.storage).toBe('browser-remembered')
+  })
+
+  it('deletes the remembered record while keeping keys in the current session', async () => {
+    const store = useConfigStore()
+    store.addModel(modelConfig)
+    await store.setRememberSecrets(true)
+
+    const remembered = await reloadConfig()
+    await remembered.setRememberSecrets(false)
+    expect(remembered.models[0].apiKey).toBe(modelConfig.apiKey)
+    expect(remembered.securityStatus.storage).toBe('session-only')
+    expect(await accessRecords('readonly', objectStore => objectStore.count())).toBe(0)
+
+    const sameSession = await reloadConfig(false)
+    expect(sameSession.models[0].apiKey).toBe(modelConfig.apiKey)
+    const newSession = await reloadConfig()
+    expect(newSession.models[0].apiKey).toBe('')
+    expect(newSession.securityStatus.storage).toBe('session-only')
+  })
+
+  it('clears an undecryptable record and still loads the redacted configuration', async () => {
+    const store = useConfigStore()
+    store.addModel(modelConfig)
+    await store.setRememberSecrets(true)
+    const saved = await accessRecords('readonly', objectStore => objectStore.get('current'))
+    await accessRecords('readwrite', objectStore => objectStore.put({
+      ...saved, ciphertext: { ...saved.ciphertext, data: new ArrayBuffer(0) },
+    }, 'current'))
+
+    const restored = await reloadConfig()
+    expect(restored.models[0]).toMatchObject({ modelName: 'test-model', apiKey: '' })
+    expect(restored.securityStatus.storage).toBe('session-only')
+    expect(await accessRecords('readonly', objectStore => objectStore.count())).toBe(0)
+  })
+
+  it.each([true, false])('rejects changing remember mode outside deployed browsers (enabled=%s)', async enabled => {
+    setBrowserLocation('localhost')
+    const development = useConfigStore()
+    expect(development.rememberSecretsAvailable).toBe(false)
+    await expect(development.setRememberSecrets(enabled)).rejects.toThrow()
+    expect(development.securityStatus.storage).toBe('local-development')
+
+    setBrowserLocation('app.mobish.cn')
+    Object.assign(window, { electronAPI: { configRead: async () => null, configWrite: async () => {} } })
+    setActivePinia(createPinia())
+    const electron = useConfigStore()
+    expect(await electron.loadConfig()).toBe(true)
+    expect(electron.rememberSecretsAvailable).toBe(false)
+    await expect(electron.setRememberSecrets(enabled)).rejects.toThrow()
+    expect(electron.securityStatus).toMatchObject({ environment: 'electron', storage: 'session-only' })
   })
 })
 

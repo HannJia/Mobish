@@ -3,6 +3,7 @@ node_modules/
 .electron-cache/
 MoJian.electron-cache/
 dist/
+dist-web/
 dist-electron/
 release/
 *.local

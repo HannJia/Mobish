@@ -5,6 +5,7 @@ const { basename } = require('node:path')
 const { Readable, Transform } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 const { CancellationError } = require('builder-util-runtime')
+const { UPDATE_PUBLIC_KEY, verifyManifestSignature, ManifestSignatureError } = require('./updateSignature.cjs')
 
 const githubOrigins = ['https://api.github.com', 'https://github.com',
   'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com']
@@ -42,7 +43,7 @@ function createElectronUpdateFetch(net) {
   })
 }
 
-async function requestUpdate(url, { origins, signal, fetchImpl, headers }) {
+async function requestUpdate(url, { origins, signal, fetchImpl, headers, signature = false }) {
   let target = new URL(url)
   for (let redirects = 0; redirects <= 5; redirects++) {
     if (!origins.includes(target.origin) || target.username || target.password) {
@@ -53,6 +54,7 @@ async function requestUpdate(url, { origins, signal, fetchImpl, headers }) {
     await response.body?.cancel()
     const location = response.headers.get('location')
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
+      if (signature) throw new ManifestSignatureError()
       throw new Error(`更新服务暂不可用（${response.status}），请稍后重试。`)
     }
     target = new URL(location, target)
@@ -68,23 +70,25 @@ async function readMetadata(response) {
     if (size > maxMetadataBytes) throw new Error('更新服务返回的数据过大。')
     chunks.push(chunk)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks)
 }
 
 async function fetchReleaseJson(url, source, signal, fetchImpl = fetch) {
-  return JSON.parse(await readMetadata(await requestUpdate(url, {
+  const bytes = await readMetadata(await requestUpdate(url, {
     origins: source === 'gitee' ? giteeOrigins : githubOrigins, signal, fetchImpl,
     headers: { Accept: source === 'gitee' ? 'application/json' : 'application/vnd.github+json' },
-  })))
+  }))
+  return JSON.parse(bytes.toString('utf8'))
 }
 
 async function fetchOfficialManifest(url, signal, fetchImpl = fetch, testOrigin) {
   const origins = testOrigin ? [...officialOrigins, testOrigin] : officialOrigins
-  return readMetadata(await requestUpdate(url, { origins, signal, fetchImpl }))
+  const bytes = await readMetadata(await requestUpdate(url, { origins, signal, fetchImpl }))
+  return bytes.toString('utf8')
 }
 
 function createUpdateTransport(release, { fetchImpl = fetch, testOrigin, metadataSignal,
-  manifestTimeoutMs = 15000, stallTimeoutMs = 30000 } = {}) {
+  publicKey = UPDATE_PUBLIC_KEY, manifestTimeoutMs = 15000, stallTimeoutMs = 30000 } = {}) {
   const origins = release.source === 'official' ? [...officialOrigins]
     : [...(release.source === 'gitee' ? giteeOrigins : githubOrigins)]
   if (release.source !== 'official' && release.staticOrigin) origins.push(release.staticOrigin)
@@ -96,7 +100,15 @@ function createUpdateTransport(release, { fetchImpl = fetch, testOrigin, metadat
     async request() {
       const timeout = AbortSignal.timeout(manifestTimeoutMs)
       const signal = metadataSignal ? AbortSignal.any([timeout, metadataSignal]) : timeout
-      return readMetadata(await requestUpdate(new URL('latest.yml', release.feedUrl), { origins, signal, fetchImpl }))
+      const options = { origins, signal, fetchImpl }
+      const [manifest, signature] = await Promise.allSettled([
+        requestUpdate(new URL('latest.yml', release.feedUrl), options).then(readMetadata),
+        requestUpdate(new URL('latest.yml.sig', release.feedUrl), { ...options, signature: true }).then(readMetadata),
+      ])
+      if (signature.status === 'rejected') throw signature.reason
+      if (manifest.status === 'rejected') throw manifest.reason
+      verifyManifestSignature(manifest.value, signature.value.toString('utf8'), publicKey)
+      return manifest.value.toString('utf8')
     },
     async download(url, destination, { cancellationToken, onProgress }) {
       if (!expected || url.href !== new URL(release.installer, release.feedUrl).href) {

@@ -34,7 +34,8 @@
       <p v-if="hasUnsavedChanges" class="settings-draft-note" role="status">有未保存的模型或技能草稿。切换条目或分区会暂存，离开设置前请保存。</p>
       <AgentConnectionPanel v-if="activeTab === 'agent'" />
       <section v-show="activeTab === 'cloud'" class="settings-section cloud-settings-section">
-        <CloudSyncPanel v-if="CLOUD_SYNC_AVAILABLE" />
+        <CloudSyncPanel v-if="CLOUD_SYNC_AVAILABLE || selfHostedSyncAvailable" />
+        <BrowserStoragePanel v-if="IS_WEB_BUILD" />
         <ProjectHistoryPanel />
       </section>
       <!-- 模型配置 -->
@@ -144,6 +145,7 @@
           {{ activeProvider.label }}：{{ activeProvider.searchNote }}
           <a :href="activeProvider.consoleUrl" target="_blank" rel="noopener noreferrer">{{ activeProvider.region === 'local' ? '前往官网下载' : '申请 API 密钥' }}</a>
         </p>
+        <p v-if="modelForm.kind !== 'embedding' && webChatBlocked(modelForm.baseUrl)" class="model-discovery-hint provider-web-note" role="note">{{ WEB_CHAT_BLOCKED }}</p>
         <p v-if="activeProvider?.signupUrl" class="model-discovery-hint">
           还没有账号？<a :href="activeProvider.signupUrl" target="_blank" rel="noopener noreferrer">注册{{ activeProvider.label.replace(/（.*$/, '') }}</a>。{{ activeProvider.signupNote }}
         </p>
@@ -362,6 +364,15 @@
         <p v-else-if="configStore.securityStatus.storage === 'local-development'" class="security-status">
           API 密钥保存在当前浏览器的本地配置中；桌面版使用操作系统加密保存。{{ CLOUD_SYNC_AVAILABLE ? '如需跨设备同步，可在"云端配置"中单独开启。' : '' }}
         </p>
+        <div v-else-if="configStore.rememberSecretsAvailable" class="setting-inline-toggle remember-keys">
+          <div>
+            <strong>在这台设备记住 API 密钥</strong>
+            <p class="section-desc">{{ rememberedKeys
+              ? '已加密保存在这个浏览器里，下次打开不用重填；关掉会清除这台设备上保存的密钥。'
+              : '默认不记住，关闭浏览器标签后要重新填写；打开后密钥会加密保存在这个浏览器里。' }}公用电脑不要打开。</p>
+          </div>
+          <V3Switch :value="rememberedKeys" aria-label="在这台设备记住 API 密钥" :disabled="rememberBusy" @update:value="setRememberKeys" />
+        </div>
         <p v-else class="security-status">
           当前环境无法加密保存 API 密钥，关闭应用或浏览器标签后需要重新填写。
         </p>
@@ -405,7 +416,7 @@
         <div class="section-header">
           <div>
             <h2 class="section-title">写作技能</h2>
-            <p class="section-desc section-desc-inline">按任务自动注入的可复用写作规则</p>
+            <p class="section-desc section-desc-inline">可复用的写作规则：常驻技能随对应任务自动带上，按需技能在选中正文后点「按技能改写」使用。这里的开关对所有作品生效，单本书可以在写作台的「写作技能」里另设。</p>
           </div>
           <div class="skill-head-actions">
             <label class="m-btn"><V3Icon name="file" size="s" />导入 SKILL.md<input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden @change="importSkillFile"></label>
@@ -425,13 +436,16 @@
                 <span v-if="dirtySkillKeys.has(skill.id)" class="draft-badge">未保存</span>
                 <span class="m-tag" :class="skill.builtIn ? 'dai' : 'line'">{{ skill.builtIn ? '内置' : '自定义' }}</span>
                 <span class="m-tag">{{ skillTaskLabel(skill.task) }}</span>
+                <span v-if="skill.onDemand" class="m-tag line">按需</span>
               </div>
               <p>{{ skill.description }}</p>
+              <p v-if="bookOverrides(skill.id)" class="skill-origin">有 {{ bookOverrides(skill.id) }} 本作品单独设置了开关</p>
               <p v-if="skill.source" class="skill-origin">来自 {{ skill.source.origin.replace(/^https:\/\//, '') }}
                 <button v-if="skill.source.origin.startsWith('https://github.com/')" type="button" class="m-link" @click.stop="openRepoImport(skill.source.origin)">检查更新</button></p>
             </div>
             <div class="model-actions" @click.stop>
               <button type="button" class="m-ibtn" :title="`查看和编辑${skill.name}`" :aria-label="`查看和编辑${skill.name}`" @click="openSkillModal(skill)"><V3Icon name="edit" size="s" /></button>
+              <button type="button" class="m-btn xs ghost" :title="`把${skill.name}导出为 .md 文件`" :aria-label="`导出${skill.name}`" @click="exportSkill(skill)">导出</button>
               <button v-if="!skill.builtIn" type="button" class="m-btn xs ghost danger-text" @click="handleDeleteSkill(skill.id)">删除</button>
             </div>
           </div>
@@ -443,6 +457,10 @@
         </V3Field>
         <V3Field label="适用任务">
           <V3Select v-model:value="skillForm.task" :options="skillTaskOptions" />
+        </V3Field>
+        <V3Field label="使用方式">
+          <V3Select v-model:value="skillForm.usage" :options="skillUsageOptions" />
+          <span class="m-muted m-tiny">{{ skillForm.usage === 'onDemand' ? '只在你选中正文、点「按技能改写」时使用，平时不随请求发送。' : '开启后，对应任务的每次请求都会带上这项技能。' }}</span>
         </V3Field>
         <V3Field label="简要说明">
           <V3Input v-model:value="skillForm.description" placeholder="说明这个技能解决什么问题" />
@@ -495,7 +513,7 @@
         <div class="about-brand"><span class="seal">墨</span><div><h3>墨笔生花</h3><p class="about-version">版本 v{{ appVersion }}</p></div></div>
         <p class="about-desc">本地优先的 AI 长篇小说写作工具。创作内容保存在本机{{ CLOUD_SYNC_AVAILABLE ? '，可按需开启云同步' : '' }}。</p>
         <div class="about-features"><article><span><V3Icon name="pen" size="l" /></span><div><h4>作者主笔</h4><p>尊重创作意图，随时编辑故事与正文。</p></div></article><article><span><V3Icon name="spark" size="l" /></span><div><h4>AI 辅助</h4><p>为构思、写作与审查提供支持。</p></div></article><article><span><V3Icon name="book" size="l" /></span><div><h4>知识库与剧情记忆</h4><p>整理人物、世界观和情节，让长篇创作更连贯。</p></div></article></div>
-        <section class="about-update" aria-labelledby="about-update-title"><h3 id="about-update-title" class="about-help-title">软件更新</h3><AppUpdatePanel /></section>
+        <section v-if="!IS_WEB_BUILD" class="about-update" aria-labelledby="about-update-title"><h3 id="about-update-title" class="about-help-title">软件更新</h3><AppUpdatePanel /></section>
         <details class="font-licenses">
           <summary>内置字体与许可</summary>
           <p class="font-license-note">HarmonyOS Sans SC 未随应用分发，界面使用 Noto Sans SC 替代；不分发微软系统字体。</p>
@@ -544,7 +562,8 @@
           </div>
         </div>
         <div class="about-diagnostics">
-          <div><strong>反馈问题时附上诊断信息</strong><small>包含版本、系统、作品和知识库数量、模型配置概况；不含作品内容、知识库内容、文件路径、API 密钥和接口地址。</small></div>
+          <div><strong>反馈问题时附上诊断信息</strong><small>包含版本和构建信息、系统、作品和知识库数量、数据体检结果、模型配置概况；不含作品内容、知识库内容、文件路径、API 密钥和接口地址。</small>
+            <label class="m-check about-diagnostics-errors"><input v-model="includeRecentErrors" type="checkbox" data-include-errors :disabled="!recentErrors.length">附带本次运行的最近错误（{{ recentErrors.length }} 条，只留错误类型和前几行，已去掉路径和地址）</label></div>
           <div class="about-diagnostics-actions">
             <button type="button" class="m-btn sm" data-copy-diagnostics @click="copyDiagnostics">复制诊断信息</button>
             <button type="button" class="m-btn sm ghost" @click="saveDiagnostics">保存诊断包（.json）</button>
@@ -564,6 +583,7 @@ import { errorText } from '@/services/userFacingError'
 defineOptions({ name: 'V3SettingsView' })
 import CloudSyncPanel from '@/components/CloudSyncPanel.vue'
 import ProjectHistoryPanel from '@/components/ProjectHistoryPanel.vue'
+import BrowserStoragePanel from '@/components/BrowserStoragePanel.vue'
 import AppUpdatePanel from '@/components/AppUpdatePanel.vue'
 import ModelSearchTest from '@/components/ModelSearchTest.vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
@@ -587,7 +607,8 @@ import EmbeddingSetupGuide from '@/v3/components/EmbeddingSetupGuide.vue'
 import PromptSectionsPanel from '@/v3/components/PromptSectionsPanel.vue'
 import { createBuiltInSkills } from '@/data/skills'
 import { STYLE_CHECKLIST, STYLE_CHECKLIST_SOURCES } from '@/data/styleChecklist'
-import { parseSkillMarkdown, skillTextStats } from '@/services/skillImport'
+import { parseSkillMarkdown, skillFileName, skillTextStats, skillToMarkdown } from '@/services/skillImport'
+import { downloadFile } from '@/services/export'
 import { SKILL_SEND_LIMIT } from '@/stores/config'
 import { useThemeStore, type ThemeName } from '@/stores/theme'
 import { useConfigStore, type ModelConfig, type ModelConnectionTestRecord, type ModelConnectionTestStatus } from '@/stores/config'
@@ -596,14 +617,17 @@ import { AI_PROTOCOL_LABELS, type AiProtocol } from '@/services/aiProtocols'
 import { testEmbeddingConnection } from '@/services/embeddings'
 import { modelConnectionFingerprint } from '@/services/modelConnectionTest'
 import { chatSearchModeOptions, splitSearchMode } from '@/services/chatSearch'
-import { detectModelProvider, EMBEDDING_PROVIDER_PRESETS, isEmbeddingModelName, isLocalModelUrl, MODEL_PROVIDER_PRESETS, RECOMMENDED_EMBEDDING_MODELS, type ChatSearchAdapter, type EmbeddingProviderPreset, type ModelProviderPreset } from '@/services/modelProviders'
+import { detectModelProvider, WEB_CHAT_BLOCKED, webChatBlocked, EMBEDDING_PROVIDER_PRESETS, isEmbeddingModelName, isLocalModelUrl, MODEL_PROVIDER_PRESETS, RECOMMENDED_EMBEDDING_MODELS, type ChatSearchAdapter, type EmbeddingProviderPreset, type ModelProviderPreset } from '@/services/modelProviders'
 import { fetchStarCount, GITHUB_REPO_URL } from '@/services/githubStar'
 import { useNovelStore } from '@/stores/novel'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { collectDiagnostics, formatDiagnostics } from '@/services/diagnostics'
+import { checkDataHealth } from '@/services/dataHealth'
+import { recentErrors } from '@/services/recentErrors'
+import { projectIndexWarnings } from '@/services/projectKernelClient'
 import WebSearchServicePanel from '@/components/WebSearchServicePanel.vue'
-import { CLOUD_SYNC_AVAILABLE } from '@/services/features'
+import { CLOUD_SYNC_AVAILABLE, IS_WEB_BUILD, SELF_HOSTED_SYNC_AVAILABLE } from '@/services/features'
 import type { ChatSearchProtocol } from '@/types/chat'
 import type { WritingSkill, WritingSkillTask } from '@/types/skill'
 import { version as appVersion } from '../../../package.json'
@@ -654,6 +678,8 @@ const theme = useThemeStore()
 type SettingsTab = 'models' | 'websearch' | 'workflow' | 'look' | 'retrieval' | 'skills' | 'agent' | 'cloud' | 'about'
 // 任务分配在模型配置页内，不单列导航；保留 section=assign，供“前往任务分配”等入口定位到该区域。
 // 软件更新统一放在“关于”页。
+// 自带存储同步（WebDAV / S3）只在桌面版、并且开关打开时出现。
+const selfHostedSyncAvailable = SELF_HOSTED_SYNC_AVAILABLE && !!window.electronAPI?.storageSyncGetConfig
 const navItems: Array<{ key: string; label: string; icon: IconName; tab: SettingsTab; anchor?: string; hidden?: boolean }> = [
   { key: 'models', label: '模型配置', icon: 'grid', tab: 'models' },
   { key: 'assign', label: '任务分配', icon: 'target', tab: 'models', anchor: '#model-task-assignments', hidden: true },
@@ -662,9 +688,12 @@ const navItems: Array<{ key: string; label: string; icon: IconName; tab: Setting
   { key: 'look', label: '外观', icon: 'sun', tab: 'look' },
   { key: 'retrieval', label: '语义检索', icon: 'search', tab: 'retrieval' },
   { key: 'skills', label: '写作技能', icon: 'pen', tab: 'skills' },
-  { key: 'agent', label: 'Agent 连接', icon: 'plug', tab: 'agent' },
+  // 网页里没有本机 Agent 接口。
+  ...(IS_WEB_BUILD ? [] : [{ key: 'agent', label: 'Agent 连接', icon: 'plug' as IconName, tab: 'agent' as const }]),
   // 云同步未开放时，这一页只剩本地的项目历史；section=cloud 的链接保持可用。
-  CLOUD_SYNC_AVAILABLE ? { key: 'cloud', label: '云同步与历史', icon: 'cloud', tab: 'cloud' } : { key: 'cloud', label: '项目历史', icon: 'clock', tab: 'cloud' },
+  CLOUD_SYNC_AVAILABLE ? { key: 'cloud', label: '云同步与历史', icon: 'cloud', tab: 'cloud' }
+    : selfHostedSyncAvailable ? { key: 'cloud', label: '同步与历史', icon: 'cloud', tab: 'cloud' }
+    : { key: 'cloud', label: IS_WEB_BUILD ? '存储与历史' : '项目历史', icon: 'clock', tab: 'cloud' },
   { key: 'about', label: '关于', icon: 'info', tab: 'about' },
 ]
 const activeNav = computed(() => navItems.some(item => item.key === route.query.section) ? String(route.query.section) : 'models')
@@ -701,7 +730,21 @@ function chooseTheme(name: ThemeName) {
   try { theme.switchTheme(name) } catch { message.error('主题偏好无法保存，本次未切换。') }
 }
 const keyStorageNote = computed(() => configStore.securityStatus.storage === 'encrypted' ? 'API 密钥由系统安全存储加密。'
-  : configStore.securityStatus.storage === 'local-development' ? 'API 密钥保存在当前浏览器的本地配置中。' : '当前环境无法加密保存 API 密钥，关闭后需要重新填写。')
+  : configStore.securityStatus.storage === 'local-development' ? 'API 密钥保存在当前浏览器的本地配置中。'
+  : configStore.securityStatus.storage === 'browser-remembered' ? 'API 密钥加密保存在这个浏览器里。'
+  : configStore.rememberSecretsAvailable ? 'API 密钥默认只在这次打开期间有效，可以在下方选择在这台设备记住。' : '当前环境无法加密保存 API 密钥，关闭后需要重新填写。')
+// 网页版：可选在这台设备记住 API 密钥（加密存进这个浏览器），默认关闭。
+const rememberedKeys = computed(() => configStore.securityStatus.storage === 'browser-remembered')
+const rememberBusy = ref(false)
+async function setRememberKeys(enabled: boolean) {
+  rememberBusy.value = true
+  try {
+    await configStore.setRememberSecrets(enabled)
+    message.success(enabled ? '已在这台设备记住 API 密钥' : '已清除这台设备上保存的 API 密钥')
+  } catch {
+    message.error(enabled ? '没能在这台设备保存 API 密钥，这次打开期间仍可使用。' : '没能清除这台设备上保存的 API 密钥，请稍后再试。')
+  } finally { rememberBusy.value = false }
+}
 const testState = reactive<Record<string, ModelConnectionTestStatus>>({})
 let testStateSyncGeneration = 0
 
@@ -816,7 +859,8 @@ const workflowSteps = computed(() => [
   ...(workflowPolicy.value.selfCheckDraft ? [{ title: '自检', description: '检查明显问题并校正正文。' }] : []),
   { title: '结尾复核', description: '检查章尾完整性，再进入后续审查。' },
 ])
-const skillForm = reactive({ name: '', description: '', task: 'writing' as WritingSkillTask, instructions: '' })
+const skillUsageOptions = [{ label: '常驻', value: 'always' }, { label: '按需', value: 'onDemand' }]
+const skillForm = reactive({ name: '', description: '', task: 'writing' as WritingSkillTask, usage: 'always' as 'always' | 'onDemand', instructions: '' })
 const skillStats = computed(() => skillTextStats(skillForm.instructions))
 /** 刚从 SKILL.md 读入、尚未保存时显示来源；只在本次编辑中提示，不另存字段。 */
 const skillImportSource = ref('')
@@ -827,7 +871,7 @@ const skillPasteText = ref('')
 function startSkillImport(text: string, source: string, filename?: string) {
   const parsed = parseSkillMarkdown(text, filename)
   openSkillModal()
-  Object.assign(skillForm, { name: parsed.name.slice(0, 80), description: parsed.description.slice(0, 2000), task: 'writing', instructions: parsed.instructions })
+  Object.assign(skillForm, { name: parsed.name.slice(0, 80), description: parsed.description.slice(0, 2000), task: 'writing', usage: 'always', instructions: parsed.instructions })
   skillImportSource.value = source
   message.info(parsed.name ? '已读取，请核对后保存' : '已读取，请先填写技能名称再保存')
 }
@@ -1390,8 +1434,9 @@ function openSkillModal(skill?: WritingSkill) {
     name: skill.name,
     description: skill.description,
     task: skill.task,
+    usage: skill.onDemand ? 'onDemand' : 'always',
     instructions: skill.instructions,
-  } : { name: '', description: '', task: 'writing', instructions: '' }))
+  } : { name: '', description: '', task: 'writing', usage: 'always', instructions: '' }))
   skillBaseline.value = draft?.baseline || JSON.stringify(skillForm)
   skillDrafts.delete(id)
   showSkillModal.value = true
@@ -1422,10 +1467,13 @@ async function copyQqGroup() {
   catch { message.error('复制失败，请手动搜索群号 865875979') }
 }
 // 问题反馈的诊断信息（不含作品内容和密钥）
+const includeRecentErrors = ref(false)
 function diagnosticsData() {
   const novelStore = useNovelStore(), knowledgeStore = useKnowledgeStore()
   return collectDiagnostics({ novels: novelStore.novels, knowledgeBases: knowledgeStore.knowledgeBases, models: configStore.models,
-    assignments: { ...configStore.assignments }, theme: theme.currentTheme, storage: configStore.securityStatus.storage })
+    assignments: { ...configStore.assignments }, theme: theme.currentTheme, storage: configStore.securityStatus.storage,
+    health: checkDataHealth(novelStore.novels, knowledgeStore.knowledgeBases, projectIndexWarnings.value.length),
+    recentErrors: includeRecentErrors.value ? recentErrors.value : undefined })
 }
 async function copyDiagnostics() {
   try { await navigator.clipboard.writeText(formatDiagnostics(diagnosticsData())); message.success('诊断信息已复制，可以粘贴到问题反馈里') }
@@ -1439,7 +1487,9 @@ function saveDiagnostics() {
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url)
 }
 watch(activeTab, tab => {
-  if (tab === 'skills' && !showSkillModal.value && configStore.skills.length) openSkillModal(configStore.skills[0])
+  const linked = configStore.skills.find(skill => skill.id === route.query.skill)
+  if (tab === 'skills' && linked) openSkillModal(linked)
+  else if (tab === 'skills' && !showSkillModal.value && configStore.skills.length) openSkillModal(configStore.skills[0])
   // 只在打开关于页时取 Star 数（缓存一天，失败不提示）
   if (tab === 'about' && starCount.value === null) void fetchStarCount().then(count => { starCount.value = count })
 }, { immediate: true })
@@ -1455,7 +1505,15 @@ function clearSkillEditor() {
   showSkillModal.value = false
   editingSkill.value = null
   skillImportSource.value = ''
-  Object.assign(skillForm, { name: '', description: '', task: 'writing', instructions: '' })
+  Object.assign(skillForm, { name: '', description: '', task: 'writing', usage: 'always', instructions: '' })
+}
+function bookOverrides(skillId: string) {
+  const books = useNovelStore().novels
+  return Object.entries(configStore.bookSkills).filter(([novelId, switches]) => switches[skillId] !== undefined
+    && books.some(novel => novel.id === novelId && novel.status !== 'trash')).length
+}
+function exportSkill(skill: WritingSkill) {
+  downloadFile(skillFileName(skill.name), skillToMarkdown(skill), 'text/markdown;charset=utf-8')
 }
 
 async function saveSkill() {
@@ -1464,6 +1522,7 @@ async function saveSkill() {
     name: skillForm.name.trim(),
     description: skillForm.description.trim(),
     task: skillForm.task,
+    onDemand: skillForm.usage === 'onDemand',
     instructions: skillForm.instructions.trim(),
   }
   if (editingSkill.value) configStore.updateSkill(editingSkill.value, data)
@@ -1488,7 +1547,7 @@ function restoreSkill() {
   const original = createBuiltInSkills().find(item => item.id === editingSkill.value)
   if (!original) return
   dialog.warning({ title: '恢复内置规则？', content: '替换当前编辑框中的规则，点击保存后生效。', positiveText: '恢复', negativeText: '取消',
-    onPositiveClick: () => Object.assign(skillForm, { name: original.name, description: original.description, task: original.task, instructions: original.instructions }) })
+    onPositiveClick: () => Object.assign(skillForm, { name: original.name, description: original.description, task: original.task, usage: original.onDemand ? 'onDemand' : 'always', instructions: original.instructions }) })
 }
 
 function handleDeleteSkill(id: string) {
@@ -1835,7 +1894,8 @@ function handleDeleteSkill(id: string) {
 .model-kind-option:focus-visible { outline: 2px solid var(--zhu); outline-offset: 2px; }
 .provider-group { font-size: 12px; color: var(--ink-3); margin-right: 2px; }
 .provider-note { margin: -6px 0 10px; }
-.provider-note a { color: var(--zhu); margin-left: 4px; }
+.provider-note a { margin-left: 4px; }
+.provider-web-note { grid-column: 1 / -1; margin: -4px 0 10px; color: var(--jin); }
 .model-discovery-success { color: var(--qing); }
 .model-discovery-error { margin: 0; color: var(--zhu); }
 
@@ -1955,6 +2015,7 @@ function handleDeleteSkill(id: string) {
 .model-editor-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
 .model-security-status { margin-top: -12px; }
 .model-security-status .security-status { background: none; padding: 0 4px; }
+.model-security-status .remember-keys { margin-top: 0; padding: 12px 4px 0; border-top: 0; }
 .badge-vector { color: var(--dai); background: var(--dai-soft); }
 .model-kind-text { color: var(--ink-3); font-size: 13px; }
 .optional-label { font: 12px var(--f-ui); color: var(--ink-2); padding: 3px 8px; border: 1px solid var(--line-2); border-radius: var(--r-s); vertical-align: middle; }
@@ -2005,7 +2066,6 @@ function handleDeleteSkill(id: string) {
 .style-checklist-ref li .m-tag { margin-right: 6px; }
 .style-checklist-ref small { display: block; color: var(--ink-3); }
 .style-checklist-ref p { margin: 8px 0 0; line-height: 1.7; }
-.style-checklist-ref a { color: var(--zhu); }
 @media (max-width: 1000px) { .skill-workbench { grid-template-columns: 1fr; } .skill-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .skill-list { grid-template-columns: 1fr; } .settings-nav-item { gap: 8px; } }
 .settings-header { display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 8px; margin: 0 0 22px; padding: 8px 12px; }
@@ -2075,6 +2135,7 @@ function handleDeleteSkill(id: string) {
 .about-diagnostics small { color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .about-diagnostics > div:first-child { flex: 1 1 320px; }
 .about-diagnostics-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.about-diagnostics-errors { display: flex; margin-top: 8px; font-size: 12px; }
 .about-backup-note { margin-top: 20px; font-size: 13px; color: var(--ink-2); }
 @media (max-width: 650px) { .about-links a { grid-template-columns: minmax(0, 1fr) 24px; gap: 6px; } .about-links small { grid-column: 1; grid-row: 2; } .about-links a > span { grid-column: 2; grid-row: 1 / 3; } }
 .workflow-rounds-value { color: var(--zhu); font-size: 17px; font-variant-numeric: tabular-nums; margin: 0 3px; }

@@ -1792,7 +1792,7 @@ async function generateVolumes() {
     }
     const result = await callAI({
       model,
-      skillTask: 'planning',
+      skillTask: 'planning', novelId: novel.value.id,
       taskName: '生成分卷规划',
       messages,
       stream: true,
@@ -1880,7 +1880,7 @@ async function regenerateVolume(volume: Volume) {
     const knowledgeContext = buildBoundKnowledgeContext(novel.value, `${novel.value.title}\n${novel.value.outline}\n${volume.title}\n${volume.summary}`, 10, 900)
     const result = await callAI({
       model,
-      skillTask: 'planning',
+      skillTask: 'planning', novelId: novel.value.id,
       maxTokens: 1800,
       signal: controller.signal,
       noAutomaticRetry: true,

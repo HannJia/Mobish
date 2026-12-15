@@ -69,7 +69,7 @@ it.each([
 describe('文风档案二期：出处、绑定快照与本地对照', () => {
   it('keeps where each anchor came from, links own chapters, and falls back when the author edited the paragraphs', () => {
     const own = [
-      { label: '《雾港》第 3 章 · 段 2、5', text: '风从河面吹来。\n她把灯放下。', origins: ['第 2 段', '第 5 段'], link: { novelId: 'book', chapterId: 'c3' } },
+      { label: '《雾港》第 3 章 · 段 2、5', place: '《雾港》第 3 章', text: '风从河面吹来。\n她把灯放下。', origins: ['第 2 段', '第 5 段'], link: { novelId: 'book', chapterId: 'c3' } },
       { label: '《雾港》第 4 章', text: '船靠岸了。\n远处有人喊。\n他没回头。', origins: ['第 1 段'] },
     ]
     const ownStats = measureStyle(own)
@@ -77,13 +77,16 @@ describe('文风档案二期：出处、绑定快照与本地对照', () => {
     const reply = JSON.stringify({ ...base, anchors: [{ fragment: 1, paragraph: 2, note: '收束' }, { fragment: 2, paragraph: 3, note: '不回头' }] })
     const profile = parseArchiveStyle(reply, ownInput.fragments, 'own', '本人', ownStats, own)
     expect(profile.anchors).toEqual([
-      expect.objectContaining({ origin: '《雾港》第 3 章 · 段 2、5 · 第 5 段', link: { novelId: 'book', chapterId: 'c3' } }),
+      expect.objectContaining({ origin: '《雾港》第 3 章 · 第 5 段', link: { novelId: 'book', chapterId: 'c3' } }),
       expect.objectContaining({ origin: '《雾港》第 4 章 · 第 3 段' }),
     ])
     expect(profile.anchors[1]).not.toHaveProperty('link')
     // 参考作品不带跳转，只记出处
-    const reference = parseArchiveStyle(reply, ownInput.fragments, 'reference', '参考', ownStats, own.map(item => ({ ...item, label: '《别人的书》第 1 章' })))
+    const reference = parseArchiveStyle(reply, ownInput.fragments, 'reference', '参考', ownStats, own.map(item => ({ ...item, label: '《别人的书》第 1 章', place: '《别人的书》第 1 章' })))
     expect(reference.anchors[0]).toMatchObject({ origin: '《别人的书》第 1 章 · 第 5 段' })
+    // 作者改过段落、段数对不上时不用逐段出处，只写素材名和段序
+    const edited = parseArchiveStyle(reply, ownInput.fragments, 'own', '本人', ownStats, [{ ...own[0], origins: ['第 2 段'] }, own[1]])
+    expect(edited.anchors[0]).toMatchObject({ origin: '《雾港》第 3 章 · 段 2、5 · 第 2 段' })
     expect(reference.anchors[0]).not.toHaveProperty('link')
   })
 
@@ -94,6 +97,9 @@ describe('文风档案二期：出处、绑定快照与本地对照', () => {
     const rows = compareStyleStats(chapter, stats)
     expect(rows.map(row => row.label)).toEqual(['平均句长', '短句占比', '长句占比', '平均段长', '每百字叹号', '每百字引号'])
     expect(rows[0]).toMatchObject({ off: true, verdict: expect.stringMatching(/^偏长 \d+%$/) })
+    // 占比说差几个百分点，不说「偏少 100%」
+    const shortRow = compareStyleStats({ ...stats, sentenceSharePct: { short: 0, medium: 40, long: 60 } }, { ...stats, sentenceSharePct: { short: 90, medium: 10, long: 0 } })[1]
+    expect(shortRow).toMatchObject({ off: true, verdict: '偏少 90 个百分点' })
     expect(compareStyleStats(stats, stats).every(row => !row.off && row.verdict === '接近')).toBe(true)
   })
 

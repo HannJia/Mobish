@@ -208,7 +208,7 @@ export async function generateStoryArcDrafts(novel: Novel, model: ModelConfig): 
   const knowledgeContext = buildBoundKnowledgeContext(novel, `${novel.title}\n${novel.outline}`, 10, 900)
   const result = await callAI({
     model,
-    skillTask: 'planning',
+    skillTask: 'planning', novelId: novel.id,
     maxTokens: 3000,
     messages: [{
       role: 'system',
@@ -341,7 +341,7 @@ export async function generateChapterOutline(
   blocks.push('输出 {"title":"章节标题","summary":"150–300 字场景段落","beats":["按发生顺序的关键事件"],"endingState":"一两句：章末停在什么状态","viewpoint":"视角人物名字","cast":["出场人物名字"]}。')
 
   const result = await callAI({
-    model, skillTask: 'planning', maxTokens: model.maxTokens, signal,
+    model, skillTask: 'planning', novelId: novel.id, maxTokens: model.maxTokens, signal,
     messages: [
       { role: 'system', content: `你是长篇小说的章节策划编辑，负责写单章细纲。只输出严格 JSON。${duties[mode]}` },
       { role: 'user', content: blocks.filter(Boolean).join('\n\n') },
@@ -434,7 +434,7 @@ export async function generateChapterPlanDrafts(novel: Novel, model: ModelConfig
   const knowledgeContext = buildBoundKnowledgeContext(novel, `${novel.title}\n${novel.outline}\n${novel.volumes.map(volume => `${volume.title} ${volume.summary}`).join('\n')}`, 10, 900)
   const result = await callAI({
     model,
-    skillTask: 'planning',
+    skillTask: 'planning', novelId: novel.id,
     maxTokens: model.maxTokens,
     messages: [{
       role: 'system',
@@ -528,7 +528,7 @@ export async function generateVolumeChapterPlanDrafts(
     const nearby = [...preceding, ...following].map(plan => `第${plan.targetChapterStart + 1}章起 ${chapterTitleForDisplay(plan.title, plan.targetChapterStart, '未命名')}：${compact(plan.summary || plan.objective, 320)}`).join('\n')
     try {
       const result = await callAI({
-        model, skillTask: 'planning', maxTokens: model.maxTokens, signal,
+        model, skillTask: 'planning', novelId: novel.id, maxTokens: model.maxTokens, signal,
         messages: [{
           role: 'system',
           content: `你是长篇小说的章节策划编辑，按已保存的本卷大纲生成逐章细纲。只输出严格 JSON。\n\n${knowledgeContext}`,
@@ -794,7 +794,7 @@ export async function generateStoryStateProposalDrafts(
     : chapter.content
   const result = await callAI({
     model,
-    skillTask: 'analysis',
+    skillTask: 'analysis', novelId: novel.id,
     activityParentId,
     signal,
     noAutomaticRetry: true,

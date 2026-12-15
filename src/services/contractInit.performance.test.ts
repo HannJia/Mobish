@@ -1,14 +1,17 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { saveNovelToDb } from '@/services/db/novels'
 import { saveReconstructionWorkspace, loadReconstructionWorkspace } from '@/services/db/reconstruction'
 import * as storyAggregate from '@/services/storyAggregate'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { buildV3DenseVisualFixture } from '@/test/v3DenseVisualFixture'
 
 // #29：密集作品打开作品契约页时，拆开「读回工作区」「初始化事务」「其中的快照保存」各花多少时间。
+afterAll(() => vi.unstubAllGlobals())
 beforeAll(() => {
+  stubBrowserDatabase()
   const values = new Map<string, string>()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { electronAPI: undefined }) })
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {

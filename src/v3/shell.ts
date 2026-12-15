@@ -2,6 +2,7 @@
 import { reactive, ref } from 'vue'
 import type { ThemeName } from '@/stores/theme'
 import { describeError } from '@/services/userFacingError'
+import { recordError } from '@/services/recentErrors'
 
 export type V3ToastKind = 'success' | 'info' | 'warning' | 'error'
 export interface V3Toast { id: number; text: string; error?: boolean; kind: V3ToastKind; /** 内部错误的原始信息，可复制为诊断信息。 */ detail?: string | null }
@@ -21,6 +22,7 @@ function removeToast(id: number) {
 export function toast(text: string, options: { error?: boolean; kind?: V3ToastKind; ms?: number; group?: string } = {}) {
   const kind = options.kind ?? (options.error ? 'error' : 'success')
   const described = kind === 'error' ? describeError(text) : { text, detail: null }
+  if (kind === 'error') recordError('提示', described.detail ?? described.text)
   if (options.group) for (const [id, group] of [...toastGroups]) if (group === options.group) removeToast(id)
   const same = toasts.find(t => t.text === described.text && t.kind === kind)
   const item = same ?? { id: ++toastSeq, text: described.text, error: kind === 'error', kind, detail: described.detail }

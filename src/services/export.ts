@@ -154,7 +154,7 @@ function downloadBlob(filename: string, blob: Blob): void {
   URL.revokeObjectURL(url)
 }
 
-function downloadFile(filename: string, content: string, mimeType: string): void {
+export function downloadFile(filename: string, content: string, mimeType: string): void {
   downloadBlob(filename, new Blob(['﻿' + content], { type: mimeType }))
 }
 

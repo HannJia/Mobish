@@ -129,6 +129,20 @@ describe('统一模型的向量用途', () => {
     expect(() => validatePublicSettings(settings)).toThrow()
   })
 
+  it('云端配置不带按需标记和单书开关，恢复时保留本机的设置', async () => {
+    const store = useConfigStore()
+    store.addModel(makeModel())
+    const custom = store.addSkill({ name: '对白', description: '', task: 'writing', instructions: '规则', onDemand: true })
+    store.setBookSkill('book-a', 'builtin-chapter-hook', true)
+    const parts = splitConfig(store.exportConfig(), 'fanqie')
+    expect(parts.settings.skills.some(skill => 'onDemand' in skill)).toBe(false)
+    expect(parts.settings).not.toHaveProperty('bookSkills')
+    await store.importConfig(joinConfig(parts.settings, parts.secrets), () => true)
+    expect(store.skills.find(skill => skill.id === custom.id)?.onDemand).toBe(true)
+    expect(store.skills.find(skill => skill.id === 'builtin-scene-detail')?.onDemand).toBe(true)
+    expect(store.bookSkills).toEqual({ 'book-a': { 'builtin-chapter-hook': true } })
+  })
+
   it('keeps ordinary chat configuration compatible with the old server wire shape', () => {
     const store = useConfigStore()
     store.addModel(makeModel())

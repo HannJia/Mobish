@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSkillMarkdown, skillTextStats } from './skillImport'
+import { parseSkillMarkdown, skillFileName, skillTextStats, skillToMarkdown } from './skillImport'
 
 describe('parseSkillMarkdown', () => {
   it('reads plain Markdown and retains a delimiter inside the body', () => {
@@ -47,5 +47,22 @@ describe('skillTextStats', () => {
 
   it('reports truncation when the trimmed instructions exceed 4000 characters', () => {
     expect(skillTextStats(' ' + '字'.repeat(4001) + '\n')).toEqual({ chars: 4001, tokens: 4001, sentChars: 4000, truncated: true })
+  })
+})
+
+describe('skillToMarkdown', () => {
+  it('round-trips names, multi-line or quoted descriptions and the body', () => {
+    for (const skill of [
+      { name: '章末钩子', description: '结尾留下新的变化。', instructions: '一章快结束时……\n\n---\n第二段规则' },
+      { name: '"引号开头"', description: '第一行\n  缩进的第二行', instructions: '# 标题\n规则' },
+      { name: '| 竖线', description: '', instructions: '规则' },
+    ]) {
+      expect(parseSkillMarkdown(skillToMarkdown(skill))).toEqual(skill)
+    }
+  })
+
+  it('makes a safe file name', () => {
+    expect(skillFileName('拆书/写法:对白?')).toBe('拆书_写法_对白_.md')
+    expect(skillFileName('  ')).toBe('写作技能.md')
   })
 })

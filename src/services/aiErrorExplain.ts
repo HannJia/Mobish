@@ -1,4 +1,5 @@
 // 把服务商返回的报错翻译成“哪里出了问题、该怎么办”。只看状态码和报错关键词，不发额外请求，不包含密钥。
+import { IS_WEB_BUILD } from './features'
 
 export interface AiErrorExplanation {
   /** 给用户看的原因和建议 */
@@ -39,6 +40,7 @@ export function explainAiError(raw: string, context: 'test' | 'request' = 'test'
     hint = `服务商暂时出错（${status}）：通常是服务商或中转站的问题，请稍后再试。`
   } else if (/fetch failed|failed to fetch|network|econn|enotfound|socket|证书|certificate/.test(text)) {
     hint = '连不上服务器：请检查接口地址是否正确、网络或代理是否可用；境外服务在国内通常需要代理。'
+      + (IS_WEB_BUILD ? '网页版里也可能是这个接口不允许网页直接调用（部分中转站会这样），可以在桌面版使用，或换其他服务商。' : '')
   } else {
     hint = context === 'test' ? raw || '连接失败，原因见下方原始返回。' : '模型请求未完成，请在模型设置中重新测试对话。'
   }

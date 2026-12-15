@@ -924,7 +924,7 @@ async function startGenerate() {
     const messages = buildOutlinePrompt(novel.value, creationDraft.value)
     messages.push({ role: 'user', content: buildConfirmedSkeletonConstraint(creationDraft.value!) })
     const response = await callAI({
-      model, skillTask: 'planning', messages, stream: true, noAutomaticRetry: true,
+      model, skillTask: 'planning', novelId, messages, stream: true, noAutomaticRetry: true,
       signal: controller.signal,
       activityParentId: activity.id,
       onChunk: chunk => {

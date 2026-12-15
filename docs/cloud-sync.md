@@ -68,11 +68,26 @@
 
 云同步不是历史备份服务。删除和错误修改也可能同步到其他设备，请定期使用书架“备份项目”，保留在其他磁盘。服务的每日 SQLite 一致性备份保留最近 3 份，默认目录 `/var/backups/novel-sync` 位于同一台服务器，不能抵御整机丢失或服务商终止。
 
+## 同步到自己的存储（WebDAV / S3）
+
+2026-12-14 开发版已做完，入口隐藏：`src/services/features.ts` 的 `SELF_HOSTED_SYNC_AVAILABLE = false`。只有桌面版、而且这个开关打开时，「设置 → 同步与历史」里才出现「同步到自己的存储」。
+
+- **做什么**：用作者自己的 WebDAV 网盘（坚果云、Nextcloud 等）或 S3 兼容存储（AWS S3、R2、MinIO、OSS、COS 等）在几台电脑之间同步作品、知识库和灵感会话，不经过官方服务器。模型设置和 API 密钥不同步。和官方同步共用同一套比对、上传确认、冲突选择、覆盖前恢复点，只换了传输方式。
+- **一个书架只同步到一个地方**：书架绑定了官方账号就不能再绑存储，反过来也一样。换存储要先暂停、解除绑定（本机作品和存储里的内容都不动，未处理的冲突作废但能在「历史版本备份」里导出），再重新开始。
+- **存储里的样子**：根目录（S3 是前缀）下 `mobish/v1/manifest.json` 记录每份文档的版本和哈希，`mobish/v1/docs/<SHA-256>.json` 是按内容命名、写了就不改的正文。删除只在清单里记一笔（`hash: null`），旧正文对象不清理。
+- **防止两台电脑互相覆盖**：写清单时带 `If-Match`（第一次建清单用 `If-None-Match: *`）。别的文档变了导致清单冲突，桌面端自己重读重算，最多三轮；同一份文档两边都改了，才进冲突选择。存储不支持这种条件写入的，连接测试不通过，不能用。
+- **连接测试**：WebDAV 先确认根目录存在（`PROPFIND`），再建 `mobish/`、`mobish/v1/`、`mobish/v1/docs/`；然后写一个临时文件，依次核对「不存在才创建」「已存在时拒绝」「强 ETag」「旧 ETag 被拒」「新 ETag 能写」，最后删掉。配置改了（包括换密码）要重新测试才能同步。
+- **凭据**：地址、账号、密码或密钥用系统安全存储（`safeStorage`）加密，存在用户数据目录的 `storage-sync.json`，只在主进程里使用；界面读到的配置不含密码和密钥。系统安全存储不可用时不保存。
+- **网络**：只允许 HTTPS（本机回环地址可以用 HTTP，方便测试）；不跟随重定向；每个请求 60 秒超时，可取消；不自动重试。
+- **未验证**：没有连真实的坚果云、Nextcloud、S3、R2、MinIO、OSS、COS 测过，只用本机假 WebDAV、假 S3 和 AWS 公开的签名示例测过。正式打开开关前，要在两台电脑上用真实服务各走一遍首次同步、冲突、断线。
+
 ## 自建服务
 
 代码在 `server/`，使用 Python 3.10+、FastAPI、Uvicorn、Argon2 和 SQLite。不是 AI 推理服务，不需要显卡。当前是单实例部署，不能把 SQLite 数据目录直接挂到不可靠的共享网络盘。
 
 部署文件针对 Ubuntu、Nginx、systemd 和挂载到 `/srv/novel-data` 的数据盘。必须为自己的地址申请证书。现有安装脚本仅适用于隔离主机，不可直接用于同时承载 Maibot 或其他业务的服务器。
+
+Nginx 示例的 `client_max_body_size` 为 `64m`，满足知识库片段上传的 50 MiB 请求体上限。
 
 ### 准备步骤
 
@@ -81,11 +96,40 @@
 3. 将 `server/` 复制到 `/opt/novel-sync/app/server/`，安装 `python3-venv`、Nginx 和 fail2ban。
 4. 为自己的域名或公网 IP 配置可信 HTTPS。当前部署使用支持 IP 地址及短期证书的 Certbot，证书名 `novel-sync`，HTTP 验证目录 `/var/www/html`；服务不使用自签名证书或跳过证书校验。
 5. 确保 `/opt/novel-certbot/bin/certbot`、`/etc/letsencrypt/live/novel-sync/` 存在，核对 `server/deploy/nginx.conf` 的端口和证书配置。仅在隔离主机上运行 `sh server/deploy/install.sh`。
-6. 初次安装自动启用服务；更新服务端代码后额外执行 `systemctl restart novel-sync`。确认 `https://你的地址/v1/health` 返回协议 1。
+6. 初次安装自动启用服务；更新服务端代码后额外执行 `systemctl restart novel-sync`。确认 `https://你的地址/v1/health` 返回协议 1。2026-12-14 起 health 还返回 `instanceId`：第一次启动新版服务时随机生成，存在数据库的 `server_settings` 表里，之后不变，标识的是这份同步数据库。
+
+**同步地址从 IP 迁到域名（2026-12-14 开发版，代码已就绪，线上未部署）。** 软件默认地址改为 `https://api.mobish.cn`，旧地址 `https://154.94.227.164` 继续认。两个都算「官方地址」：书架绑定和登录会话里存的地址不改（老用户还是 IP），只在发请求时决定实际发到哪里。每次启动，软件在后台分别问两个地址的 `/v1/health`（不带账号信息），两边都通、协议是 1、`instanceId` 一样，才把请求发到域名；否则一律发到 IP。所以域名上线前什么都不会变。上线域名时：让 `api.mobish.cn` 和 IP 指向同一个同步服务和同一份数据库（同一个 `instanceId`），证书有效；IP 入口不要改成跳转到域名（客户端请求禁止跳转）。配置密钥包的加密上下文把两个官方地址都当成旧 IP，已上传的包不用重新加密。以后要停掉 IP 时，得先发一版把绑定永久改成域名的客户端。
 
 `server/deploy/install.sh` 会解除 `/etc/nginx/sites-enabled/default` 链接，启用自身的 `default_server`，然后重载 Nginx；它还会写入独立 systemd 单元并重启 Fail2ban。虽然不删除默认站点的原配置文件，这些操作仍可能中断同机其他业务。共用主机部署前必须先做只读盘点，并使用经过单独审查、不会禁用或覆盖其他站点/服务的部署步骤。
 
 `server/deploy/ssh-key-only.conf` 是可选的 SSH 加固示例，安装脚本不会自动启用它。先用另一个终端确认密钥登录成功、服务商控制台可用于恢复，再安装到 `/etc/ssh/sshd_config.d/00-novel-sync-key-only.conf`，运行 `sshd -t` 检查并重新加载 SSH。不要在未验证密钥时关闭密码登录。
+
+### 邮箱验证码（SMTP，2026-12-14 开发版，线上未部署）
+
+邮箱注册、绑定、换绑和找回密码要发 6 位验证码。服务端用通用 SMTP 发纯文本邮件，从环境变量读配置（写进 systemd 单元的 `EnvironmentFile`，文件权限 600，不进仓库）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `SYNC_SMTP_HOST` / `SYNC_SMTP_PORT` | 发信服务器和端口 |
+| `SYNC_SMTP_ENCRYPTION` | `ssl`（一般 465）、`starttls`（一般 587）或 `none`（只允许 `localhost`） |
+| `SYNC_SMTP_USERNAME` / `SYNC_SMTP_PASSWORD` | 登录账号和授权码；不需要登录时两个都不填 |
+| `SYNC_SMTP_FROM` | 发件人，例如 `墨笔生花 <noreply@mobish.cn>` |
+
+没配齐时服务照常运行：邮箱注册仍能创建账号（返回 `mailSent: false`，登录后可以重发），单独发验证码的接口返回 `503 MAIL_UNAVAILABLE`。数据库第一次由新版服务打开时自动加列建表（`PRAGMA user_version` 记为 1），不改已有账号、令牌和数据；升级前照常先做一次备份。
+
+### 注销账号
+
+确认注销后，云端账号进入 7 天等待期。等待期间仍可登录、读取云端作品和配置、管理会话及退出，账号和同步数据只读。到期前可以在软件里撤销注销。已验证的邮箱会收到注明删除日期的通知。
+
+到期后无法撤销。部署时须用定时任务定期执行以下命令，以清理到期账号的云端数据。本机作品和本机备份保留。
+
+```bash
+cd /opt/novel-sync/app
+sudo -u novel-sync /opt/novel-sync/venv/bin/python -m server.manage \
+  --data-dir /srv/novel-data/cloud purge-deleting
+```
+
+清理后，旧快照里的副本会随备份轮换删除。每日备份保留最近 3 组，清理后的第 3 次成功备份完成后，含有该账号的旧快照全部移除。按每天一次计算，最长约 3 天，备份失败或暂停会延长这段时间。
 
 ### 管理员与配额
 
@@ -116,7 +160,9 @@ systemctl start novel-sync-backup.service
 
 每日备份使用 SQLite backup API 生成一致性快照，校验后 gzip 压缩。启用账号自动配置同步后，同一备份还会生成私密的 `<快照文件名>.preferences-key` 配套主密钥文件，权限 600，与数据库快照一起保留最近 3 组。必须把这一对文件一起安全备份；不要上传到 GitHub 或只保存 SQLite。主密钥在数据目录为 `preferences-master.key`，密钥缺失、损坏或与数据库校验记录不匹配时停止配置密钥服务和备份，不自动生成新密钥覆盖旧密文。
 
-恢复时停止 `novel-sync`，备份当前数据库、WAL/SHM 和主密钥，再把校验通过的快照及配套密钥分别恢复为数据目录内的 `sync.sqlite3`、`preferences-master.key`，恢复 `novel-sync` 用户权限和主密钥 600 权限后启动服务。不要在进程运行时直接覆盖 SQLite 文件；旧版不含账号自动加密数据的快照无需配套密钥。
+清理记录保存在数据目录的 `purged-accounts.txt`。备份时，这个文件随快照保存为 `<快照文件名>.purged-accounts.txt`，按同一规则轮换。
+
+恢复时停止 `novel-sync`，备份当前数据库、WAL/SHM 和主密钥，再把校验通过的快照及配套密钥分别恢复为数据目录内的 `sync.sqlite3`、`preferences-master.key`，恢复 `novel-sync` 用户权限和主密钥 600 权限后启动服务。不要在进程运行时直接覆盖 SQLite 文件；旧版不含账号自动加密数据的快照无需配套密钥。恢复数据库快照时保留数据目录中现有的 `purged-accounts.txt`，不要用备份里的旧版本覆盖它。服务启动时会按这份记录再次清理快照中已注销删除的账号。
 
 客户端检测到云端版本回退会停止同步，避免把服务器旧快照当作最新稿。遇到回退不要删除本机资料或同步基线，请先导出各设备备份，由维护者协调恢复或在独立环境重新建立数据集。
 

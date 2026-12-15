@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
+import { readIndexedDatabase } from './browserDatabaseStorage'
 const memory = new Map<string, string>()
-const key = 'mojian-v3-sqlite-db'
 beforeEach(() => {
+  stubBrowserDatabase()
   vi.resetModules(); memory.clear(); vi.stubGlobal('window', {})
   vi.stubGlobal('localStorage', { getItem: (name: string) => memory.get(name) ?? null, setItem: (name: string, value: string) => memory.set(name, value), removeItem: (name: string) => memory.delete(name) })
 })
@@ -14,11 +16,11 @@ it('persists native inspiration archives separately without moving tagged conver
     db.execute('INSERT INTO novels(id,title,inspiration_history) VALUES(?,?,?)', ['book', 'V3 合成书', JSON.stringify(archive)])
     db.execute('INSERT INTO chat_messages(id,novel_id,role,content,timestamp) VALUES(?,?,?,?,?)', ['inspiration-book-0', 'book', 'user', '书内对话', archive[0].timestamp])
   })
-  const original = memory.get(key)
+  const original = await readIndexedDatabase()
   vi.resetModules(); db = await import('./database'); await db.initDb()
   expect(JSON.parse(db.queryAll<{ inspiration_history: string }>('SELECT inspiration_history FROM novels')[0].inspiration_history)).toEqual(archive)
   expect(db.queryAll('SELECT content FROM chat_messages')).toEqual([{ content: '书内对话' }])
-  expect(memory.get(key)).toBe(original)
+  expect(await readIndexedDatabase()).toEqual(original)
 })
 
 it('ignores historical database namespaces when initializing the V3 store', async () => {

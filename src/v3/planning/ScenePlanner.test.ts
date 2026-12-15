@@ -1,3 +1,4 @@
+vi.mock('@/services/browserDatabaseStorage', async () => (await import('@/test/browserDatabase')).memoryBrowserDatabase())
 import { confirmTestStoryContract as confirmStoryContract } from '@/test/contractCardsFixture'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

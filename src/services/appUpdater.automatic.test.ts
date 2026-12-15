@@ -5,6 +5,7 @@ import path from 'node:path'
 
 const requireLocal = createRequire(path.resolve('app-main/main.js'))
 const { createUpdateController } = requireLocal('./updater.cjs')
+const { ManifestSignatureError } = requireLocal('./updateSignature.cjs')
 const controllers: { dispose(): void }[] = []
 const installer = 'mobish-1.0.3.exe'
 function setup(autoCheck?: boolean) {
@@ -20,6 +21,7 @@ function setup(autoCheck?: boolean) {
     supported: true, currentVersion: '1.0.2', autoCheck,
     fetchLatest: vi.fn(async () => ({ tag_name: 'v1.0.3', body: '更新说明', assets: [
       { name: installer, state: 'uploaded', size: 300 }, { name: 'latest.yml', state: 'uploaded', size: 200 },
+      { name: 'latest.yml.sig', state: 'uploaded', size: 88 },
     ] })),
     getUpdater: () => updater, publish: vi.fn(), prepareInstall: vi.fn(), allowQuit: vi.fn(),
     savePreference: vi.fn(), openExternal: vi.fn(),
@@ -116,6 +118,16 @@ describe('automatic update downloads', () => {
     await controller.check()
     expect(updater.downloadUpdate).not.toHaveBeenCalled()
     expect(controller.snapshot()).toMatchObject({ phase: 'available', release: { canDownload: false } })
+  })
+
+  it('reports invalid manifest signatures without starting an automatic download', async () => {
+    const { controller, updater } = setup()
+    updater.checkForUpdates.mockRejectedValueOnce(new ManifestSignatureError())
+    expect(await controller.check()).toMatchObject({
+      phase: 'available', release: { canDownload: false },
+      error: '更新清单签名缺失或无效，已停止自动更新。请到发布页手动下载。',
+    })
+    expect(updater.downloadUpdate).not.toHaveBeenCalled()
   })
 
   it('cancels an automatic download without restarting it or installing', async () => {

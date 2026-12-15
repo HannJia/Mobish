@@ -3,8 +3,8 @@
     <div class="cloud-heading">
       <div>
         <div class="cloud-title">
-          <h2>云同步</h2>
-          <span class="m-tag zhu outlined" title="云同步暂未全面开放">暂未开发</span>
+          <h2>{{ CLOUD_SYNC_AVAILABLE ? '云同步' : '同步' }}</h2>
+          <span v-if="CLOUD_SYNC_AVAILABLE" class="m-tag zhu outlined" title="云同步暂未全面开放">暂未开发</span>
         </div>
         <p class="cloud-page-subtitle">在不同设备间继续创作。</p>
       </div>
@@ -12,20 +12,30 @@
     </div>
     <p v-if="feedback" class="cloud-feedback" role="alert">{{ feedback }}</p>
     <p v-if="sync.error" class="cloud-feedback" role="alert">{{ sync.error }}</p>
+    <template v-if="CLOUD_SYNC_AVAILABLE && !sync.selfHosted">
     <template v-if="!sync.session">
       <div class="cloud-auth-card paper-panel">
       <div class="m-seg" role="radiogroup" aria-label="云同步账号操作">
         <button v-for="option in authModes" :key="option.value" type="button" role="radio" :class="{ on: mode === option.value }"
           :aria-checked="mode === option.value" @click="mode = option.value">{{ option.label }}</button>
       </div>
+      <p v-if="mode === 'recover' && sync.emailAccounts" class="cloud-note">
+        {{ emailReset ? '往注册邮箱发验证码，验证后设新密码。' : '用注册时保存的恢复码设新密码。' }}
+        <button type="button" class="m-link" @click="resetWay = emailReset ? 'recovery' : 'email'">{{ emailReset ? '改用恢复码' : '改用邮箱验证码' }}</button>
+      </p>
       <form class="cloud-form" @submit.prevent="submitAuth">
-        <label>账号<V3Input v-model:value="username" aria-label="云同步账号" autocomplete="username" :maxlength="32" placeholder="3～32 位字母、数字、下划线或短横线" /></label>
+        <label v-if="!emailReset">{{ emailLogin ? '账号或邮箱' : '账号' }}<V3Input v-model:value="username" :aria-label="emailLogin ? '云同步账号或邮箱' : '云同步账号'" autocomplete="username" :maxlength="emailLogin ? 254 : 32" :placeholder="emailLogin ? '用户名或邮箱' : '3～32 位字母、数字、下划线或短横线'" /></label>
+        <label v-if="emailReset || (mode === 'register' && sync.emailAccounts)">邮箱<V3Input v-model:value="email" aria-label="邮箱" inputmode="email" autocomplete="email" :maxlength="254" placeholder="name@example.com" /></label>
+        <div v-if="emailReset" class="cloud-field"><span>验证码</span>
+          <span class="cloud-code"><V3Input v-model:value="resetCode" aria-label="邮箱验证码" inputmode="numeric" autocomplete="one-time-code" :maxlength="6" placeholder="6 位数字" />
+            <button type="button" class="m-btn" :disabled="working || resetCooldown > 0 || !email.trim()" @click="sendResetCode">{{ resetCooldown ? `${resetCooldown} 秒后可重发` : '发送验证码' }}</button></span>
+        </div>
         <label>{{ mode === 'recover' ? '新密码' : '密码' }}<V3Input v-model:value="password" aria-label="云同步密码" type="password" :maxlength="256" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" :placeholder="mode === 'login' ? '密码' : '至少 6 个字符'" /></label>
         <label v-if="mode !== 'login'">确认密码<V3Input v-model:value="confirmPassword" aria-label="确认云同步密码" type="password" :maxlength="256" autocomplete="new-password" placeholder="再次输入密码" /></label>
         <p v-if="mode !== 'login' && confirmPassword && confirmPassword !== password" class="cloud-feedback" role="alert">两次输入的密码不一致。</p>
         <label v-if="mode === 'register'">邀请码<V3Input v-model:value="invite" aria-label="注册邀请码" autocomplete="off" /></label>
-        <label v-if="mode === 'recover'">恢复码<V3Input v-model:value="recoveryInput" aria-label="账号恢复码" type="password" autocomplete="off" /></label>
-        <button type="submit" class="m-btn pri" :aria-busy="working" :disabled="working || !username.trim() || !password || (mode !== 'login' && (password.length < 6 || password !== confirmPassword))">
+        <label v-if="mode === 'recover' && !emailReset">恢复码<V3Input v-model:value="recoveryInput" aria-label="账号恢复码" type="password" autocomplete="off" /></label>
+        <button type="submit" class="m-btn pri" :aria-busy="working" :disabled="working || !authReady">
           {{ working ? '正在处理…' : mode === 'login' ? '登录' : mode === 'register' ? '注册账号' : '重置密码' }}
         </button>
       </form>
@@ -46,6 +56,7 @@
         <span>上次同步：{{ sync.state.lastSync ? new Date(sync.state.lastSync).toLocaleString('zh-CN') : '尚未同步' }}</span>
       </div>
       </section>
+      <CloudAccountCard v-if="sync.account" :registered-email="registeredEmail" />
       <section class="cloud-sync-settings paper-panel"><h3>同步设置</h3>
       <div class="cloud-controls">
         <label class="cloud-toggle">自动同步<V3Switch :value="sync.state.enabled" :disabled="working || sync.busy" aria-label="自动云同步" @update:value="value => perform(() => sync.setEnabled(value))" /></label>
@@ -57,14 +68,6 @@
       <p v-if="sync.pendingDownloads" class="cloud-note">有 {{ sync.pendingDownloads }} 项云端更新等待合并。</p>
       <CloudPreferencesPanel />
       </section>
-      <div v-if="sync.pendingUploads?.length" class="cloud-invites cloud-pending paper-panel">
-        <h4>待加入同步的内容</h4>
-        <p class="cloud-note">只上传选中的内容。小说引用的本机知识库也需要一起选中。</p>
-        <label v-for="item in sync.pendingUploads" :key="item.key" class="m-check cloud-consent">
-          <input type="checkbox" :checked="selectedUploads.includes(item.key)" :disabled="working || sync.busy" @change="selectUpload(item.key, ($event.target as HTMLInputElement).checked)">{{ kindLabel(item.kind) }}：{{ item.title }}
-        </label>
-        <button type="button" class="m-btn sm pri" :disabled="!sync.state.enabled || !selectedUploads.length || working || sync.busy" @click="perform(async () => { await sync.approveUploads(selectedUploads); selectedUploads = [] })">将所选内容加入云同步</button>
-      </div>
 
       <details class="cloud-explanation paper-panel">
         <summary>同步说明</summary>
@@ -88,6 +91,16 @@
         <p v-if="inviteFeedback" role="status" class="cloud-copy-feedback">{{ inviteFeedback }}</p>
       </div>
     </template>
+    </template>
+    <SelfHostedStorageCard v-if="selfHostedAvailable && (sync.selfHosted || !sync.state.binding)" />
+    <div v-if="sync.pendingUploads?.length && (sync.selfHosted || sync.session)" class="cloud-invites cloud-pending paper-panel">
+      <h4>待加入同步的内容</h4>
+      <p class="cloud-note">只上传选中的内容。小说引用的本机知识库也需要一起选中。</p>
+      <label v-for="item in sync.pendingUploads" :key="item.key" class="m-check cloud-consent">
+        <input type="checkbox" :checked="selectedUploads.includes(item.key)" :disabled="working || sync.busy" @change="selectUpload(item.key, ($event.target as HTMLInputElement).checked)">{{ kindLabel(item.kind) }}：{{ item.title }}
+      </label>
+      <button type="button" class="m-btn sm pri" :disabled="!sync.state.enabled || !selectedUploads.length || working || sync.busy" @click="perform(async () => { await sync.approveUploads(selectedUploads); selectedUploads = [] })">{{ sync.selfHosted ? '将所选内容加入同步' : '将所选内容加入云同步' }}</button>
+    </div>
     <div v-if="duplicateLibraries.length" class="cloud-duplicates paper-panel" aria-label="同名知识库合并">
       <h4>发现同名重复知识库</h4>
       <p class="cloud-note">同步合并保留了不同编号的同名知识库。确认合并会保留目标库编号、合并双方独有与有差异的资料，并迁移作品挂载及灵感历史引用。</p>
@@ -107,19 +120,19 @@
         <span class="cloud-note">{{ new Date(conflict.createdAt).toLocaleString('zh-CN') }}</span>
         <div class="cloud-versions">
           <div><b>本机版本</b><p>{{ describe(conflict.local) }}</p><button type="button" class="m-btn sm" @click="perform(() => sync.exportConflict(conflict.id, 'local'))">导出本机版本</button></div>
-          <div><b>云端版本</b><p>{{ describe(conflict.remote) }}</p><button type="button" class="m-btn sm" @click="perform(() => sync.exportConflict(conflict.id, 'remote'))">导出云端版本</button></div>
+          <div><b>{{ remoteName }}版本</b><p>{{ describe(conflict.remote) }}</p><button type="button" class="m-btn sm" @click="perform(() => sync.exportConflict(conflict.id, 'remote'))">导出{{ remoteName }}版本</button></div>
         </div>
         <div class="cloud-controls">
-          <button type="button" class="m-btn" :disabled="sync.busy || working || !sync.session" @click="resolve(conflict.id, 'local')">保留本机版本</button>
-          <button type="button" class="m-btn" :disabled="sync.busy || working || !sync.session" @click="resolve(conflict.id, 'remote')">采用云端版本</button>
+          <button type="button" class="m-btn" :disabled="sync.busy || working || !sync.targetReady" @click="resolve(conflict.id, 'local')">保留本机版本</button>
+          <button type="button" class="m-btn" :disabled="sync.busy || working || !sync.targetReady" @click="resolve(conflict.id, 'remote')">采用{{ remoteName }}版本</button>
         </div>
       </article>
     </div>
     <details v-if="archives.length" class="cloud-archives"><summary>历史版本备份（{{ archives.length }}）</summary>
       <div v-for="conflict in archives" :key="conflict.id" class="cloud-archive">
-        <span>{{ conflict.title }} · {{ conflict.resolution === 'superseded' ? '冲突已刷新' : conflict.resolution === 'local' ? '已保留本机版本' : '已采用云端版本' }} · {{ new Date(conflict.createdAt).toLocaleString('zh-CN') }}</span>
+        <span>{{ conflict.title }} · {{ conflict.resolution === 'superseded' ? '冲突已刷新' : conflict.resolution === 'local' ? '已保留本机版本' : `已采用${remoteName}版本` }} · {{ new Date(conflict.createdAt).toLocaleString('zh-CN') }}</span>
         <button type="button" class="m-btn xs ghost" @click="perform(() => sync.exportConflict(conflict.id, 'local'))">导出本机版本</button>
-        <button type="button" class="m-btn xs ghost" @click="perform(() => sync.exportConflict(conflict.id, 'remote'))">导出云端版本</button>
+        <button type="button" class="m-btn xs ghost" @click="perform(() => sync.exportConflict(conflict.id, 'remote'))">导出{{ remoteName }}版本</button>
       </div>
     </details>
     <V3Modal v-model:show="passwordDialog" title="修改云同步密码" size="small" :closable="!working" description="修改后所有设备需重新登录，小说和知识库不受影响，原账号恢复码仍有效。">
@@ -173,7 +186,7 @@
 
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDialog } from '@/v3/feedback'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
@@ -183,13 +196,36 @@ import V3Switch from '@/v3/components/form/V3Switch.vue'
 import { useCloudSyncStore } from '@/stores/cloudSync'
 import type { KnowledgeMergePreview } from '@/services/knowledgeDuplicateMerge'
 import CloudPreferencesPanel from './CloudPreferencesPanel.vue'
+import CloudAccountCard from './CloudAccountCard.vue'
+import SelfHostedStorageCard from './SelfHostedStorageCard.vue'
+import { CLOUD_SYNC_AVAILABLE, SELF_HOSTED_SYNC_AVAILABLE } from '@/services/features'
 import { copyText } from '@/utils/clipboard'
 
 const sync = useCloudSyncStore()
+const selfHostedAvailable = SELF_HOSTED_SYNC_AVAILABLE && !!window.electronAPI?.storageSyncGetConfig
+// 自带存储下，对面那份叫「存储里的」，不叫「云端」。
+const remoteName = computed(() => sync.selfHosted ? '存储里的' : '云端')
 const dialog = useDialog()
 const mode = ref<'login' | 'register' | 'recover'>('login')
-const authModes = [{ value: 'login', label: '登录' }, { value: 'register', label: '邀请码注册' }, { value: 'recover', label: '恢复账号' }] as const
+const authModes = computed(() => [{ value: 'login', label: '登录' }, { value: 'register', label: '邀请码注册' },
+  { value: 'recover', label: sync.emailAccounts ? '找回密码' : '恢复账号' }] as const)
 const username = ref('')
+const email = ref('')
+const resetCode = ref('')
+const resetWay = ref<'email' | 'recovery'>('email')
+const resetCooldown = ref(0)
+const registeredEmail = ref('')
+const emailLogin = computed(() => mode.value === 'login' && sync.emailAccounts)
+const emailReset = computed(() => mode.value === 'recover' && sync.emailAccounts && resetWay.value === 'email')
+const authReady = computed(() => {
+  if (!password.value || (mode.value !== 'login' && (password.value.length < 6 || password.value !== confirmPassword.value))) return false
+  if (emailReset.value) return !!email.value.trim() && /^\d{6}$/.test(resetCode.value)
+  return !!username.value.trim() && !(mode.value === 'register' && sync.emailAccounts && !email.value.trim())
+})
+// 登录框要先知道服务器支不支持邮箱账号。
+watch(() => CLOUD_SYNC_AVAILABLE && sync.initialized && !sync.session, ready => {
+  if (ready) void sync.checkServer().catch(() => undefined)
+}, { immediate: true })
 const password = ref('')
 const confirmPassword = ref('')
 const passwordDialog = ref(false)
@@ -197,7 +233,7 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const newPasswordConfirmation = ref('')
 const passwordError = ref('')
-watch(mode, () => { password.value = ''; confirmPassword.value = ''; feedback.value = '' }, { flush: 'sync' })
+watch(mode, () => { password.value = ''; confirmPassword.value = ''; resetCode.value = ''; feedback.value = '' }, { flush: 'sync' })
 watch(passwordDialog, () => { currentPassword.value = ''; newPassword.value = ''; newPasswordConfirmation.value = ''; passwordError.value = '' })
 const invite = ref('')
 const recoveryInput = ref('')
@@ -245,14 +281,33 @@ async function submitAuth() {
       throw new Error('密码至少 6 个字符，且两次输入必须一致。')
     }
     if (mode.value === 'recover') {
-      recoveryCode.value = (await sync.recover(username.value.trim(), recoveryInput.value.trim(), password.value)).recoveryCode
+      recoveryCode.value = emailReset.value
+        ? (await sync.resetPassword(email.value.trim(), resetCode.value, password.value)).recoveryCode
+        : (await sync.recover(username.value.trim(), recoveryInput.value.trim(), password.value)).recoveryCode
       mode.value = 'login'
       recoveryInput.value = ''
       feedback.value = '密码已重置，请使用新密码登录。'
+    } else if (mode.value === 'register' && sync.emailAccounts) {
+      const address = email.value.trim()
+      const result = await sync.registerEmail(username.value.trim(), address, password.value, invite.value.trim())
+      recoveryCode.value = result.recoveryCode
+      registeredEmail.value = result.mailSent ? address : ''
+      if (!result.mailSent) feedback.value = '账号已注册，但验证邮件没发出去。请稍后在「账号与安全」里重新发送。'
     } else recoveryCode.value = await sync.authenticate(mode.value, username.value.trim(), password.value, invite.value.trim())
     password.value = ''
     confirmPassword.value = ''
     invite.value = ''
+  })
+}
+let resetTimer: ReturnType<typeof setInterval> | undefined
+onBeforeUnmount(() => clearInterval(resetTimer))
+async function sendResetCode() {
+  await perform(async () => {
+    await sync.forgotPassword(email.value.trim())
+    feedback.value = '如果这个邮箱绑定了账号，验证码已经发过去，30 分钟内有效。没收到的话看看垃圾邮件。'
+    resetCooldown.value = 60
+    clearInterval(resetTimer)
+    resetTimer = setInterval(() => { if (--resetCooldown.value <= 0) clearInterval(resetTimer) }, 1000)
   })
 }
 async function submitPasswordChange() {
@@ -287,7 +342,7 @@ async function copy(value: string, kind: 'recovery' | 'invite') {
   } catch { result.value = '复制失败，请选中文字后按 Ctrl+C，或下载保存。' }
 }
 function downloadRecovery() {
-  const blob = new Blob([`墨笔生花云同步账号：${username.value.trim()}\n恢复码：${recoveryCode.value}\n请勿向他人提供恢复码。\n`], { type: 'text/plain;charset=utf-8' })
+  const blob = new Blob([`墨笔生花云同步账号：${username.value.trim() || email.value.trim()}\n恢复码：${recoveryCode.value}\n请勿向他人提供恢复码。\n`], { type: 'text/plain;charset=utf-8' })
   if (recoveryDownloadUrl.value) URL.revokeObjectURL(recoveryDownloadUrl.value)
   const url = URL.createObjectURL(blob)
   recoveryDownloadUrl.value = url
@@ -305,7 +360,7 @@ function downloadRecovery() {
   }, 60000)
 }
 function resolve(id: string, side: 'local' | 'remote') {
-  dialog.warning({ title: side === 'local' ? '保留本机版本？' : '采用云端版本？',
+  dialog.warning({ title: side === 'local' ? '保留本机版本？' : `采用${remoteName.value}版本？`,
     content: '未采用的版本仍保存在冲突备份中。此操作会决定后续同步采用哪一份内容。',
     positiveText: '确认', negativeText: '取消',
     onPositiveClick: () => perform(() => sync.resolveConflict(id, side)),
@@ -367,6 +422,9 @@ async function confirmDuplicateMerge() {
 .cloud-form label { display:grid; gap:6px; font-size:13px; min-width:0; }
 .cloud-password-form,.cloud-password-form label { display:grid; gap:10px; min-width:0; }
 .cloud-form > .m-btn { justify-self:start; align-self:end; }
+.cloud-field { display:grid; gap:6px; font-size:13px; min-width:0; }
+.cloud-code { display:flex; gap:8px; min-width:0; }
+.cloud-code > :first-child { flex:1; min-width:0; }
 .cloud-invite-uses { width:110px; }
 .cloud-spin { animation: cloud-spin 1s linear infinite; }
 @keyframes cloud-spin { to { transform: rotate(360deg); } }

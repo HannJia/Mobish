@@ -1,4 +1,5 @@
 const semver = require('semver')
+const { isManifestSignatureError } = require('./updateSignature.cjs')
 
 const RELEASES_URL = 'https://github.com/HannJia/mobish/releases'
 const LATEST_API = 'https://api.github.com/repos/HannJia/mobish/releases/latest'
@@ -42,7 +43,8 @@ function parseRelease(data, currentVersion, arch = 'x64', source = 'github', exp
     notes: typeof data.body === 'string' ? data.body.slice(0, 24000) : '',
     publishedAt: typeof data.published_at === 'string' ? data.published_at
       : typeof data.created_at === 'string' ? data.created_at : '',
-    canDownload: arch === 'x64' && (source === 'gitee' || Boolean(installerAsset && findAsset('latest.yml'))),
+    canDownload: arch === 'x64'
+      && (source === 'gitee' || Boolean(installerAsset && findAsset('latest.yml') && findAsset('latest.yml.sig'))),
   }
 }
 
@@ -122,6 +124,10 @@ function createUpdateController(options) {
     publish(snapshot())
   }
   function fail(error, fallback = 'error') {
+    if (isManifestSignatureError(error)) {
+      set({ phase: fallback, error: '更新清单签名缺失或无效，已停止自动更新。请到发布页手动下载。' })
+      return
+    }
     const raw = error instanceof Error ? error.message : String(error)
     const detail = /(?:sha512|checksum|signature|校验)/i.test(raw)
       ? '安装包校验失败，未安装。请重新下载或到发布页核对文件。'
@@ -223,7 +229,7 @@ function createUpdateController(options) {
         if (fallback) await useRelease(fallback)
         return
       } catch (error) {
-        failure = error
+        if (!isManifestSignatureError(failure) || isManifestSignatureError(error)) failure = error
       }
     }
     throw failure

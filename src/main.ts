@@ -11,7 +11,8 @@ import { showRecoveryScreen } from './services/recoveryScreen'
 import { flushEditorDrafts } from './services/appLifecycle'
 import { useReconstructionWorkspaceStore } from './stores/reconstructionWorkspace'
 import { prepareUpdateInstall } from './services/updateSafety'
-import { CLOUD_SYNC_AVAILABLE } from '@/services/features'
+import { CLOUD_SYNC_AVAILABLE, IS_WEB_BUILD, syncStoreEnabled } from '@/services/features'
+import { requestPersistentStorage } from '@/services/browserStorageHealth'
 import { useCloudSyncStore } from './stores/cloudSync'
 import { useCloudPreferencesStore } from './stores/cloudPreferences'
 import { useInspirationSessionsStore } from './stores/inspirationSessions'
@@ -29,13 +30,16 @@ import 'lxgw-wenkai-webfont/lxgwwenkai-regular.css'
 import './v3/styles/v3.css'
 import { startWritingLog } from './v3/writingLog'
 import { startAgentBridge } from '@/composables/useAgentBridge'
+import { captureWindowErrors, recordError } from '@/services/recentErrors'
 
 async function bootstrap() {
   const app = createApp(App)
 
   app.config.errorHandler = (err, _vm, info) => {
     console.error('Vue error:', err, info)
+    recordError('界面', err)
   }
+  captureWindowErrors(window)
 
   const pinia = createPinia()
   router.beforeEach(blockNavigationWhileProjectBusy)
@@ -51,6 +55,8 @@ async function bootstrap() {
 
     const novelStore = useNovelStore()
     await novelStore.initStore()
+    // 网页版有作品后再申请持久保存（有的浏览器会弹窗询问），空书架不打扰。
+    if (IS_WEB_BUILD && novelStore.novels.length) void requestPersistentStorage()
 
     const knowledgeStore = useKnowledgeStore()
     await knowledgeStore.initStore()
@@ -69,7 +75,7 @@ async function bootstrap() {
       ])
     }
     window.electronAPI?.onBeforeClose?.(
-      () => CLOUD_SYNC_AVAILABLE ? useCloudSyncStore().flushBeforeClose(saveBeforeClose) : saveBeforeClose(),
+      () => syncStoreEnabled() ? useCloudSyncStore().flushBeforeClose(saveBeforeClose) : saveBeforeClose(),
       () => decideWindowClose(router.currentRoute.value.path),
     )
     window.electronAPI?.onBeforeUpdate?.(prepareUpdateInstall)
@@ -85,8 +91,10 @@ async function bootstrap() {
 
   app.mount('#app')
   startWritingLog()
-  if (CLOUD_SYNC_AVAILABLE) {
-    void useCloudSyncStore().initialize().then(() => useCloudPreferencesStore().initialize())
+  if (syncStoreEnabled()) {
+    void useCloudSyncStore().initialize().then(() => {
+      if (CLOUD_SYNC_AVAILABLE) return useCloudPreferencesStore().initialize()
+    })
     router.afterEach(() => useCloudSyncStore().schedule())
   }
 }

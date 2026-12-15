@@ -116,7 +116,8 @@ export function splitConfig(config: PortableConfig, theme: PublicSettings['theme
   if (!assignments.embedding) delete assignments.embedding
   const { apiKey: _embeddingSecret, ...embedding } = config.embedding || {}
   const settings = validatePublicSettings({ schema: 1, models, assignments, embedding,
-    skills: config.skills, aiWorkflowMode: config.aiWorkflowMode, pdfVisionEnabled: config.pdfVisionEnabled, theme })
+    // 技能的「按需」标记只存在本机，云端沿用旧格式，旧版本才能读。
+    skills: config.skills?.map(({ onDemand: _local, ...skill }) => skill), aiWorkflowMode: config.aiWorkflowMode, pdfVisionEnabled: config.pdfVisionEnabled, theme })
   return { settings, secrets: { models: Object.fromEntries(config.models.map(model => [model.id, model.apiKey])), embedding: config.embedding?.apiKey || '' } }
 }
 export function joinConfig(settings: PublicSettings, secrets: VaultSecrets): PortableConfig {

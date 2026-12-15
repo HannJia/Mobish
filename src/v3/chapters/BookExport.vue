@@ -5,6 +5,7 @@
           <option value="txt">TXT（含总纲）</option><option value="txt-body">TXT（仅正文）</option>
           <option value="docx">Word 文档 .docx（含总纲）</option><option value="docx-body">Word 文档 .docx（仅正文）</option>
           <option value="word">Word 兼容 HTML .doc（含总纲）</option><option value="word-body">Word 兼容 HTML .doc（仅正文）</option>
+          <option value="pdf">PDF（含总纲）</option><option value="pdf-body">PDF（仅正文）</option>
           <option value="epub">EPUB</option>
         </select></label>
         <button class="m-btn" type="button" :disabled="exporting" @click="exportBook">{{ exporting ? '正在导出…' : '导出作品' }}</button>
@@ -20,6 +21,7 @@ import { useNovelStore } from '@/stores/novel'
 import { flushEditorDrafts } from '@/services/appLifecycle'
 import { exportToTXT, exportToWordHtml, exportToEpub } from '@/services/export'
 import { exportToDocx } from '@/services/exportDocx'
+import { exportToPdf } from '@/services/exportPdf'
 import { toast } from '@/v3/shell'
 
 const route = useRoute(), novels = useNovelStore()
@@ -34,6 +36,12 @@ async function exportBook() {
     await novels.flushPendingSaves()
     if (novel.value?.id !== owner) throw new Error('作品已切换，请重新选择要导出的作品。')
     const snapshot = JSON.parse(JSON.stringify(novel.value))
+    if (format === 'pdf' || format === 'pdf-body') {
+      const { removed, viaPrint } = await exportToPdf(snapshot, { bodyOnly: format === 'pdf-body' })
+      const cleaned = removed ? `，清理了 ${removed} 处隐形字符（只影响导出文件，正文不变）` : ''
+      toast(viaPrint ? `已打开打印窗口，目标打印机选「另存为 PDF」即可保存${cleaned}` : `作品已导出为 PDF${cleaned}`)
+      return
+    }
     const removed = format === 'epub' ? await exportToEpub(snapshot)
       : format === 'docx' || format === 'docx-body' ? await exportToDocx(snapshot, { bodyOnly: format === 'docx-body' })
         : format === 'word' || format === 'word-body' ? exportToWordHtml(snapshot, { bodyOnly: format === 'word-body' })

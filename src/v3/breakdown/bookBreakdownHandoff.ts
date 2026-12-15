@@ -13,7 +13,7 @@ import { useConfigStore } from '@/stores/config'
 import { parseAiJsonObject } from '@/utils/aiJson'
 
 export const HANDOFF_NAMES = {
-  inspiration: '带去灵感对话', knowledge: '存为写法笔记', plan: '作为章纲候选', writing: '作本章参考', codex: '作为人物设定候选',
+  inspiration: '带去灵感对话', knowledge: '存为写法笔记', plan: '作为章纲候选', writing: '作本章参考', codex: '作为人物设定候选', skill: '存为写作技能',
 } as const
 
 export function breakdownEvidenceRoute(jobId: string, cardId: string, evidenceIndex: number, version: string) {
@@ -25,6 +25,7 @@ export function destinationRoute(receipt: BreakdownHandoff) {
   if (receipt.kind === 'inspiration') return { name: 'BookBreakdownDiscussion', params: { sessionId: receipt.destinationId }, query: { from: receipt.id } }
   if (receipt.kind === 'knowledge') return { name: 'KnowledgeLibrary', query: { ...query, base: receipt.targetId, entry: receipt.destinationId } }
   if (receipt.kind === 'writing') return { name: 'V3Write', params: { novelId: receipt.targetId, chapterId: receipt.chapterId }, query }
+  if (receipt.kind === 'skill') return { name: 'Settings', query: { section: 'skills', skill: receipt.destinationId } }
   if (receipt.kind === 'codex') return { name: 'V3Codex', params: { novelId: receipt.targetId }, query: { ...query, tab: 'characters', character: receipt.destinationId } }
   return { name: 'V3Plan', params: { novelId: receipt.targetId }, query: { ...query, view: 'workbench', plannerTab: 'plans', plannerSelection: receipt.destinationId } }
 }
@@ -77,7 +78,7 @@ export async function publishBreakdownHandoff(job: BreakdownJob, source: Breakdo
   if (store.runningId || store.busy) throw new Error('请等待当前拆书操作结束。')
   store.assertSourceVersion(job)
   if (source.version !== job.source.version) throw new Error('请先核对当前版出处。')
-  const selectionVersion = input.kind === 'knowledge' ? null : [source.version, input.title.trim(), input.text.trim()]
+  const selectionVersion = input.kind === 'knowledge' || input.kind === 'skill' ? null : [source.version, input.title.trim(), input.text.trim()]
   const id = 'breakdown-' + buildAnalysisSourceVersionId(JSON.stringify([job.id, input.kind, input.targetId,
     input.chapterId, cards.map(card => card.id).sort(), selectionVersion]))
   const marker = '〔拆书记录 ' + id + '〕'
@@ -121,6 +122,17 @@ export async function publishBreakdownHandoff(job: BreakdownJob, source: Breakdo
         receipt.destinationId = libraries.addEntry(base.id, { title: receipt.title, content: body, category: '写法笔记', tags: ['拆书'], summary: '' })?.id
       }
       await libraries.flushPendingSaves()
+    } else if (input.kind === 'skill') {
+      // 技能规则每次请求都会发给模型，出处只记在说明和来源里，不写进规则正文。
+      const config = useConfigStore()
+      if (input.targetId && !novels.getNovel(input.targetId)) throw new Error('目标作品已删除。')
+      const data = { name: receipt.title.slice(0, 80), description: '从拆书《' + source.title + '》提炼的写法。', task: 'writing' as const, instructions: receipt.text }
+      const existing = config.skills.find(skill => skill.id === previous?.destinationId || skill.source?.path === id)
+      if (existing) config.updateSkill(existing.id, data)
+      receipt.destinationId = existing?.id
+        ?? config.addSkill({ ...data, source: { origin: '拆书《' + source.title + '》', path: id }, enabled: !input.targetId }).id
+      if (input.targetId) config.setBookSkill(input.targetId, receipt.destinationId, true)
+      await config.saveConfig()
     } else {
       const novel = novels.getNovel(input.targetId)
       if (!novel || novel.status === 'trash') throw new Error('目标作品已删除。')

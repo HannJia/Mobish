@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import type { Novel } from '@/types/novel'
 import type { StoryImpactReport, StoryImpactRef } from '@/types/storyImpact'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
@@ -10,6 +11,7 @@ const memory = new Map<string, string>()
 const now = '2026-10-30T00:00:00.000Z'
 
 beforeEach(() => {
+  stubBrowserDatabase()
   vi.resetModules()
   memory.clear()
   vi.stubGlobal('window', {})
@@ -19,6 +21,8 @@ beforeEach(() => {
     removeItem: (key: string) => memory.delete(key),
   })
 })
+
+afterEach(() => vi.unstubAllGlobals())
 
 function ref(kind: StoryImpactRef['kind'], id: string): StoryImpactRef {
   return { kind, id, label: id }

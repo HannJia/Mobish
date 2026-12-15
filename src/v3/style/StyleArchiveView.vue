@@ -78,6 +78,7 @@
       </article>
       <V3Field label="提取模型"><V3Select v-model:value="modelId" :options="modelOptions" :disabled="!!run" /></V3Field>
       <p class="m-muted m-tiny">统计 {{ stats.bodyChars }} 正文字 · 发送 {{ input.sendChars }} / {{ STYLE_MATERIAL_LIMIT }} 字 · 约 {{ input.inputTokens }} 输入 Token，最多 5000 输出 Token</p>
+      <p v-if="extractBlocked" class="m-tiny archive-error">{{ extractBlocked }}</p>
       <p v-if="run" role="status">正在归纳文风…</p>
     </div>
 
@@ -236,6 +237,15 @@ const stats = computed(() => measureStyle(materials.value.map(item => ({ ...item
 const input = computed(() => styleExtractionInput(source.value, stats.value, materials.value))
 const canExtract = computed(() => !!model.value && input.value.sendChars <= STYLE_MATERIAL_LIMIT
   && input.value.fragments.reduce((count, fragment) => count + fragment.paragraphs.length, 0) >= 3)
+// 「提取文风」不能点时说明原因；还没加素材时不提示。
+const extractBlocked = computed(() => {
+  if (!model.value) return '还没有可用的模型，请先在设置里添加。'
+  if (!materials.value.length) return ''
+  const over = input.value.sendChars - STYLE_MATERIAL_LIMIT
+  if (over > 0) return `发给模型的段落多了 ${over} 字，请移除一些段落，或在上面的框里删减。`
+  if (input.value.fragments.reduce((count, fragment) => count + fragment.paragraphs.length, 0) < 3) return '至少要有 3 段素材才能提取。'
+  return ''
+})
 const canSave = computed(() => !!draft.value?.name.trim() && !!draft.value.writingRules.trim())
 watch([trialText, () => draft.value?.writingRules], () => { trialResult.value = undefined })
 
@@ -266,7 +276,7 @@ function edit(profile: StyleProfile) {
   modelId.value = config.getModelForTask('outline')?.id || ''
   editing.value = true
 }
-function addMaterial(title: string, text: string, fullText?: string, extra: Pick<StyleMaterial, 'origins' | 'link'> = {}) {
+function addMaterial(title: string, text: string, fullText?: string, extra: Pick<StyleMaterial, 'origins' | 'link' | 'place'> = {}) {
   materials.value.push({ id: crypto.randomUUID(), label: title, text, fullText, countWhole: !!fullText, ...extra })
 }
 function addPaste() {
@@ -282,9 +292,10 @@ function addChapter() {
   const selected = selectedParagraphs.value.slice().sort((a, b) => a - b)
   source.value = 'own'
   const chapterLabel = chapterOptions.value.find(chapter => chapter.value === sampleChapter.value)?.label || ''
-  addMaterial(`《${sampleNovel.value.title}》${chapterLabel} · 段 ${selected.map(index => index + 1).join('、')}`,
+  const place = `《${sampleNovel.value.title}》${chapterLabel}`
+  addMaterial(`${place} · 段 ${selected.map(index => index + 1).join('、')}`,
     selected.map(index => chapterParagraphs.value[index]).join('\n'), undefined,
-    { origins: selected.map(index => `第 ${index + 1} 段`), link: { novelId: sampleNovel.value.id, chapterId: sampleChapter.value } })
+    { origins: selected.map(index => `第 ${index + 1} 段`), place, link: { novelId: sampleNovel.value.id, chapterId: sampleChapter.value } })
   selectedParagraphs.value = []
   failure.value = ''
 }
@@ -298,9 +309,11 @@ function addBreakdown() {
   }
   const selected = selectedParagraphs.value.slice().sort((a, b) => a - b)
   source.value = 'reference'
-  const title = job.source.title || job.title
-  addMaterial(`《${title}》${section.label} · 段 ${selected.map(index => index + 1).join('、')}`,
-    selected.map(index => breakdownParagraphs.value[index]).join('\n'), undefined, { origins: selected.map(index => `第 ${index + 1} 段`) })
+  // 拆书记录多用文件名当标题，书名号里不带扩展名。
+  const title = (job.source.title || job.title).replace(/\.(txt|md|markdown|html?|docx|epub|pdf)$/i, '')
+  const place = `《${title}》${section.label}`
+  addMaterial(`${place} · 段 ${selected.map(index => index + 1).join('、')}`,
+    selected.map(index => breakdownParagraphs.value[index]).join('\n'), undefined, { origins: selected.map(index => `第 ${index + 1} 段`), place })
   if (!label.value.trim()) label.value = `《${title}》`
   selectedParagraphs.value = []
   failure.value = ''
@@ -330,7 +343,7 @@ async function extract() {
   try {
     draft.value = await extractArchiveStyle(model.value, source.value,
       (label.value.trim() || materials.value.map(item => item.label).join('、')).slice(0, 400), stats.value, input.value, controller.signal,
-      materials.value.map(({ label, text, origins, link }) => ({ label, text, origins, link })))
+      materials.value.map(({ label, text, origins, place, link }) => ({ label, text, origins, place, link })))
     materials.value = []
     pasted.value = ''
   } catch (error) {

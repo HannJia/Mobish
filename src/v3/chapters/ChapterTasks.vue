@@ -854,7 +854,7 @@ async function batchReviewChapters() {
           || currentChapter.status === 'locked' || getSnapshot() !== snapshot) throw new Error('正文或设定已变化，未采用旧版本的批量审查')
       }
       const reviewText = await requestCoveredContentReview({
-        model, source, chapterIndex: currentChapter.chapterIndex,
+        model, source, chapterIndex: currentChapter.chapterIndex, novelId: queuedNovelId,
         checkpoint: currentChapter.contentReviewCoverage?.status === 'complete' && currentChapter.contentReview ? undefined : currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: input.signature,
         onCheckpoint: async coverage => {
           ensureCurrent()

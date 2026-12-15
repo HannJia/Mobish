@@ -7,7 +7,7 @@ import { useConfigStore } from './config'
 import { useOnboardingStore } from './onboarding'
 import { useCloudPreferencesStore } from './cloudPreferences'
 import { useThemeStore } from './theme'
-import { hashPayload, canonicalJson } from '@/services/cloudSyncModel'
+import { hashPayload, canonicalJson, LEGACY_SYNC_ENDPOINT, OFFICIAL_SYNC_DOMAIN } from '@/services/cloudSyncModel'
 import { parsePreferences, settingsDigest, splitConfig } from '@/services/configSync'
 import { sealVault } from '@/services/configVault'
 import { activeAiCount } from '@/services/aiActivity'
@@ -50,7 +50,8 @@ beforeEach(async () => {
   activeAiCount.value = 0
   cloudApplyBusy.value = false; cloudPreferencesBusy.value = false; cloudConfigApplying.value = false
   Object.assign(memory, { remote: null, supported: true, posts: [], disk: '', failWrite: false, key: btoa('0123456789abcdef0123456789abcdef'), keyRequests: 0, onGet: null, onPost: null })
-  memory.cloud = reactive({ session: { endpoint: 'https://sync.example.test', token: 'fixture-login', user: { id: 'account-a', username: 'author' } }, busy: false })
+  memory.cloud = reactive({ session: { endpoint: 'https://sync.example.test', token: 'fixture-login', user: { id: 'account-a', username: 'author' } },
+    busy: false, handleSyncRestriction: async () => false })
   window.electronAPI = {
     configRead: async () => memory.disk,
     configWrite: async (data: string) => { if (memory.failWrite) throw Error('磁盘失败'); memory.disk = data },
@@ -149,6 +150,7 @@ describe('账号授权的自动配置同步', () => {
     expect(memory.disk).toBe('')
   })
   it('asks which nonempty configuration to use and archives outgoing keys only in encrypted form', async () => {
+    memory.cloud.session.endpoint = LEGACY_SYNC_ENDPOINT
     await createCloud(); await emptyMachine(); addModel('local-only-credential'); await config.saveConfig()
     const before = memory.disk
     await prefs.setEnabled(true)
@@ -158,9 +160,14 @@ describe('账号授权的自动配置同步', () => {
     await prefs.restore(true)
     expect(config.models[0].apiKey).toBe('fixture-model-credential')
     expect(prefs.archiveCount).toBe(1)
-    const archiveKey = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).find(key => key.startsWith('mojian-v3-cloud-preference-archives:'))!
-    expect(localStorage.getItem(archiveKey)).not.toContain('local-only-credential')
-    expect(localStorage.getItem(archiveKey)).not.toContain(memory.key)
+    const scope = JSON.stringify([LEGACY_SYNC_ENDPOINT, memory.cloud.session.user.id])
+    const archive = localStorage.getItem('mojian-v3-cloud-preference-archives:' + scope)
+    expect(archive).not.toBeNull()
+    expect(archive).not.toContain('local-only-credential')
+    expect(archive).not.toContain(memory.key)
+    memory.cloud.session = { ...memory.cloud.session, endpoint: OFFICIAL_SYNC_DOMAIN, token: 'fixture-domain-login' }
+    expect(prefs.enabled).toBe(true)
+    expect(prefs.archiveCount).toBe(1)
   })
   it('keeps both versions when local and cloud change before the next sync', async () => {
     await createCloud()

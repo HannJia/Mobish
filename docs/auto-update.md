@@ -69,8 +69,11 @@ npm test
 npm run test:update-download
 npm run build -- --win nsis --x64 --publish never
 npm run test:electron:packaged
+node scripts/sign-update-manifest.cjs
 node scripts/audit-release.cjs
 ```
+
+   `sign-update-manifest.cjs` 用 Ed25519 私钥给 `release/latest.yml` 的原始字节签名，写出 `release/latest.yml.sig`，并立刻用软件里内置的公钥自检。私钥按顺序从环境变量 `UPDATE_MANIFEST_SIGNING_KEY`（PEM 内容，CI 用）、`UPDATE_MANIFEST_SIGNING_KEY_FILE`（文件路径）读，都没有时读 `%USERPROFILE%\.mobish-signing\update-manifest-ed25519.pem`（作者本机，只有作者的 Windows 账户能读，不在仓库里）。签名之后不能再改 `latest.yml`，改了要重签。`audit-release.cjs` 会先验签，缺 `.sig` 或验不过直接失败。
 
 3. 将基于公开历史的正式源码提交显式推送到 `public` 远程的 `main`，为该提交创建并单独推送 `v1.1.0` 标签。推送前审核源文件范围及提交历史。
 4. 先创建 GitHub Release 草稿，上传同一次构建产生的文件：
@@ -79,6 +82,7 @@ node scripts/audit-release.cjs
 | --- | --- |
 | `mobish-1.1.0.exe` | 必需，Windows x64 安装包 |
 | `latest.yml` | 必需，包含版本、相对文件名、大小和 SHA-512 |
+| `latest.yml.sig` | 必需（软件内更新从签名版起），`latest.yml` 的 Ed25519 签名，Base64 |
 | `mobish-1.1.0.exe.blockmap` | 构建产生的分块信息，当前版本使用完整下载 |
 | `mobish-1.1.0.exe.sha256` | 供用户手动核对的 SHA-256 文件 |
 
@@ -94,9 +98,9 @@ node scripts/audit-release.cjs
 
    手动执行测试构建时，Windows 和 macOS 的 Actions 产物保留 1 天，确认测试结束后可提前删除。Windows CI（手动或正式标签触发）会构建、审计并跑打包启动冒烟，正式安装包按上述流程上传到 Release。
 
-   **本机 Windows 不可用时。** 在公开仓库手动运行「Build Windows Installer」（`.github/workflows/build-windows.yml`），全部步骤通过后下载产物 `mobish-windows-x64-unsigned`，核对 `latest.yml` 与 `.exe` 的大小和 SHA-512、两份 `.sha256`，再上传到 Release 草稿。标签要打在这次构建所用的提交上。1.2.9 按这条路径发布。
+   **本机 Windows 不可用时。** 在公开仓库手动运行「Build Windows Installer」（`.github/workflows/build-windows.yml`），全部步骤通过后下载产物 `mobish-windows-x64-unsigned`，核对 `latest.yml` 与 `.exe` 的大小和 SHA-512、两份 `.sha256`，再上传到 Release 草稿（`latest.yml.sig` 也在产物里）。工作流的「Sign update manifest」一步读仓库的 Actions Secret `UPDATE_MANIFEST_SIGNING_KEY`（内容是私钥文件的全文），没配时工作流失败。标签要打在这次构建所用的提交上。1.2.9 按这条路径发布。
 
-5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
+5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致，`latest.yml.sig` 与这份 `latest.yml` 一起上传。官网 `dl.mobish.cn`（根目录和版本目录）、Gitee 备用源都要放同一份 `latest.yml` 和 `latest.yml.sig`；官网部署脚本在另一个仓库，同步时把 `.sig` 一并带上。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
 6. 填写更新说明，确认全部附件上传完成后再公开 Release，并设为 Latest。不要勾选预发布。
 
 程序读取公开仓库 `HannJia/mobish` 的最新正式 Release，按标准版本比较，只更新到更高版本。发现新版本后，下载清单与安装包固定到该版本标签下，避免检查和下载之间切换到不同版本。
@@ -106,7 +110,9 @@ node scripts/audit-release.cjs
 ## 安全与测试边界
 
 - 更新检查不需要 GitHub Token，不上传模型密钥或小说资料；公开 API 存在网络与频率限制，出错时可重试或手动下载。
-- 下载由 `electron-updater` 执行 SHA-512 校验。当前未配置代码签名，哈希只能验证文件与该发布清单一致，不能替代发布者签名；应保护好 GitHub 账户与发布权限。
+- 更新清单签名（2026-12-14 起的开发版）：Windows 安装版下载前，先取同一目录的 `latest.yml.sig`，用软件内置的 Ed25519 公钥核对 `latest.yml` 的原始字节，通过后才交给 `electron-updater` 解析，再校验版本、文件名、大小和 SHA-512。某个源的签名缺失或无效时，换到下一个源（那个源也必须自己验签通过）；都不行时提示「更新清单签名缺失或无效，已停止自动更新」，只能去发布页手动下载。Mac 和免安装版只提醒、不下载，不验签。
+- 清单签名证明清单出自持有私钥的人，没改过；它不是 Windows 安装包的代码签名，安装时系统仍会提示未知发布者。私钥丢了，之后的版本就签不了名，用户只能手动下载，请另外备份好私钥（例如放进密码管理器）。
+- 下载由 `electron-updater` 执行 SHA-512 校验。当前未配置代码签名，哈希只能验证文件与该发布清单一致；应保护好 GitHub 账户与发布权限。
 - 不关闭系统安全防护，不接受自定义更新仓库、外部安装 URL、预发布、降级或 NSIS Web Installer。
 - `test:update-download` 使用隔离本地 HTTP 服务和不可执行的测试内容，验证真实下载器及篡改拦截；不会运行安装程序。
 - 自动化状态机测试验证“确认 → 等待保存 → 安装调用”的顺序，以及错误时不调用安装。完整覆盖安装 / 卸载仍应在专用测试设备上验证，不以用户正在使用的数据目录作为测试目标。

@@ -45,6 +45,7 @@ export async function requestChapterMetadata(options: {
   chapterContent: string
   chapterTitle: string
   chapterIndex: number
+  novelId?: string
   signal?: AbortSignal
   activityParentId?: string
   maxAttempts?: number
@@ -64,7 +65,7 @@ export async function requestChapterMetadata(options: {
     }
     const result = await callAI({
       model: options.model,
-      skillTask: 'analysis',
+      skillTask: 'analysis', novelId: options.novelId,
       messages,
       signal: options.signal,
       activityParentId: options.activityParentId,

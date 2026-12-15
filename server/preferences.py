@@ -159,53 +159,60 @@ def read_master_key(directory, db):
 
 
 def ensure_master_key(repo):
-    # SQLite serializes initialization across threads/processes. An interrupted
-    # creation never publishes a partial key or replaces an existing key.
+    # SQLite serializes initialization across threads/processes.
     with repo.connection(True) as db:
-        master = read_master_key(repo.directory, db)
-        if master is None:
-            path = repo.directory / "preferences-master.key"
-            fd, temporary = tempfile.mkstemp(prefix=".preferences-master-", dir=repo.directory)
-            temporary = Path(temporary)
+        return ensure_master_key_in(repo, db)
+
+
+def ensure_master_key_in(repo, db):
+    master = read_master_key(repo.directory, db)
+    if master is None:
+        path = repo.directory / "preferences-master.key"
+        fd, temporary = tempfile.mkstemp(prefix=".preferences-master-", dir=repo.directory)
+        temporary = Path(temporary)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                target.write(secrets.token_bytes(32))
+                target.flush()
+                os.fsync(target.fileno())
             try:
-                with os.fdopen(fd, "wb") as target:
-                    target.write(secrets.token_bytes(32))
-                    target.flush()
-                    os.fsync(target.fileno())
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+            if os.name != "nt":
+                directory_fd = os.open(repo.directory, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    os.link(temporary, path)
-                except FileExistsError:
-                    pass
-                if os.name != "nt":
-                    directory_fd = os.open(repo.directory, os.O_RDONLY | os.O_DIRECTORY)
-                    try:
-                        os.fsync(directory_fd)
-                    finally:
-                        os.close(directory_fd)
-                master = read_master_key(repo.directory, db)
-                if master is None:
-                    raise RuntimeError("Preferences master key was not created")
-            finally:
-                temporary.unlink(missing_ok=True)
-        db.execute("INSERT INTO server_settings(key,value) VALUES('preferences_master_verifier',?) "
-                   "ON CONFLICT(key) DO NOTHING", (master_verifier(master),))
-        return master
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            master = read_master_key(repo.directory, db)
+            if master is None:
+                raise RuntimeError("Preferences master key was not created")
+        finally:
+            temporary.unlink(missing_ok=True)
+    db.execute("INSERT INTO server_settings(key,value) VALUES('preferences_master_verifier',?) "
+               "ON CONFLICT(key) DO NOTHING", (master_verifier(master),))
+    return master
 
 
-def account_key(repo, user_id):
-    master = ensure_master_key(repo)
+def account_key(master, user_id):
     return base64.b64encode(hmac.digest(master, b"mojian-preferences-user-key:v1:" + user_id.encode("utf-8"), "sha256")).decode()
 
 
 def mount_preferences(app, repo, body_json, fail, digest):
-    @app.get("/v1/sync/preferences/key")
-    def get_preferences_key(request: Request):
-        user, _ = repo.authenticate(request)
-        repo.rate("preferences-key:" + user["id"], 600, 3600)
+    def checked_master_key(db):
         try:
-            key = account_key(repo, user["id"])
+            return ensure_master_key_in(repo, db)
         except (RuntimeError, OSError):
             fail(503, "Preferences key unavailable; restore the matching server key backup")
+
+    @app.get("/v1/sync/preferences/key")
+    def get_preferences_key(request: Request):
+        user = repo.sync_user(request, write=False)
+        repo.rate("preferences-key:" + user["id"], 600, 3600)
+        with repo.connection(True) as db:
+            user = repo.sync_user_in(db, request, write=False)
+            key = account_key(checked_master_key(db), user["id"])
         return JSONResponse({"schema": 1, "key": key}, headers={"Cache-Control": "no-store"})
 
     @app.get("/v1/sync/preferences")
@@ -217,7 +224,7 @@ def mount_preferences(app, repo, body_json, fail, digest):
 
     @app.post("/v1/sync/preferences")
     async def save_preferences(request: Request):
-        user, _ = repo.authenticate(request)
+        user = repo.sync_user(request)
         repo.rate("preferences:" + user["id"], 120, 3600)
         body = await body_json(request)
         version, payload = body.get("baseVersion"), body.get("payload")
@@ -231,13 +238,12 @@ def mount_preferences(app, repo, body_json, fail, digest):
             fail(413, "Preferences exceed 512 KiB")
         if not valid_bundle(payload):
             fail(400, "Invalid preferences")
-        if json.loads(payload)["schema"] == 2:
-            try:
-                ensure_master_key(repo)
-            except (RuntimeError, OSError):
-                fail(503, "Preferences key unavailable; restore the matching server key backup")
+        managed = json.loads(payload)["schema"] == 2
         hashed = digest(payload)
         with repo.connection(True) as db:
+            user = repo.sync_user_in(db, request)
+            if managed:
+                checked_master_key(db)
             current = db.execute("SELECT * FROM account_preferences WHERE user_id=?", (user["id"],)).fetchone()
             if current and current["hash"] == hashed:
                 return {"record": preference_record(current)}

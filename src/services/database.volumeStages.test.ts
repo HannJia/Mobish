@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture } from '@/test/characterStateFixture'
 
 const memory = new Map<string, string>()
 beforeEach(() => {
+  stubBrowserDatabase()
   vi.resetModules(); memory.clear(); vi.stubGlobal('window', {})
   vi.stubGlobal('localStorage', { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => memory.set(key, value), removeItem: (key: string) => memory.delete(key) })
 })

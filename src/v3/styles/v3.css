@@ -124,6 +124,12 @@
 .v3 .m-link { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; color: var(--dai); font: 12px var(--f-ui); text-decoration: none; cursor: pointer; }
 .v3 .m-link:hover { color: var(--zhu); text-decoration: underline; }
 .v3 .m-link:disabled { color: var(--ink-4); text-decoration: none; cursor: not-allowed; }
+/* 句子里的链接：段落、列表、小字里没写样式类的 <a href>（多是打开网页的外部链接）用黛色加下划线，悬停朱色，和 .m-link 同一套颜色。
+   开头的 `.v3 :where(a) { color: inherit; }` 让卡片式、导航式链接跟着文字颜色走；没有这一条，句子里的链接就和说明文字一样灰。
+   按钮式（.m-btn）、卡片式（自带类）和路由链接（RouterLink 总带 class 属性）不受影响。组件里不要再给这类链接单独上色。 */
+.v3 :where(p, li, small, dd) a[href]:not([class]) { color: var(--dai); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); transition: color var(--motion-fast), text-decoration-color var(--motion-fast); }
+.v3 :where(p, li, small, dd) a[href]:not([class]):hover { color: var(--zhu); text-decoration-color: currentColor; }
 .v3 .m-panel { border: 1px solid var(--line); border-radius: var(--r-m); background: var(--paper); }
 .v3 .h-sec { margin: 0 0 10px; color: var(--ink-3); font: 600 12px/1 var(--f-ui); letter-spacing: .12em; }
 .v3 .cmdk { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-3); font-size: 12px; }

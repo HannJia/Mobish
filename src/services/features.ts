@@ -1,6 +1,13 @@
 // 功能开关。
 // 开发版重开现有邀请制同步，供作者跨电脑验收。
-export const CLOUD_SYNC_AVAILABLE = true
+export const IS_WEB_BUILD = import.meta.env.MODE === 'web'
+export const CLOUD_SYNC_AVAILABLE = !IS_WEB_BUILD
+export const SELF_HOSTED_SYNC_AVAILABLE = false
+
+export function syncStoreEnabled() {
+  if (IS_WEB_BUILD) return false
+  return CLOUD_SYNC_AVAILABLE || (SELF_HOSTED_SYNC_AVAILABLE && Boolean(window.electronAPI?.storageSyncGetConfig))
+}
 
 /**
  * 运行时可调的功能开关（测试里可以临时打开）。

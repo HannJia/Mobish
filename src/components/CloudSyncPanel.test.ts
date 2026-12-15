@@ -148,3 +148,67 @@ describe('cloud password forms', () => {
     wrapper.unmount()
   })
 })
+
+describe('email accounts', () => {
+  beforeEach(() => Object.assign(holder.store, {
+    emailAccounts: true, initialized: true, checkServer: vi.fn().mockResolvedValue(undefined),
+    registerEmail: vi.fn().mockResolvedValue({ recoveryCode: 'REGISTER-RECOVERY', mailSent: true }),
+    forgotPassword: vi.fn().mockResolvedValue({ accepted: true }),
+    resetPassword: vi.fn().mockResolvedValue({ recoveryCode: 'RESET-RECOVERY' }),
+  }))
+  const mode = async (wrapper: ReturnType<typeof mountPanel>, label: string) => {
+    await wrapper.findAll('[role="radio"]').find(button => button.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+
+  it('asks the server what it supports, then signs in with a username or email', async () => {
+    const wrapper = mountPanel()
+    expect(holder.store.checkServer).toHaveBeenCalledOnce()
+    await wrapper.get('input[aria-label="云同步账号或邮箱"]').setValue('author@example.test')
+    await wrapper.get('input[aria-label="云同步密码"]').setValue('test-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(holder.store.authenticate).toHaveBeenCalledWith('login', 'author@example.test', 'test-password', '')
+    wrapper.unmount()
+  })
+
+  it('registers with an email and shows the one-time recovery code', async () => {
+    const wrapper = mountPanel()
+    await mode(wrapper, '邀请码注册')
+    await wrapper.get('input[aria-label="云同步账号"]').setValue('author')
+    await wrapper.get('input[aria-label="云同步密码"]').setValue('123456')
+    await wrapper.get('input[aria-label="确认云同步密码"]').setValue('123456')
+    await wrapper.get('input[aria-label="注册邀请码"]').setValue('invite')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="邮箱"]').setValue('author@example.test')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(holder.store.registerEmail).toHaveBeenCalledWith('author', 'author@example.test', '123456', 'invite')
+    expect(holder.store.authenticate).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('REGISTER-RECOVERY')
+    wrapper.unmount()
+  })
+
+  it('resets a password with an emailed code, or falls back to the recovery code', async () => {
+    const wrapper = mountPanel()
+    await mode(wrapper, '找回密码')
+    expect(wrapper.find('input[aria-label="云同步账号"]').exists()).toBe(false)
+    await wrapper.get('input[aria-label="邮箱"]').setValue('author@example.test')
+    await wrapper.findAll('button').find(button => button.text() === '发送验证码')!.trigger('click')
+    await flushPromises()
+    expect(holder.store.forgotPassword).toHaveBeenCalledWith('author@example.test')
+    expect(wrapper.text()).toContain('秒后可重发')
+    await wrapper.get('input[aria-label="邮箱验证码"]').setValue('123456')
+    await wrapper.get('input[aria-label="云同步密码"]').setValue('new-password')
+    await wrapper.get('input[aria-label="确认云同步密码"]').setValue('new-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(holder.store.resetPassword).toHaveBeenCalledWith('author@example.test', '123456', 'new-password')
+    expect(wrapper.text()).toContain('RESET-RECOVERY')
+    await mode(wrapper, '找回密码')
+    await wrapper.findAll('button').find(button => button.text() === '改用恢复码')!.trigger('click')
+    expect(wrapper.find('input[aria-label="账号恢复码"]').exists()).toBe(true)
+    expect(wrapper.find('input[aria-label="邮箱验证码"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

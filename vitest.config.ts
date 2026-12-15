@@ -19,6 +19,7 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'node',
+    setupFiles: ['src/test/setupBrowserDatabase.ts'],
     // Real fsync/child-process tests share the host with Vue transforms. On
     // Windows, CPU-count fan-out caused disk tests to miss unchanged deadlines.
     // Keep parallel files and the explicit multi-process/CAS cases; the CLI can

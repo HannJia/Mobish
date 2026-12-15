@@ -2,14 +2,24 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { version } from './package.json'
 import { pdfjsAssets } from './scripts/pdfjs-assets.mts'
 import { ocrAssets } from './scripts/ocr-assets.mts'
+import { parseAddHeaders } from './scripts/deploy-web.mjs'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
 const localModelOrigin = 'http://127.0.0.1:5173'
 const localModelPrefix = '/__model_gateway'
 
-export default defineConfig({
+/** 诊断包里的构建提交号。没有 git 的源码包照常构建，只是不带提交号。 */
+function buildCommit() {
+  try { return execSync('git rev-parse --short HEAD', { cwd: rootDir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() }
+  catch { return '' }
+}
+
+export default defineConfig(({ mode }) => ({
   cacheDir: process.env.MOJIAN_VITE_CACHE_DIR,
   plugins: [vue(), pdfjsAssets(path.join(rootDir, 'node_modules/pdfjs-dist')), ocrAssets(rootDir), {
     name: 'local-model-gateway-origin-guard',
@@ -28,8 +38,21 @@ export default defineConfig({
         next()
       })
     },
+  }, mode === 'web' && {
+    name: 'web-build',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html.replace(/^[ \t]*<meta http-equiv="Content-Security-Policy"[^>]*>\r?\n/m, '')
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ version, commit: buildCommit() }) })
+    },
   }],
   base: './',
+  define: {
+    'import.meta.env.VITE_BUILD_TIME': JSON.stringify(new Date().toISOString()),
+    'import.meta.env.VITE_BUILD_COMMIT': JSON.stringify(buildCommit()),
+  },
   server: {
     watch: { ignored: ['**/.local-recovery/**', '**/.compare/**', '**/release/**'] },
     // Same-origin development transport; the separate gateway has a fixed
@@ -48,6 +71,10 @@ export default defineConfig({
       },
     },
   },
+  // vite preview --mode web：带上和服务器相同的安全响应头，在本机检查网页版构建。
+  preview: mode === 'web' ? {
+    headers: Object.fromEntries(parseAddHeaders(readFileSync(path.join(rootDir, 'deploy/web/nginx/mobish-app-headers.conf'), 'utf8'))),
+  } : undefined,
   optimizeDeps: {
     include: [
       '@tiptap/vue-3', '@tiptap/core', '@tiptap/extension-document', '@tiptap/extension-paragraph',
@@ -60,6 +87,7 @@ export default defineConfig({
     },
   },
   build: {
+    outDir: mode === 'web' ? 'dist-web' : 'dist',
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -70,4 +98,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

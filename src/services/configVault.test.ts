@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { webcrypto } from 'node:crypto'
+import { OFFICIAL_SYNC_DOMAIN } from './cloudSyncModel'
 import {
   sealVault,
   openVault,
@@ -148,6 +149,14 @@ describe('configVault', () => {
   })
 
   describe('AAD context binding', () => {
+    it.each([
+      [testContext.endpoint, OFFICIAL_SYNC_DOMAIN],
+      [OFFICIAL_SYNC_DOMAIN, testContext.endpoint],
+    ])('should open a vault sealed for %s at %s', async (source, target) => {
+      const envelope = await sealVault(testSecrets, testPassword, { ...testContext, endpoint: source })
+      await expect(openVault(envelope, testPassword, { ...testContext, endpoint: target })).resolves.toEqual(testSecrets)
+    })
+
     it('should fail with different endpoint', async () => {
       const envelope = await sealVault(testSecrets, testPassword, testContext)
 
@@ -174,6 +183,13 @@ describe('configVault', () => {
       await expect(
         openVault(envelope, testPassword, wrongContext)
       ).rejects.toThrow('无法解密配置保险箱')
+    })
+
+    it('should fail with different settingsHash', async () => {
+      const envelope = await sealVault(testSecrets, testPassword, testContext)
+      const wrongContext = { ...testContext, settingsHash: 'b'.repeat(64) }
+
+      await expect(openVault(envelope, testPassword, wrongContext)).rejects.toThrow('无法解密配置保险箱')
     })
 
     it('should normalize endpoint before AAD construction', async () => {

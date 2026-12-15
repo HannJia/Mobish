@@ -6,7 +6,7 @@
  * AAD binds ciphertext to specific sync endpoint and user ID.
  */
 
-import { normalizeSyncEndpoint } from './cloudSyncModel'
+import { normalizeSyncEndpoint, syncIdentity } from './cloudSyncModel'
 
 export interface VaultContext {
   endpoint: string
@@ -255,11 +255,10 @@ async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>): Promi
 
 /**
  * Constructs Additional Authenticated Data binding ciphertext to context.
- * Fixed array format: ['mojian-config-keys', 1, normalizedEndpoint, userId]
+ * Fixed array format: ['mojian-config-keys', 1, serverIdentity, userId, settingsHash]
  */
 function constructAAD(context: VaultContext): Uint8Array<ArrayBuffer> {
-  const normalizedEndpoint = normalizeSyncEndpoint(context.endpoint)
-  const aadArray = ['mojian-config-keys', 1, normalizedEndpoint, context.userId, context.settingsHash]
+  const aadArray = ['mojian-config-keys', 1, syncIdentity(context.endpoint), context.userId, context.settingsHash]
   return new TextEncoder().encode(JSON.stringify(aadArray))
 }
 

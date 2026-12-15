@@ -10,7 +10,43 @@ from contextlib import closing
 from pathlib import Path
 
 from .app import Repository
+from .knowledge_sync import (
+    UNINDEXED_LIBRARIES, IndexMismatch, index_knowledge_payload, update_knowledge_ready, write_knowledge_index,
+)
 from .preferences import read_master_key
+
+
+def index_knowledge(repo):
+    with repo.connection() as db:
+        pending = db.execute(UNINDEXED_LIBRARIES).fetchall()
+    indexed, skipped = 0, 0
+    failed = []
+    for user_id, key, version in pending:
+        with repo.connection() as db:
+            row = db.execute("SELECT payload, hash FROM documents WHERE user_id=? AND key=? AND version=?",
+                             (user_id, key, version)).fetchone()
+        if row is None:
+            continue
+        try:
+            index = index_knowledge_payload(row["payload"])
+        except (IndexMismatch, RecursionError):
+            failed.append(key)
+            continue
+        with repo.connection(True) as db:
+            current = db.execute("SELECT version FROM documents WHERE user_id=? AND key=?",
+                                 (user_id, key)).fetchone()
+            if current is None or current["version"] != version:
+                continue
+            write_knowledge_index(db, user_id, key, version, row["hash"], index)
+        indexed += int(index["indexed"])
+        skipped += int(not index["indexed"])
+    print(f"Indexed: {indexed}; skipped (cannot split): {skipped}; failed: {len(failed)}")
+    for key in failed:
+        print(f"Failed key: {key!r}")
+    if failed:
+        raise SystemExit(1)
+    with repo.connection(True) as db:
+        update_knowledge_ready(db)
 
 
 def main():
@@ -22,6 +58,8 @@ def main():
     invite.add_argument("--uses", type=int, default=1)
     backup = sub.add_parser("backup")
     backup.add_argument("--directory", required=True)
+    sub.add_parser("index-knowledge")
+    sub.add_parser("purge-deleting")
     args = parser.parse_args()
     os.umask(0o077)
     repo = Repository(args.data_dir)
@@ -29,6 +67,10 @@ def main():
         if not 1 <= args.uses <= 20:
             parser.error("uses must be between 1 and 20")
         print(repo.invite("admin" if args.admin else "user", uses=args.uses))
+    elif args.command == "index-knowledge":
+        index_knowledge(repo)
+    elif args.command == "purge-deleting":
+        repo.purge_deleting()
     elif args.command == "backup":
         directory = Path(args.directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -50,10 +92,16 @@ def main():
                 key_pending.write_bytes(master)
                 os.chmod(key_pending, 0o600)
                 key_pending.replace(directory / (name + ".preferences-key"))
+            with repo.connection(True):
+                if repo.purged_accounts_path.exists():
+                    purged_pending = Path(temporary) / repo.purged_accounts_path.name
+                    shutil.copyfile(repo.purged_accounts_path, purged_pending)
+                    purged_pending.replace(directory / (name + ".purged-accounts.txt"))
             pending.replace(directory / name)
         for old in sorted(directory.glob("sync-*.sqlite3.gz"))[:-3]:
             old.unlink()
             (directory / (old.name + ".preferences-key")).unlink(missing_ok=True)
+            (directory / (old.name + ".purged-accounts.txt")).unlink(missing_ok=True)
         print(str(directory / name))
 
 

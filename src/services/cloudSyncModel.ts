@@ -4,11 +4,30 @@ import { createProjectBackup, parseProjectBackup, type ProjectBackup, type Proje
 import { sortInspirationSessions, parseInspirationSession, type InspirationSession } from './inspirationSessions'
 import { decodeCloudCreation, encodeCloudCreation } from './cloudContractCompatibility'
 
-export const DEFAULT_SYNC_ENDPOINT = 'https://154.94.227.164'
+export const OFFICIAL_SYNC_DOMAIN = 'https://api.mobish.cn'
+export const LEGACY_SYNC_ENDPOINT = 'https://154.94.227.164'
+export const DEFAULT_SYNC_ENDPOINT = OFFICIAL_SYNC_DOMAIN
 const MAX_SYNC_DOCUMENT_BYTES = 50 * 1024 * 1024
 interface SyncBinding { endpoint: string; userId: string; username: string }
 export interface CloudUser { id: string; username: string; role: 'user' | 'admin'; quotaBytes: number; usedBytes: number }
 export interface CloudSession { endpoint: string; token: string; expiresAt: number; user: CloudUser }
+export interface CloudAccount {
+  email: string | null
+  emailVerified: boolean
+  emailRequired: boolean
+  status: 'active' | 'deleting'
+  deleteAt: number | null
+  canSync: boolean
+}
+export type CloudEmailPurpose = 'verify' | 'bind' | 'change'
+export interface CloudAccountSession {
+  id: string
+  kind: 'device' | 'web'
+  deviceName: string | null
+  createdAt: number
+  expiresAt: number
+  current: boolean
+}
 export interface CloudRecord { key: string; version: number; hash: string | null; bytes: number; updatedAt: number; payload?: string | null }
 export interface SyncBase { version: number; hash: string | null }
 export interface KnowledgeMergeDeletion {
@@ -49,6 +68,16 @@ export function normalizeSyncEndpoint(raw: string): string {
     throw new Error('同步服务器必须是 HTTPS 地址，不能包含账号、路径或查询参数。')
   }
   return url.origin
+}
+
+export function isOfficialSyncEndpoint(endpoint: string): boolean {
+  const normalized = normalizeSyncEndpoint(endpoint)
+  return normalized === OFFICIAL_SYNC_DOMAIN || normalized === LEGACY_SYNC_ENDPOINT
+}
+
+export function syncIdentity(endpoint: string): string {
+  const normalized = normalizeSyncEndpoint(endpoint)
+  return normalized === OFFICIAL_SYNC_DOMAIN ? LEGACY_SYNC_ENDPOINT : normalized
 }
 
 export function canonicalJson(value: unknown): string {

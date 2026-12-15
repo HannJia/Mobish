@@ -13,7 +13,8 @@ import { assertStructuredOutputComplete, structuredOutputDiagnostic } from '@/se
 
 export type { ChapterEndingCheck }
 
-export function useChapterEndingCheck() {
+/** novelId：为哪本书检查，按这本书的写作技能开关注入技能。 */
+export function useChapterEndingCheck(novelId: () => string | undefined = () => undefined) {
   async function requestChapterEndingCheck(
     model: ModelConfig,
     chapterText: string,
@@ -24,7 +25,7 @@ export function useChapterEndingCheck() {
   ): Promise<ChapterEndingCheck> {
     const result = await callAI({
       model,
-      skillTask: 'review',
+      skillTask: 'review', novelId: novelId(),
       messages: buildChapterEndingCheckPrompt(chapterText, chapterGuidance, writingPlan),
       maxTokens: 900,
       structuredOutput: 'concise-json',
@@ -55,7 +56,7 @@ export function useChapterEndingCheck() {
   ): Promise<string> {
     const result = await callAI({
       model,
-      skillTask: 'writing',
+      skillTask: 'writing', novelId: novelId(),
       messages: appendPersonalStyle(buildChapterEndingContinuationPrompt(chapterText, check, chapterGuidance, writingPlan, factCard), personalStyle),
       maxTokens: 1000,
       signal,

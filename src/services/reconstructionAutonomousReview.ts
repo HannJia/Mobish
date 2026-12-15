@@ -117,7 +117,7 @@ export async function extractAutonomousChapterCandidates(input: {
 }): Promise<AutonomousCandidateExtraction> {
   const result = await callAI({
     model: input.model,
-    skillTask: 'analysis',
+    skillTask: 'analysis', novelId: input.novel.id,
     taskName: '提取第' + (input.chapter.chapterIndex + 1) + '章故事变化候选',
     messages: buildChapterAnalysisPrompt(
       input.chapter.content,

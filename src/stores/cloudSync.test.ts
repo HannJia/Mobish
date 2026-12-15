@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
 import { useInspirationSessionsStore } from './inspirationSessions'
 import { parseInspirationSession } from '@/services/inspirationSessions'
 import { AUTO_SYNC_INTERVAL_MS, AUTO_SYNC_MIN_GAP_MS, useCloudSyncStore } from './cloudSync'
-import { canonicalJson, emptySyncState, hashKnowledgeMergeFields, hashPayload, projectDocuments, type CloudRecord } from '@/services/cloudSyncModel'
+import { canonicalJson, emptySyncState, hashKnowledgeMergeFields, hashPayload, LEGACY_SYNC_ENDPOINT, OFFICIAL_SYNC_DOMAIN,
+  projectDocuments, sha256, syncIdentity, type CloudRecord } from '@/services/cloudSyncModel'
+import { loadRestoreCatalogs, putCachedPart, splitKnowledgePayload } from '@/services/knowledgeParts'
+import { CloudApiError } from '@/services/cloudSyncApi'
 import { captureProjectSnapshot } from '@/services/projectSnapshot'
 import { cloudPreferencesBusy } from '@/services/appLifecycle'
 import { emptyProjectWorkspace, plannedProjectWorkspace } from '@/test/projectBackupFixture'
@@ -16,8 +20,14 @@ const memory = vi.hoisted(() => ({
   state: null as any, conflicts: [] as any[], records: new Map<string, any>(), userId: 'owner',
   onPull: null as null | (() => void | Promise<void>), onPush: null as null | (() => Promise<void>), failSave: false, expired: false,
   onManifest: null as null | ((signal: AbortSignal) => Promise<void>),
+  features: ['inspiration'], selfHosted: false,
+  onKnowledge: null as null | ((path: string, body: { hash?: string; version: number }, signal: AbortSignal) => unknown),
   requests: [] as { endpoint: string; path: string }[],
   workspaces: new Map<string, any>(),
+}))
+vi.mock('@/services/features', async importOriginal => ({
+  ...await importOriginal<typeof import('@/services/features')>(),
+  get SELF_HOSTED_SYNC_AVAILABLE() { return memory.selfHosted },
 }))
 vi.mock('@/services/db/cloudSync', () => ({
   readCloudState: async () => structuredClone(memory.state),
@@ -51,15 +61,16 @@ vi.mock('@/services/database', async importOriginal => ({
 }))
 vi.mock('@/services/cloudSyncApi', async importOriginal => {
   const original = await importOriginal<any>()
-  return { ...original, cloudRequest: async (_endpoint: string, path: string, options: any = {}) => {
+  return { ...original, confirmOfficialSyncTarget: async () => LEGACY_SYNC_ENDPOINT, cloudRequest: async (_endpoint: string, path: string, options: any = {}) => {
     memory.requests.push({ endpoint: _endpoint, path })
+    if (path === 'health') return { features: [] }
     if (path === 'auth/login') return { token: 'test-token-not-a-secret', expiresAt: Date.now() + 86400000,
       user: { id: memory.userId, username: memory.userId, role: 'user', quotaBytes: 100000000, usedBytes: 0 } }
     if (path === 'auth/logout' || path === 'auth/password') return { ok: true }
     if (path === 'sync/manifest?include=inspiration') {
       if (memory.onManifest) await memory.onManifest(options.signal)
       if (memory.expired) throw new original.CloudApiError(401, '登录已过期，请重新登录。')
-      return { protocol: 1, features: ['inspiration'], records: [...memory.records.values()].map(({ payload, ...meta }) => meta) }
+      return { protocol: 1, features: memory.features, records: [...memory.records.values()].map(({ payload, ...meta }) => meta) }
     }
     if (path === 'sync/pull') {
       await memory.onPull?.()
@@ -76,6 +87,7 @@ vi.mock('@/services/cloudSyncApi', async importOriginal => {
       memory.records.set(key, record)
       return { record }
     }
+    if (path.startsWith('knowledge/') && memory.onKnowledge) return memory.onKnowledge(path, options.body, options.signal)
     throw new Error(`Unexpected API: ${path}`)
   } }
 })
@@ -93,6 +105,9 @@ beforeEach(async () => {
   memory.onPull = null
   memory.onPush = null
   memory.onManifest = null
+  memory.features = ['inspiration']
+  memory.selfHosted = false
+  memory.onKnowledge = null
   memory.failSave = false
   memory.expired = false
   memory.requests = []
@@ -324,7 +339,269 @@ describe('首次下载与本机内容确认', () => {
   })
 })
 
+describe('知识库按节下载', () => {
+  const key = 'knowledge:library'
+  const title = '资料库'
+  const date = '2026-12-15T00:00:00.000Z'
+
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function addRemoteLibrary(version = 1) {
+    const entries = ['第一节', version === 1 ? '第二节' : '新版第二节'].map((title, index) => ({
+      id: String(index), category: '设定', title, content: title + '的正文', summary: '', tags: [], createdAt: date, updatedAt: date,
+    }))
+    const library = { id: 'library', name: title, description: '', createdAt: date, entries }
+    const payload = canonicalJson({ kind: 'knowledge', schemaVersion: 3, knowledge: library })
+    const { head, parts, tail } = splitKnowledgePayload(payload)!
+    const encoder = new TextEncoder()
+    const fragments = [head, ...parts, tail].map(part => encoder.encode(part))
+    const hashes = await Promise.all(fragments.map(part => sha256(part)))
+    const hash = await hashPayload(payload)
+    memory.records.set(key, { key, version, hash, bytes: encoder.encode(payload).byteLength, updatedAt: 100, payload })
+    const catalog = {
+      key, version, name: title, fullHash: hash,
+      head: { hash: hashes[0], bytes: fragments[0].byteLength },
+      entries: entries.map(({ id, title, category }, i) => ({
+        entryId: id, title, category, order: i, hash: hashes[i + 1], partBytes: fragments[i + 1].byteLength,
+      })),
+      tail: { hash: hashes[3], bytes: fragments[3].byteLength },
+    }
+    return { library, catalog, fragments, hashes }
+  }
+
+  it('leaves the library unapplied on interruption and resumes with only the missing parts', async () => {
+    const { library, catalog, fragments, hashes } = await addRemoteLibrary()
+    memory.features.push('knowledge-parts-v1')
+    const requests: string[] = []
+    const progress: Array<typeof sync.knowledgeTransfer> = []
+    let interrupted = false
+    let scan = true
+    memory.onKnowledge = (path, body) => {
+      if (path === 'knowledge/catalog') {
+        // The index becomes available between discovery and the original whole-library pull.
+        scan = !scan
+        if (!scan) throw new CloudApiError(409, '尚未建立索引', { detail: 'Knowledge library is not indexed' })
+        return catalog
+      }
+      expect(path).toBe('knowledge/part')
+      const hash = body.hash!
+      requests.push(hash)
+      progress.push(sync.knowledgeTransfer)
+      if (hash === hashes[1] && !interrupted) expect(sync.statusText).toBe(`正在下载知识库「${title}」1/4`)
+      if (hash === hashes[2] && !interrupted) {
+        interrupted = true
+        throw new Error('下载中断')
+      }
+      return fragments[hashes.indexOf(hash)].buffer
+    }
+
+    await loginAndEnable()
+    expect(sync.error).toContain('下载中断')
+    expect(useKnowledgeStore().getKB('library')).toBeUndefined()
+    expect(sync.state.bases[key]).toBeUndefined()
+    expect(sync.knowledgeTransfer).toBeNull()
+    expect(requests).toEqual(hashes.slice(0, 3))
+    expect(progress).toEqual([0, 1, 2].map(done => ({ key, title, direction: 'download', done, total: 4 })))
+
+    requests.length = 0
+    await sync.syncNow()
+    expect(requests).toEqual(hashes.slice(2))
+    expect(useKnowledgeStore().getKB('library')).toEqual(library)
+    expect(sync.state.bases[key]).toEqual({ version: 1, hash: catalog.fullHash })
+    expect(sync.knowledgeTransfer).toBeNull()
+    expect(sync.error).toBe('')
+    expect(memory.requests.some(({ path }) => path === 'sync/pull')).toBe(false)
+  })
+
+  function savedCatalogs() {
+    return loadRestoreCatalogs(syncIdentity(OFFICIAL_SYNC_DOMAIN), 'owner')
+  }
+
+  it('restores unrelated books first, prioritizes an entry, then applies the library and its dependents', async () => {
+    const { library, catalog, fragments, hashes } = await addRemoteLibrary()
+    const libraryRecord = memory.records.get(key)
+    memory.records.delete(key)
+    const independent = addBook()
+    const linked = addBook()
+    linked.knowledgeBaseIds = [library.id]
+    const idea = parseInspirationSession({ id: 'idea', title: '灵感', updatedAt: date, messages: [], knowledgeIds: [library.id] })
+    const ideaKey = `inspiration:${idea.id}`
+    for (const book of [independent, linked]) {
+      const key = `novel:${book.id}`
+      const payload = canonicalJson({ kind: 'novel', schemaVersion: 3, novel: book, chapterRevisions: [], reconstructionWorkspace: emptyProjectWorkspace(book.id) })
+      memory.records.set(key, { key, payload, hash: await hashPayload(payload), version: 1, bytes: payload.length, updatedAt: 100 })
+    }
+    const ideaPayload = canonicalJson({ kind: 'inspiration', schemaVersion: 3, inspiration: idea })
+    memory.records.set(ideaKey, { key: ideaKey, payload: ideaPayload, hash: await hashPayload(ideaPayload), version: 1, bytes: ideaPayload.length, updatedAt: 100 })
+    memory.records.set(key, libraryRecord)
+    useNovelStore().adoptImportedNovels([])
+    memory.features.push('knowledge-parts-v1')
+    const requested: string[] = []
+    let release!: () => void
+    const head = new Promise<void>(resolve => { release = resolve })
+    memory.onKnowledge = async (path, { hash }) => {
+      if (path === 'knowledge/catalog') return catalog
+      requested.push(hash!)
+      if (hash === hashes[0]) await head
+      return fragments[hashes.indexOf(hash!)].buffer
+    }
+
+    await loginAndEnable()
+    expect(useNovelStore().getNovel(independent.id)).toBeDefined()
+    expect(useNovelStore().getNovel(linked.id)).toBeUndefined()
+    expect(useKnowledgeStore().getKB(library.id)).toBeUndefined()
+    expect(sync.state.bases).not.toHaveProperty(`novel:${linked.id}`)
+    expect(sync.state.bases[ideaKey]).toBeUndefined()
+    expect(sync.state.bases[key]).toBeUndefined()
+    expect(sync.pendingDownloads).toBe(0)
+    expect(sync.state.lastSync).toBe(emptySyncState().lastSync)
+    expect(sync.statusText).toBe('正在恢复知识库 0/2 节')
+    expect(sync.restoringKnowledgeIds.has(library.id)).toBe(true)
+
+    await expect(sync.openRestoringEntry(library.id, '1')).resolves.toEqual(library.entries[1])
+    await expect(sync.openRestoringEntry(library.id, '1')).resolves.toEqual(library.entries[1])
+    expect(requested).toEqual([hashes[0], hashes[2]])
+    release()
+    await vi.waitFor(() => expect(sync.restoringLibraries).toEqual([]))
+    expect(useKnowledgeStore().getKB(library.id)).toEqual(library)
+    expect(useNovelStore().getNovel(linked.id)?.knowledgeBaseIds).toEqual([library.id])
+    expect(sync.state.bases[ideaKey]).toBeDefined()
+    expect(sync.state.bases[key]).toEqual({ version: 1, hash: catalog.fullHash })
+    expect(await savedCatalogs()).toEqual([])
+    expect(requested).toEqual([hashes[0], hashes[2], hashes[1], hashes[3]])
+  })
+
+  it.each(['本机完整库', '本机删除'])('保留%s的原有同步流程', async mode => {
+    const { library, catalog, fragments, hashes } = await addRemoteLibrary()
+    memory.features.push('knowledge-parts-v1')
+    memory.onKnowledge = (path, { hash }) => path === 'knowledge/catalog' ? catalog : fragments[hashes.indexOf(hash!)].buffer
+    if (mode === '本机完整库') useKnowledgeStore().adoptImportedKnowledgeBases([{ ...library, name: '本机版本' }])
+    else sync.state.bases[key] = { version: 1, hash: catalog.fullHash }
+    await loginAndEnable()
+    expect(sync.restoringLibraries).toEqual([])
+    expect(await savedCatalogs()).toEqual([])
+    if (mode === '本机完整库') {
+      expect(sync.pendingConflicts).toHaveLength(1)
+      expect(useKnowledgeStore().getKB(library.id)?.name).toBe('本机版本')
+    } else {
+      expect(memory.records.get(key).hash).toBeNull()
+      expect(memory.requests.some(({ path }) => path.startsWith('knowledge/'))).toBe(false)
+    }
+  })
+
+  it('cancels the old version, reuses unchanged entries and removes a deleted directory', async () => {
+    const first = await addRemoteLibrary()
+    memory.features.push('knowledge-parts-v1')
+    await putCachedPart(first.hashes[1], first.fragments[1].buffer)
+    const signals = new Map<number, AbortSignal>()
+    memory.onKnowledge = (path, { version }, signal) => {
+      if (path === 'knowledge/catalog') return first.catalog
+      signals.set(version, signal)
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    await loginAndEnable()
+    await vi.waitFor(() => expect(signals.has(1)).toBe(true))
+
+    const second = await addRemoteLibrary(2)
+    const hold = memory.onKnowledge!
+    memory.onKnowledge = (path, body, signal) => path === 'knowledge/catalog' ? second.catalog : hold(path, body, signal)
+    await sync.syncNow()
+    expect(signals.get(1)?.aborted).toBe(true)
+    expect(sync.restoringLibraries[0]).toMatchObject({ version: 2, done: 1 })
+    expect((await savedCatalogs())[0].version).toBe(2)
+    await vi.waitFor(() => expect(signals.has(2)).toBe(true))
+
+    memory.records.set(key, { ...memory.records.get(key), version: 3, hash: null, payload: null, bytes: 0 })
+    await sync.syncNow()
+    expect(signals.get(2)?.aborted).toBe(true)
+    expect(sync.restoringLibraries).toEqual([])
+    expect(await savedCatalogs()).toEqual([])
+  })
+
+  it('stops dispatch on logout and reloads verified entries from the bound account while offline', async () => {
+    const { library, catalog, fragments, hashes } = await addRemoteLibrary()
+    memory.features.push('knowledge-parts-v1')
+    await putCachedPart(hashes[0], fragments[0].buffer)
+    await putCachedPart(hashes[2], fragments[2].buffer)
+    let release!: () => void
+    const entry = new Promise<void>(resolve => { release = resolve })
+    const requested: string[] = []
+    memory.onKnowledge = async (path, { hash }) => {
+      if (path === 'knowledge/catalog') return catalog
+      requested.push(hash!)
+      await entry
+      return fragments[hashes.indexOf(hash!)].buffer
+    }
+    await loginAndEnable()
+    await vi.waitFor(() => expect(requested).toEqual([hashes[1]]))
+    await sync.logout()
+    release()
+    await vi.waitFor(() => expect(sync.restoringLibraries[0].done).toBe(2))
+    expect(requested).toEqual([hashes[1]])
+
+    sync.dispose()
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    setActivePinia(createPinia())
+    sync = useCloudSyncStore()
+    await sync.initialize()
+    expect(sync.session).toBeNull()
+    expect(sync.offline).toBe(true)
+    await expect(sync.openRestoringEntry(library.id, '1')).resolves.toEqual(library.entries[1])
+    expect(requested).toEqual([hashes[1]])
+  })
+
+  it('rejects an uncached entry offline', async () => {
+    const { library, catalog } = await addRemoteLibrary()
+    memory.features.push('knowledge-parts-v1')
+    memory.onKnowledge = () => catalog
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+    await loginAndEnable()
+    await expect(sync.openRestoringEntry(library.id, '1')).rejects.toThrow('联网后可以读这一节。')
+    expect(memory.requests.some(({ path }) => path === 'knowledge/part')).toBe(false)
+  })
+
+  it('keeps self-hosted storage on its original pull even when the manifest advertises parts', async () => {
+    const { library } = await addRemoteLibrary()
+    const record = memory.records.get(key)
+    sync.dispose()
+    memory.selfHosted = true
+    memory.state = { ...emptySyncState(), enabled: true, binding: { endpoint: 'storage', userId: 'self-hosted', username: 'storage' } }
+    const storageSyncPull = vi.fn().mockResolvedValue({ records: [record] })
+    vi.stubGlobal('electronAPI', {
+      storageSyncGetConfig: async () => ({ verified: true, targetId: 'storage' }),
+      storageSyncManifest: async () => ({ protocol: 1, features: ['inspiration', 'knowledge-parts-v1'], records: [record] }),
+      storageSyncPull,
+    })
+    setActivePinia(createPinia())
+    sync = useCloudSyncStore()
+    await sync.initialize()
+    await sync.syncNow()
+    expect(storageSyncPull).toHaveBeenCalledTimes(1)
+    expect(useKnowledgeStore().getKB(library.id)).toEqual(library)
+    expect(sync.restoringLibraries).toEqual([])
+    expect(memory.requests).toEqual([])
+  })
+
+  it('uses the original pull when the manifest has no parts feature', async () => {
+    const { library } = await addRemoteLibrary()
+    memory.onPull = () => { expect(sync.knowledgeTransfer).toBeNull() }
+    await loginAndEnable()
+
+    expect(useKnowledgeStore().getKB('library')).toEqual(library)
+    expect(memory.requests.filter(({ path }) => /^(knowledge\/|sync\/pull)/.test(path)).map(({ path }) => path)).toEqual(['sync/pull'])
+  })
+})
+
 describe('云同步状态机', () => {
+  it('defaults a new library to the official domain', () => {
+    expect(sync.endpoint).toBe(OFFICIAL_SYNC_DOMAIN)
+  })
   it('keeps browser login in the current tab session and restores it after a reload', async () => {
     await sync.authenticate('login', 'owner', 'not-a-real-password')
     expect(sessionStorage.getItem('mojian-v3-cloud-session')).toContain('test-token-not-a-secret')
@@ -711,16 +988,16 @@ describe('云同步状态机', () => {
   })
   it('restores the bound server without a token and rejects changed destinations before sending credentials', async () => {
     sync.dispose()
-    memory.state = { ...emptySyncState(), binding: { endpoint: 'https://sync.example.test', userId: 'owner', username: 'owner' } }
+    memory.state = { ...emptySyncState(), binding: { endpoint: LEGACY_SYNC_ENDPOINT, userId: 'owner', username: 'owner' } }
     setActivePinia(createPinia())
     sync = useCloudSyncStore()
     await sync.initialize()
-    expect(sync.endpoint).toBe('https://sync.example.test')
-    sync.endpoint = 'https://different.example.test'
+    expect(sync.endpoint).toBe(LEGACY_SYNC_ENDPOINT)
+    sync.endpoint = OFFICIAL_SYNC_DOMAIN
     await expect(sync.authenticate('login', 'owner', 'private-password')).rejects.toThrow('原服务器地址')
     await expect(sync.recover('owner', 'private-recovery', 'new-password')).rejects.toThrow('原服务器地址')
     expect(memory.requests).toHaveLength(0)
-    sync.endpoint = 'https://sync.example.test'
+    sync.endpoint = LEGACY_SYNC_ENDPOINT
     await expect(sync.authenticate('register', 'new-account', 'private-password', 'invite')).rejects.toThrow('已绑定账号')
     expect(memory.requests).toHaveLength(0)
   })

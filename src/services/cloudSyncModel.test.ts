@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNovelStore } from '@/stores/novel'
 import { createTestProjectBackup as createProjectBackup, plannedProjectWorkspace } from '@/test/projectBackupFixture'
-import { canonicalJson, decideSync, hashPayload, mergeCloudDocuments, normalizeSyncEndpoint, parseCloudDocument, projectDocuments } from './cloudSyncModel'
+import { canonicalJson, decideSync, hashPayload, mergeCloudDocuments, normalizeSyncEndpoint, parseCloudDocument, projectDocuments,
+  DEFAULT_SYNC_ENDPOINT, OFFICIAL_SYNC_DOMAIN, LEGACY_SYNC_ENDPOINT, isOfficialSyncEndpoint, syncIdentity } from './cloudSyncModel'
 import { parseInspirationSession } from './inspirationSessions'
 import { contractCards, parseContractExploration, toggleContractCard } from './storyContract'
 import { characterStateFixture } from '@/test/characterStateFixture'
@@ -124,6 +125,17 @@ describe('云同步文档与冲突判断', () => {
     for (const value of ['', '不是地址', 'http://example.org', 'https://user:pass@example.org', 'https://example.org/path', 'https://example.org/?key=secret']) {
       expect(() => normalizeSyncEndpoint(value)).toThrow()
     }
+  })
+  it('defaults to the official domain and uses the legacy IP as the shared official identity', () => {
+    expect(OFFICIAL_SYNC_DOMAIN).toBe('https://api.mobish.cn')
+    expect(LEGACY_SYNC_ENDPOINT).toBe('https://154.94.227.164')
+    expect(DEFAULT_SYNC_ENDPOINT).toBe(OFFICIAL_SYNC_DOMAIN)
+    for (const endpoint of [`${OFFICIAL_SYNC_DOMAIN}/`, `${LEGACY_SYNC_ENDPOINT}:443`]) {
+      expect(isOfficialSyncEndpoint(endpoint)).toBe(true)
+      expect(syncIdentity(endpoint)).toBe(LEGACY_SYNC_ENDPOINT)
+    }
+    expect(isOfficialSyncEndpoint('https://custom.example.test/')).toBe(false)
+    expect(syncIdentity('https://custom.example.test/')).toBe('https://custom.example.test')
   })
   it('has stable serialization and hashes', async () => {
     expect(canonicalJson({ z: [2, 1], a: { y: 2, x: 1 } })).toBe(canonicalJson({ a: { x: 1, y: 2 }, z: [2, 1] }))

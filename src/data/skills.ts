@@ -70,6 +70,29 @@ const builtInWritingSkills: WritingSkill[] = [
     createdAt: CREATED_AT,
     updatedAt: CREATED_AT,
   },
+  {
+    id: 'builtin-scene-detail',
+    name: '场景描写',
+    description: '选中一段，补足感官和具体细节，让场景立得起来。',
+    task: 'writing',
+    instructions: '只写视角人物此刻能看到、听到、闻到或摸到的东西，挑两三样有分量的具体细节，不要罗列。细节和人物的处境、情绪有关：同一间屋子，紧张时注意到门锁，疲惫时注意到椅子。多用名词和动词，少堆形容词和比喻；写完描写不要解释它象征什么。原有的动作和对话保留，不为描写拖慢情节。',
+    enabled: true,
+    onDemand: true,
+    builtIn: true,
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-chapter-hook',
+    name: '章末钩子',
+    description: '章节结尾留下新的变化或问题，让读者想翻下一章。',
+    task: 'writing',
+    instructions: '一章快结束时，用一个新的变化收尾：冒出新信息、计划受阻、人物做了一个有代价的决定，或者留下一个还没回答的问题。这个变化要从本章已经发生的事里长出来，不凭空插入和前文无关的意外。不用「他不知道的是……」这类旁白预告，也不在结尾总结本章或抒发感慨。',
+    enabled: false,
+    builtIn: true,
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+  },
 ]
 
 /** 内置技能的旧版默认文字。用户没有改过的旧文字在载入时换成当前版本；改过的保持不变。 */

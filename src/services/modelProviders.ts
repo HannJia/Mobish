@@ -1,3 +1,5 @@
+import { IS_WEB_BUILD } from './features'
+
 // 添加模型时可选的常用官方服务商。只预填官方接口地址和联网方式；
 // 模型名称随服务商更新较快，由“获取模型列表”或用户自己填写，不在这里写死。
 export type ChatSearchAdapter = 'qwen' | 'zhipu' | 'gemini' | 'search-service'
@@ -142,4 +144,10 @@ export function isLocalModelUrl(baseUrl: string): boolean {
     const host = new URL(baseUrl.trim()).hostname.replace(/^\[|\]$/g, '')
     return host === '127.0.0.1' || host === 'localhost' || host === '::1'
   } catch { return false }
+}
+
+/** 网页版里浏览器不能直接调用的对话接口：智谱的对话接口不允许跨域（联网搜索和向量接口允许）。 */
+export const WEB_CHAT_BLOCKED = '网页版不能直接调用智谱的对话接口（智谱不允许网页直连）。请在桌面版使用，或换其他服务商；智谱的联网搜索和语义检索在网页版可以用。'
+export function webChatBlocked(baseUrl: string) {
+  return IS_WEB_BUILD && detectModelProvider(baseUrl)?.id === 'zhipu'
 }

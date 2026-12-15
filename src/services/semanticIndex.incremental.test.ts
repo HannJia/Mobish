@@ -1,4 +1,6 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { queryPersistedSemanticEvidence, syncSemanticIndexForNovel, SemanticSourceChangedError } from './semanticIndex'
 import { embeddingSourceId } from './embeddings'
 import { createChapterSourceBinding } from './derivedSources'
@@ -11,6 +13,8 @@ import { execute, queryAll, runTransaction } from './database'
 import { augmentWritingContextWithVectorMemory, buildWritingContext } from './context'
 
 const memory = new Map<string, string>()
+const factory = new IDBFactory()
+beforeEach(() => stubBrowserDatabase(factory))
 const now = '2026-01-01T00:00:00.000Z'
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -313,7 +317,7 @@ describe('当前来源与持久化记忆一致性', () => {
     const source = () => ({ novel, knowledgeBases: [] })
     await syncSemanticIndexForNovel(source)
     novel.chapters[0].content = '铜盒交给了掌柜。'
-    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('synthetic disk failure') })
+    const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => { throw new Error('synthetic disk failure') })
     await expect(syncSemanticIndexForNovel(source)).rejects.toThrow('synthetic disk failure')
     write.mockRestore()
     const stored = queryAll<{ content: string }>('SELECT content FROM semantic_index WHERE novel_id = ?', [novel.id])

@@ -3,7 +3,7 @@ import { useConfigStore, type ModelConfig } from '@/stores/config'
 import type { ChatSearchProtocol, ChatSearchRecord, ChatSource } from '@/types/chat'
 import { finishAiActivity, startAiActivity } from './aiActivity'
 import { resolveAiProtocol } from './aiProtocols'
-import { autoSearchAdapter, type ChatSearchAdapter } from './modelProviders'
+import { autoSearchAdapter, WEB_CHAT_BLOCKED, webChatBlocked, type ChatSearchAdapter } from './modelProviders'
 import { readSearchPayload, SearchResponseError as SearchError } from './searchResponse'
 import { effectiveWebSearchLabel, isWebSearchServiceConfigured, searchContextMessage, searchWebWithFallback, WEB_SEARCH_PROVIDERS, WebSearchServiceError } from './webSearchService'
 
@@ -332,6 +332,7 @@ async function chatWithBuiltInSearch(options: AssistantChatOptions, mode: Exclud
   }
   if (!model.apiKey.trim()) throw new Error('请先在设置中填写有效的 API 密钥。')
   if (model.apiKey.startsWith('enc:') || model.apiKey.includes('***')) throw new Error('API 密钥是密文或遮蔽文本，请填写当前服务商的有效密钥。')
+  if (webChatBlocked(model.baseUrl)) throw new Error(WEB_CHAT_BLOCKED)
   let path = '/chat/completions'
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${model.apiKey}` }
   let body: Json = { model: model.modelName, messages, max_tokens: model.maxTokens, stream: false }

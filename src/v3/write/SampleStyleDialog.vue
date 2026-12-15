@@ -24,6 +24,7 @@
     <template #footer>
       <span class="l">确认后，本书的 AI 写作会使用这些规则。</span>
       <button type="button" class="m-btn" :disabled="saving" @click="emit('close')">取消</button>
+      <button type="button" class="m-btn" :disabled="busy || !rules.trim() || savedSkill === rules.trim()" title="存进「写作技能」，以后可以在其他作品里也打开它" @click="saveAsSkill">另存为写作技能</button>
       <button type="button" class="m-btn zhu" :disabled="busy || !preview" @click="save">{{ saving ? '保存中…' : '确认应用写法' }}</button>
     </template>
   </V3Modal>
@@ -38,10 +39,12 @@ import { extractSampleStyleRules, MAX_SAMPLE_RULES_LENGTH, MAX_STYLE_SAMPLE_LENG
 import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Field from '@/v3/components/form/V3Field.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
+import { useMessage } from '@/v3/feedback'
 
 const props = defineProps<{ novelId: string; sample: string; previousRules: string }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-const config = useConfigStore(), novels = useNovelStore()
+const config = useConfigStore(), novels = useNovelStore(), message = useMessage()
+const savedSkill = ref('')
 const rules = ref(props.previousRules), original = ref(''), error = ref('')
 const trial = shallowRef<{ rules: string; original: string; rewrite: string }>()
 const operation = ref<'extract' | 'trial'>()
@@ -75,6 +78,21 @@ async function run(kind: 'extract' | 'trial') {
     controller = undefined
     operation.value = undefined
   }
+}
+
+/** 另存为只在本书启用的写作技能，和「确认应用写法」互不影响。 */
+async function saveAsSkill() {
+  const text = rules.value.trim()
+  if (!text || busy.value) return
+  const title = novels.getNovel(props.novelId)?.title || '本书'
+  const skill = config.addSkill({ name: ('《' + title + '》选段写法').slice(0, 80), description: '从选中的样文提炼的写法规则。',
+    task: 'writing', instructions: text, enabled: false })
+  config.setBookSkill(props.novelId, skill.id, true)
+  try {
+    await config.saveConfig()
+    savedSkill.value = text
+    message.success('已存为写作技能「' + skill.name + '」，只在本书使用；可以在设置的「写作技能」里改为所有作品使用')
+  } catch (cause) { error.value = errorText(cause, '写作技能保存失败，请重试。') }
 }
 
 function extract() { if (props.sample.length <= MAX_STYLE_SAMPLE_LENGTH) void run('extract') }

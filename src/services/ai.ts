@@ -5,7 +5,7 @@ import type { WritingSkillTask } from '@/types/skill'
 import { finishAiActivity, startAiActivity } from '@/services/aiActivity'
 import { structuredRequestFields, type StructuredOutputMode } from './aiStructuredRequest'
 import { assertStructuredOutputComplete, safeAiErrorMessage, validateStructuredJson } from './aiDiagnostics'
-import { isLocalModelUrl } from './modelProviders'
+import { isLocalModelUrl, WEB_CHAT_BLOCKED, webChatBlocked } from './modelProviders'
 import { adjustBodyForParameterError, isTerminalProviderError } from './aiParameterRetry'
 import { explainAiError } from './aiErrorExplain'
 import { AI_PROTOCOL_LABELS, aiHeaders, aiObject, aiRequest, decodeAiEvent, decodeAiReply, resolveAiProtocol, type AiProtocol } from './aiProtocols'
@@ -47,6 +47,10 @@ export interface ChatCompletionOptions {
   timeoutMs?: number // 覆盖默认请求超时
   idleTimeoutMs?: number // 设置后改用正文输出空闲超时
   skillTask?: Exclude<WritingSkillTask, 'all'>
+  /** 为哪本书发的请求；带上时按这本书的写作技能开关注入技能，不带时只看全局开关。 */
+  novelId?: string
+  /** 作者这次点选的按需技能 id。 */
+  skillIds?: readonly string[]
   activityParentId?: string
   redactErrors?: boolean
   noAutomaticRetry?: boolean
@@ -288,6 +292,7 @@ function modelBaseUrl(model: Pick<ModelConfig, 'baseUrl'>): string {
 
 async function chatCompletion(options: ChatCompletionOptions, probe = false): Promise<ChatCompletionResult> {
   const { model, messages, signal, maxTokens } = options
+  if (webChatBlocked(model.baseUrl)) throw new Error(WEB_CHAT_BLOCKED)
   const protocol = resolveAiProtocol(model)
   const requestData = aiRequest(protocol, model, serializeChatMessages(messages), maxTokens || model.maxTokens, {
     ...structuredRequestFields(model, options.structuredOutput),
@@ -419,7 +424,7 @@ export async function callAI(options: ChatCompletionOptions): Promise<ChatComple
   try {
     if (options.skillTask) {
       try {
-        const skillPrompt = useConfigStore().getSkillPrompt(options.skillTask)
+        const skillPrompt = useConfigStore().getSkillPrompt(options.skillTask, options.novelId, options.skillIds)
         enrichedOptions = { ...options, messages: applySkillInstructions(options.messages, skillPrompt) }
       } catch {
         // Pinia 尚未初始化的独立调用不注入 Skill。

@@ -82,7 +82,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       context = await augmentWritingContextWithVectorMemory(novel, target, context, undefined, runtime.getStoryMemories)
       ensureCurrent(); signal?.throwIfAborted()
       const messages = buildChapterPrompt(novel, context.outlineContext, context.chapterGuidance || '第' + (chapterIndex + 1) + '章', context.previousSummary, context.lastParagraph, '', buildChapterFactCard(novel, target, context))
-      const generate = () => callAI({ model: runtime.writingModel, skillTask: 'writing', taskName: '自动写作第' + (chapterIndex + 1) + '章',
+      const generate = () => callAI({ model: runtime.writingModel, skillTask: 'writing', novelId: novel.id, taskName: '自动写作第' + (chapterIndex + 1) + '章',
         messages: appendPersonalStyle(messages, runtime.getPersonalStyle?.(novel, chapterIndex)),
         maxTokens: chapterOutputTokenBudget(runtime.writingModel.maxTokens, resolveChapterLengthPolicy(novel.chapterLengthPolicy).targetWords),
         // 关闭思考（只对已核实的 DeepSeek 官方接口生效）：默认 4096 的输出上限会被思考用光，写不出正文。
@@ -118,7 +118,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
         creationDraft: runtime.getCreationDraft?.(), canonMutations: runtime.getCanonMutations?.(), storyMemories: runtime.getStoryMemories?.() })
       const signature = input.signature
       let report: string
-      try { report = await requestCoveredContentReview({ source: draft!.content, chapterIndex, model: runtime.reviewModel,
+      try { report = await requestCoveredContentReview({ source: draft!.content, chapterIndex, novelId: novel.id, model: runtime.reviewModel,
         buildContext: input.buildContext,
         ensureCurrent: () => { ensureCurrent(); signal?.throwIfAborted() }, signal, requestLifecycle: requestLifecycle('review'), idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS,
         checkpoint: draft!.reviewCoverage?.checkpoint, checkpointKey: signature,

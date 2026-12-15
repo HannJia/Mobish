@@ -55,6 +55,7 @@
   <Teleport defer to="#v3-view-tools">
     <button v-if="session.novel.value" type="button" class="m-btn sm" :disabled="busy" @click="bookStyleOpen = true"
       :title="session.novel.value.writingStyle.styleBinding?.name || '设置本书文风'">当前文风<span v-if="session.novel.value.writingStyle.styleBinding"> · {{ session.novel.value.writingStyle.styleBinding.name }}</span></button>
+    <button v-if="session.novel.value" type="button" class="m-btn sm" :disabled="busy" title="选择本书使用哪些写作技能" @click="bookSkillsOpen = true">写作技能</button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': sideOpen && !focused }" title="目录" aria-label="切换目录" :aria-pressed="sideOpen && !focused" @click="toggleSide"><V3Icon name="sideL" /></button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': deskOpen && !focused }" title="案头" aria-label="切换案头" :aria-pressed="deskOpen && !focused" @click="toggleDesk"><V3Icon name="sideR" /></button>
     <button type="button" class="m-ibtn" :class="{ 'view-on': focused }" title="专注（Esc 退出）" aria-label="切换专注模式" :aria-pressed="focused" @click="focused = !focused"><V3Icon name="expand" /></button>
@@ -216,9 +217,9 @@
             </article>
             <article v-else-if="item.revisionId && revisionMap[item.revisionId]" class="margin-slip" :data-guide="firstMarginRevisionId === item.id ? 'write.candidate' : undefined">
               <div class="slip-head"><span>正文修订候选</span><span>未入正文</span></div>
-              <div class="slip-body"><del v-if="revisionMap[item.revisionId].before">{{ revisionMap[item.revisionId].before }}</del><ins>{{ revisionMap[item.revisionId].after || '（删除此段）' }}</ins></div>
+              <RevisionDiffView class="slip-body" :diff="revisionMap[item.revisionId].diff" :skipped="revisionSkips[item.revisionId]" />
               <div class="slip-acts">
-                <button type="button" class="m-btn xs pri" :disabled="busy || locked" @click="onboarding.markSeen('write.candidate'); acceptRevision(item.revisionId)">采纳</button>
+                <button type="button" class="m-btn xs pri" :disabled="busy || locked || revisionMap[item.revisionId].picked === 0" @click="onboarding.markSeen('write.candidate'); acceptRevision(item.revisionId)">{{ revisionMap[item.revisionId].picked < revisionMap[item.revisionId].diff.blocks ? '采纳勾选的' : '采纳' }}</button>
                 <button type="button" class="m-btn xs" :disabled="busy || locked" title="放弃这一版并按同样要求重新生成" @click="onboarding.markSeen('write.candidate'); regenerateRevision(item.revisionId)">换一版</button>
                 <button type="button" class="m-btn xs" title="从页边收起，稍后在“候选”中处理" @click="onboarding.markSeen('write.candidate'); parkRevision(item.revisionId)">暂存</button>
                 <button type="button" class="m-btn xs" :disabled="busy" @click="onboarding.markSeen('write.candidate'); rejectRevision(item.revisionId)">不用</button>
@@ -308,9 +309,11 @@
           <div class="finding-head"><span class="m-tag jin">未入正文</span><strong>正文修订候选</strong><span v-if="parkedRevisions.has(item.id)" class="m-tag dai">已暂存</span></div>
           <p>{{ item.row.reason }}</p>
           <p v-if="!item.current" class="revision-stale" role="alert">正文已变化，这一版不能直接采纳，可以换一版。</p>
-          <div class="revision-diff"><del v-if="item.before">{{ item.before }}</del><ins>{{ item.after || '（删除此段）' }}</ins></div>
+          <p v-if="item.diff.blocks > 1" class="m-muted m-tiny">共 {{ item.diff.blocks }} 处改动，取消勾选的保留原文。</p>
+          <RevisionDiffView class="revision-diff" :diff="item.diff" :skipped="revisionSkips[item.id]" :selectable="item.diff.blocks > 1" @toggle="block => toggleRevisionBlock(item.id, block)" />
           <div class="finding-actions">
-            <button class="m-btn xs zhu" type="button" :disabled="busy || locked || !item.current" @click="acceptRevision(item.id)">采纳入正文</button>
+            <button class="m-btn xs zhu" type="button" :disabled="busy || locked || !item.current || item.picked === 0"
+              :title="item.picked === 0 ? '至少勾选一处改动' : undefined" @click="acceptRevision(item.id)">{{ item.picked < item.diff.blocks ? `采纳勾选的 ${item.picked} 处` : '采纳入正文' }}</button>
             <button class="m-btn xs" type="button" :disabled="busy || locked || !item.current" title="先在下面改好这段候选文字，再采纳" @click="startEditAccept(item.id)">改后采纳</button>
             <button class="m-btn xs" type="button" :disabled="busy || locked" @click="regenerateRevision(item.id)">换一版</button>
             <button class="m-btn xs" type="button" :disabled="!item.current" @click="editor?.revealRange(item.start, item.end)">定位</button>
@@ -404,12 +407,16 @@
   <div v-if="selectedText && selectionRect && !busy && !styleSample" ref="selectionTools" class="selection-tools" role="toolbar" aria-label="选区 AI 操作" :style="selectionToolStyle" @mousedown.prevent>
     <span>{{ selectedText.length }} 字</span>
     <template v-if="!locked">
-      <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button><i />
+      <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button>
+      <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen">按技能改写</button><i />
       <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionDirections()">接下来怎么写</button>
       <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button>
       <GuideBeacon :visible="writeBeacons.includes('write.selection')" beacon-id="write.selection" />
     </template>
     <button type="button" @click="openSampleStyle">提炼写法</button>
+    <div v-if="skillPickOpen && !locked && onDemandSkills.length" class="selection-skills" role="group" aria-label="按技能改写">
+      <button v-for="skill in onDemandSkills" :key="skill.id" type="button" :title="skill.description" @click="runSkillRewrite(skill)">{{ skill.name }}</button>
+    </div>
   </div>
   <V3Modal v-if="reviewReplacement" :show="true" title="采纳审校修改" :closable="!busy" @update:show="reviewReplacement = undefined">
     <blockquote>{{ reviewReplacement.quote }}</blockquote>
@@ -421,6 +428,7 @@
     </template>
   </V3Modal>
   <BookStyleDialog v-if="bookStyleOpen && session.novel.value" :book="session.novel.value" @close="bookStyleOpen = false" />
+  <BookSkillsDialog v-if="bookSkillsOpen && session.novel.value" :book="session.novel.value" @close="bookSkillsOpen = false" />
   <SampleStyleDialog v-if="styleSample" :novel-id="styleSample.novelId" :sample="styleSample.text" :previous-rules="styleSample.previousRules"
     @close="styleSample = undefined" @saved="finishSampleStyle" />
   <button v-if="focused" type="button" class="focus-hint" @click="focused = false">专注模式 · 按 Esc 退出</button>
@@ -486,6 +494,8 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { useNovelStore } from '@/stores/novel'
 import { WORKFLOW_STEPS, chapterDot, deriveChapterPendingCanon, derivePreviousChapterPendingCanon } from '../selectors/chapterWorkflow'
 import { anchorFindings, candidateAnchor, locateQuote, relocateFindings, revisionPreview, type Anchor } from './marks'
+import { editedSegment, revisionDiff } from './revisionDiff'
+import RevisionDiffView from './RevisionDiffView.vue'
 import { getApprovedPlanning } from '@/services/reconstructionPlanning'
 import { getChapterOutlineView } from '@/services/chapterOutline'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
@@ -504,6 +514,8 @@ import type { ChapterDeletionBaseline } from '@/services/chapterDeletionTransact
 import { MAX_STYLE_SAMPLE_LENGTH } from '@/services/sampleStyle'
 import SampleStyleDialog from './SampleStyleDialog.vue'
 import BookStyleDialog from '@/v3/style/BookStyleDialog.vue'
+import BookSkillsDialog from '@/v3/write/BookSkillsDialog.vue'
+import type { WritingSkill } from '@/types/skill'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Field from '@/v3/components/form/V3Field.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
@@ -678,6 +690,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', closeFinishOutside, true)
 })
 watch([sideOpen, deskOpen, focused], () => { selectionRect.value = null })
+watch(selectionRect, () => { skillPickOpen.value = false })
 const completionOpen = ref(false), confirmationVersion = ref(''), completionDialog = ref<HTMLElement>()
 const sealVisible = ref(false)
 let completionTrigger: HTMLElement | null = null
@@ -698,6 +711,7 @@ const characterFocusId = ref('')
 const parkedRevisions = ref(new Set<string>())
 /** 记住每份修订候选的生成要求，换一版时沿用。 */
 const revisionInstructions = new Map<string, string>()
+const revisionSkills = new Map<string, readonly string[]>()
 const decisionBusy = ref(false)
 const editingCandidate = ref<CandidateChange>()
 const editingDecisionVersion = ref('')
@@ -748,6 +762,11 @@ const findingTypeLabel: Record<ReviewFinding['type'], string> = {
 const reviewFilter = ref<'all' | 'open' | 'blocker' | 'warning' | 'suggestion' | 'foreshadowing'>('all')
 const selectedFindingId = ref('')
 const bookStyleOpen = ref(false)
+const bookSkillsOpen = ref(false)
+const skillPickOpen = ref(false)
+/** 选区工具条里可点选的按需技能：写作类、在本书启用的。 */
+const onDemandSkills = computed(() => configStore.skills.filter(skill => skill.onDemand && (skill.task === 'writing' || skill.task === 'all')
+  && configStore.skillEnabledFor(skill, session.novel.value?.id)))
 const reviewReplacement = ref<{ id: string; version: string; content: string; quote: string; start: number; end: number; text: string; suggestion?: string }>()
 const candidateTypeLabel: Record<CandidateChange['type'], string> = { fact: '事实', state: '状态', relationship: '关系', timeline: '时间', plotline: '情节线', foreshadowing: '伏笔', knowledge: '知情', event_causality: '因果' }
 const chapters = computed(() => [...(session.novel.value?.chapters || [])].sort((a, b) => a.chapterIndex - b.chapterIndex))
@@ -831,8 +850,23 @@ const effectiveNovel = computed(() => session.novel.value && session.chapter.val
 const openPromises = computed(() => (effectiveNovel.value?.eventLog || []).filter(event => event.type === '伏笔' && event.chapterIndex >= 0
   && event.chapterIndex < (session.chapter.value?.chapterIndex ?? 0) && !['resolved', 'abandoned', 'unverified'].includes(event.status || '')))
 const pendingRevisionRows = computed(() => session.pendingRevisions?.value ?? (session.pendingRevision.value ? [session.pendingRevision.value] : []))
-const revisionViews = computed(() => pendingRevisionRows.value.map(row => ({ id: row.id, row,
-  ...revisionPreview(row, session.content.value, session.contextVersion.value) })))
+/** 修订候选里取消勾选、保留原文的改动处（按候选记，仅本次打开有效）。 */
+const revisionSkips = ref<Record<string, ReadonlySet<number>>>({})
+const revisionViews = computed(() => pendingRevisionRows.value.map(row => {
+  const diff = revisionDiff(row)
+  return { id: row.id, row, diff, picked: diff.blocks - (revisionSkips.value[row.id]?.size ?? 0),
+    ...revisionPreview(row, session.content.value, session.contextVersion.value) }
+}))
+function toggleRevisionBlock(id: string, block: number) {
+  const next = new Set(revisionSkips.value[id])
+  if (!next.delete(block)) next.add(block)
+  revisionSkips.value = { ...revisionSkips.value, [id]: next }
+}
+/** 有取消勾选的改动处时，按「改后采纳」把勾选结果换算成要采纳的文字。 */
+function pickedSegment(id: string) {
+  const item = revisionMap.value[id], skipped = revisionSkips.value[id]
+  return item && skipped?.size ? editedSegment(item.row, item.diff, skipped) : undefined
+}
 const revisionMap = computed(() => Object.fromEntries(revisionViews.value.map(item => [item.id, item])))
 const selectionToolStyle = computed(() => {
   const rect = selectionRect.value
@@ -1050,6 +1084,7 @@ watch(() => session.chapter.value?.id, (_id, previous) => {
   activeTab.value = routeTab() || (previous ? activeTab.value : chapterHasOutline.value ? 'outline' : 'chat')
   characterFocusId.value = ''
   parkedRevisions.value = new Set()
+  revisionSkips.value = {}
   editingCandidate.value = undefined
   causalityCandidateId.value = ''
   versionOpen.value = false
@@ -1270,11 +1305,12 @@ function marginsVisible(): boolean {
 
 // 生成的修订候选直接出现在页边，与对应批注并排；窄屏页边隐藏时切到“候选”标签，
 // 页边可见但锚点滚出视口时自动滚回可见位置并重排浮签。
-async function proposeRevision(mode: SelectionRevisionMode, instruction: string, range: { start: number; end: number }) {
+async function proposeRevision(mode: SelectionRevisionMode, instruction: string, range: { start: number; end: number }, skillIds?: readonly string[]) {
   const before = new Set(pendingRevisionRows.value.map(row => row.id))
-  await ai.generateSelection(mode, instruction, range)
+  await ai.generateSelection(mode, instruction, range, skillIds)
   const created = pendingRevisionRows.value.find(row => !before.has(row.id))
   if (created) revisionInstructions.set(created.id, instruction)
+  if (created && skillIds?.length) revisionSkills.set(created.id, skillIds)
   await nextTick()
   if (!showMargins.value || !marginsVisible()) {
     showDesk('candidate')
@@ -1296,6 +1332,13 @@ async function runSelection(mode: SelectionRevisionMode) {
   selectionRect.value = null
   await runDecision(() => proposeRevision(mode, '', range))
 }
+async function runSkillRewrite(skill: WritingSkill) {
+  if (!selectedText.value || locked.value) return
+  const range = { start: selection.value.start, end: selection.value.end }
+  selectionRect.value = null
+  skillPickOpen.value = false
+  await runDecision(() => proposeRevision('rewrite', '按写作技能「' + skill.name + '」改写这段。', range, [skill.id]))
+}
 async function generateFindingRevision(finding: ReviewFinding) {
   const anchor = anyFindingAnchor(finding)
   if (!anchor || !isOpenFinding(finding) || locked.value) return
@@ -1315,9 +1358,10 @@ async function regenerateRevision(id: string) {
   }
   const instruction = [revisionInstructions.get(id), '请给出与上一版明显不同的写法。'].filter(Boolean).join('\n')
   await runDecision(async () => {
-    await proposeRevision(mode, instruction, range)
+    await proposeRevision(mode, instruction, range, revisionSkills.get(id))
     await session.rejectRevision(id, 'rerolled')
     revisionInstructions.delete(id)
+    revisionSkills.delete(id)
   })
 }
 function parkRevision(id: string) { parkedRevisions.value = new Set([...parkedRevisions.value, id]) }
@@ -1433,10 +1477,12 @@ async function acceptRevision(id: string) {
   if (!revisionMap.value[id]?.current || locked.value) return
   await runDecision(async () => {
     if (!session.saved.value && !await session.saveNow()) return
-    if (await session.acceptRevision(id)) {
+    const partial = pickedSegment(id)
+    if (await session.acceptRevision(id, partial)) {
       selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null
       revisionInstructions.delete(id)
-      ai.statusText.value = '修订已采纳。改动处的批注待重审，其余批注仍在原处。'
+      ai.statusText.value = partial === undefined ? '修订已采纳。改动处的批注待重审，其余批注仍在原处。'
+        : '已采纳勾选的改动，没勾选的保留原文。改动处的批注待重审。'
     }
   }, true)
 }
@@ -1444,7 +1490,7 @@ async function acceptRevision(id: string) {
 const editAccept = ref<{ id: string; text: string }>()
 function startEditAccept(id: string) {
   const row = revisionMap.value[id]?.row
-  if (row) editAccept.value = { id, text: revisionSegments(row).aiText }
+  if (row) editAccept.value = { id, text: pickedSegment(id) ?? revisionSegments(row).aiText }
 }
 async function confirmEditAccept() {
   const target = editAccept.value
@@ -1691,9 +1737,10 @@ const previousPendingCanon = computed(() => {
 .write-type-field input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--zhu); }
 .selection-tools { position: fixed; z-index: 60; display: flex; flex-wrap: wrap; width: max-content; box-sizing: border-box; align-items: center; justify-content: center; gap: 3px; padding: 5px 8px; border-radius: 8px; background: var(--rail); color: var(--rail-hi); box-shadow: var(--shadow-3); font: 12px/1.5 var(--f-ui); }
 .selection-tools > span { color: var(--rail-ink); font: 11px var(--f-num); padding: 0 6px; }.selection-tools button { padding: 6px 7px; border-radius: 4px; white-space: nowrap; }.selection-tools button:hover { background: var(--rail-active); }.selection-tools button:disabled { opacity: .4; cursor: not-allowed; }.selection-tools i { height: 16px; border-left: 1px solid var(--rail-line); margin: 0 3px; }
+.selection-skills { display: flex; flex-basis: 100%; flex-wrap: wrap; justify-content: center; gap: 3px; padding-top: 4px; margin-top: 2px; border-top: 1px solid var(--rail-line); }
 .focus-hint { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); font-size: 13px; color: var(--ink-3); background: var(--paper); padding: 6px 12px; border-radius: 20px; box-shadow: var(--shadow-1); z-index: 30; }.is-focused .paper-margins { opacity: .4; transition: opacity .2s; }.is-focused .paper-margins:hover { opacity: 1; }
 .edit-accept { display: grid; gap: 6px; margin-top: 8px; }.edit-accept textarea { width: 100%; box-sizing: border-box; font: 14px/1.8 var(--f-serif); resize: vertical; }.edit-accept p { margin: 0; }.edit-accept-actions { display: flex; gap: 6px; }
-.candidate-section-title { font-size: 12px; color: var(--ink-3); margin: 18px 0 10px; }.revision-diff { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.8 var(--f-serif); max-height: 440px; overflow: auto; margin: 10px 0; }.revision-diff del { padding: 7px; background: var(--zhu-soft); margin-bottom: 8px; }.revision-diff ins { padding: 7px; }.revision-stale { color: var(--zhu) !important; font-size: 12px; line-height: 1.6; }
+.candidate-section-title { font-size: 12px; color: var(--ink-3); margin: 18px 0 10px; }.revision-diff { max-height: 440px; overflow: auto; margin: 10px 0; }.revision-stale { color: var(--zhu) !important; font-size: 12px; line-height: 1.6; }
 .context-note { margin: 0 0 18px; font-size: 13px; color: var(--ink-3); line-height: 1.7; }.context-section { margin-bottom: 20px; }.context-section h4 { font: 600 12px var(--f-ui); color: var(--ink-3); margin: 0 0 10px; letter-spacing: .06em; }.memory-person { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); margin-bottom: 6px; }.memory-person > div { min-width: 0; }.memory-person strong { font-size: 13px; }.memory-person small { display: block; font-size: 13px; color: var(--ink-3); }.knowledge-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 5px; }.knowledge-chips span { padding: 2px 6px; font-size: 11px; background: var(--panel-2); color: var(--ink-3); border-radius: 4px; overflow-wrap: anywhere; }.knowledge-chips .knows { background: var(--qing-soft); color: var(--qing); }.knowledge-chips .suspects { background: var(--jin-soft); color: var(--jin); }.knowledge-chips .false_belief { background: var(--zi-soft); color: var(--zi); }.context-warning { font-size: 13px; color: var(--zi); }.memory-promise { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }.memory-promise i { background: var(--qing); }.memory-promise small { margin-left: auto; white-space: nowrap; color: var(--ink-4); font-size: 11px; }.memory-beat { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 8px 0; color: var(--ink-2); }.memory-beat .icon { color: var(--ink-4); margin-top: 3px; }.memory-scene { padding: 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; background: var(--paper); }.memory-scene.on { border-color: var(--zhu); }.memory-scene p { margin: 5px 0; color: var(--ink-2); }.memory-scene small { color: var(--ink-3); }.context-isolation { display: flex; gap: 8px; padding: 10px; border: 1px dashed var(--line-2); border-radius: 8px; font-size: 13px; color: var(--ink-3); line-height: 1.65; }.memory-panel :deep(.time-box) { margin: 0 0 18px; }.m-link { color: var(--dai); text-decoration: none; font-size: 13px; }.panel-title .m-link { display: inline-flex; align-items: center; }
 .completion-overlay .gate-list { padding: 0; }.completion-overlay .gate-row { grid-template-columns: 9px 110px 1fr; }.completion-changes { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }.completion-changes h4 { margin: 0 0 8px; font: 600 14px var(--f-serif); }.completion-changes p { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.65; }.completion-changes .m-tag { flex: none; margin-top: 1px; }.completion-note { padding: 10px; background: var(--panel); color: var(--ink-3); font-size: 12px; line-height: 1.7; }
 .seal-overlay { position: fixed; inset: 0; z-index: 910; pointer-events: none; display: grid; place-content: center; justify-items: center; gap: 30px; background: color-mix(in srgb, var(--paper) 60%, transparent); }.chapter-seal { width: 172px; height: 172px; display: grid; place-items: center; border: 6px solid var(--zhu); color: var(--zhu); font: 700 54px/1 var(--f-kai); letter-spacing: .08em; writing-mode: vertical-rl; border-radius: 8px; transform: rotate(-8deg); box-shadow: inset 0 0 0 3px var(--paper), inset 0 0 0 5px var(--zhu); animation: chapter-stamp .7s var(--ease); }.seal-overlay > span { font-size: 12px; color: var(--ink-2); }@keyframes chapter-stamp { 0% { opacity: 0; transform: rotate(-18deg) scale(2.4); }65% { opacity: 1; transform: rotate(-8deg) scale(.94); }100% { transform: rotate(-8deg) scale(1); } }
@@ -1757,7 +1804,7 @@ const previousPendingCanon = computed(() => {
 .margin-slip { background: var(--slip); border: 1px solid var(--slip-line); border-radius: 3px; padding: 11px 10px 9px; box-shadow: var(--shadow-slip); transform: rotate(-.6deg); position: relative; }
 .margin-slip::before { content: ''; position: absolute; top: -5px; left: 50%; width: 10px; height: 10px; border-radius: 50%; background: var(--zhu-solid); box-shadow: var(--shadow-1); }
 .slip-head { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }.slip-head span:last-child { color: var(--jin); white-space: nowrap; }
-.slip-body { max-height: 220px; overflow: auto; font: 14px/1.75 var(--f-serif); white-space: pre-wrap; overflow-wrap: anywhere; }.slip-body del, .revision-diff del { display: block; color: var(--zhu); opacity: .8; }.slip-body ins, .revision-diff ins { display: block; text-decoration: none; background: var(--qing-soft); color: var(--qing); }
+.slip-body { max-height: 220px; overflow: auto; }
 .slip-story { font: 14px/1.6 var(--f-serif); margin: 0 0 5px; }.slip-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; font-size: 12px; color: var(--ink-2); margin: 0 0 8px; }.slip-acts { display: flex; gap: 4px; margin-top: 9px; flex-wrap: wrap; }.slip-acts .m-btn { height: 24px; padding: 0 6px; font-size: 12px; }
 .version-panel { flex: none; margin: -8px 24px 20px 0; padding: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }.version-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }.version-panel p { margin: 5px 0 10px; }.version-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }.version-select { min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 5px; background: var(--paper); color: var(--ink); }
 .editor-host { flex: 1 1 0; min-height: 0; overflow: hidden; }

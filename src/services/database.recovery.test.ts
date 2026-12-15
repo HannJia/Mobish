@@ -1,103 +1,102 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IDBObjectStore as FakeObjectStore } from 'fake-indexeddb'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
+import { BROWSER_DATABASE_KEY as key, readIndexedDatabase, writeIndexedDatabase } from './browserDatabaseStorage'
 
 const memory = new Map<string, string>()
 beforeEach(() => {
   vi.resetModules()
   memory.clear()
-  vi.stubGlobal('indexedDB', undefined)
+  stubBrowserDatabase()
   vi.stubGlobal('window', {})
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => memory.get(key) ?? null,
-    setItem: (key: string, value: string) => memory.set(key, value),
     removeItem: (key: string) => memory.delete(key),
   })
 })
-const key = 'mojian-v3-sqlite-db'
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('database recovery without destructive fallback', () => {
-  it('recovers an IndexedDB database from its backup without falling back to stale localStorage', async () => {
-    vi.stubGlobal('indexedDB', new IDBFactory())
-    let database = await import('./database'); await database.initDb()
-    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','最新正文')"))
-    const current = memory.get(key)!
-    const storage = await import('./browserDatabaseStorage')
-    await storage.writeIndexedDatabase(btoa('damaged-indexed-main'), current, false)
-    vi.resetModules(); database = await import('./database')
-    await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError', backupAvailable: true })
-    await database.recoverDatabase('backup')
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '最新正文' }])
-    vi.resetModules(); database = await import('./database'); await database.initDb()
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '最新正文' }])
-  })
-
-  it('saves and reopens through IndexedDB when localStorage is full, retaining the original blobs', async () => {
-    vi.stubGlobal('indexedDB', new IDBFactory())
-    let database = await import('./database'); await database.initDb()
-    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','原稿')"))
-    const primary = memory.get(key), backup = memory.get(key + '.bak')
-    localStorage.setItem = () => { throw new DOMException('quota', 'QuotaExceededError') }
-    await database.runTransaction(() => database.execute("UPDATE novels SET title = '迁移后正文'"), { restoreOnWriteFailure: true })
-    expect(memory.get(key)).toBe(primary); expect(memory.get(key + '.bak')).toBe(backup)
-    vi.resetModules(); database = await import('./database'); await database.initDb()
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '迁移后正文' }])
-    await database.runTransaction(() => database.execute("UPDATE novels SET title = '继续保存'"), { restoreOnWriteFailure: true })
-    vi.resetModules(); database = await import('./database'); await database.initDb()
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '继续保存' }])
-  })
-
-  it('reclaims unused SQLite pages on quota failure while retaining the previous database as backup', async () => {
-    const database = await import('./database')
-    await database.initDb()
-    await database.runTransaction(() => {
-      database.execute("INSERT INTO novels(id,title) VALUES ('kept','重要正文')")
-      database.execute('CREATE TABLE compaction_fixture(value TEXT)')
-      database.execute('INSERT INTO compaction_fixture(value) VALUES (?)', ['x'.repeat(500000)])
-    })
-    const original = memory.get(key)!
-    const quota = [...memory.values()].reduce((sum, value) => sum + value.length, 0) + 16384
-    let quotaFailures = 0
-    localStorage.setItem = (name: string, value: string) => {
-      const total = [...memory.entries()].reduce((sum, [item, text]) => sum + (item === name ? 0 : text.length), 0) + value.length
-      if (total > quota) { quotaFailures++; throw new DOMException('quota', 'QuotaExceededError') }
-      memory.set(name, value)
-    }
-    await database.runTransaction(() => database.execute('DELETE FROM compaction_fixture'), { restoreOnWriteFailure: true })
-    expect(quotaFailures).toBeGreaterThan(0)
-    expect(memory.get(key)!.length).toBeLessThan(original.length / 2)
-    expect(memory.get(key + '.bak')).toBe(original)
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '重要正文' }])
-    vi.resetModules()
-    const reopened = await import('./database'); await reopened.initDb()
-    expect(reopened.queryAll('SELECT title FROM novels')).toEqual([{ title: '重要正文' }])
-  })
-
-  it('retains durable and in-memory data when quota remains exhausted without free pages', async () => {
-    const database = await import('./database'); await database.initDb()
-    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','原稿')"))
-    const original = memory.get(key)
-    localStorage.setItem = () => { throw new DOMException('quota', 'QuotaExceededError') }
-    await expect(database.runTransaction(() => database.execute("UPDATE novels SET title = '未保存稿'"), { restoreOnWriteFailure: true })).rejects.toMatchObject({ name: 'QuotaExceededError' })
-    expect(memory.get(key)).toBe(original)
-    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '原稿' }])
-  })
-
-  it('serializes simultaneous initialization and retains corrupt browser data until explicit recovery', async () => {
+  it('initializes a fresh binary database once and leaves its healthy backup unchanged on reopen', async () => {
     let database = await import('./database')
     const [a, b] = await Promise.all([database.initDb(), database.initDb()])
     expect(a).toBe(b)
-    await database.runTransaction(() => database.execute("INSERT INTO novels (id, title) VALUES ('saved', '恢复前书稿')"))
-    const valid = memory.get(key)!
-    memory.set(`${key}.bak`, valid)
-    memory.set(key, btoa('damaged-original'))
+    expect(await readIndexedDatabase()).toMatchObject({ main: expect.any(Uint8Array), backup: null, revision: 1 })
+    expect(memory.size).toBe(0)
+    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('a','已保存作品')"))
+    const before = await readIndexedDatabase()
+    vi.resetModules(); database = await import('./database'); await database.initDb()
+    expect(await readIndexedDatabase()).toEqual(before)
+    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '已保存作品' }])
+  })
+
+  it('keeps the localStorage manuscript after a failed migration and opens it on retry', async () => {
+    const database = await import('./database'); await database.initDb()
+    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','手稿')"))
+    const { main, backup } = (await readIndexedDatabase())!
+    stubBrowserDatabase()
+    const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+    memory.set(key, encode(main!))
+    memory.set(key + '.bak', encode(backup!))
+
+    vi.resetModules()
+    const reopened = await import('./database')
+    vi.spyOn(FakeObjectStore.prototype, 'put').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError') })
+    await expect(reopened.initDb()).rejects.toMatchObject({ name: 'QuotaExceededError' })
+    expect(await readIndexedDatabase()).toBeUndefined()
+    expect([...memory]).toEqual([[key, encode(main!)], [key + '.bak', encode(backup!)]])
+    await reopened.initDb()
+    expect(reopened.queryAll('SELECT title FROM novels')).toEqual([{ title: '手稿' }])
+    expect(await readIndexedDatabase()).toMatchObject({ main, backup, revision: 1 })
+    expect(memory.size).toBe(0)
+  })
+
+  it('recovers a damaged primary from its backup and archives both original blobs', async () => {
+    let database = await import('./database'); await database.initDb()
+    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','应保留正文')"))
+    const before = (await readIndexedDatabase())!
+    const damaged = new TextEncoder().encode('damaged-original')
+    await writeIndexedDatabase(damaged, before.revision)
+    vi.resetModules(); database = await import('./database')
+    await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError', backupAvailable: true })
+    expect(await readIndexedDatabase()).toMatchObject({ main: damaged, backup: before.main })
+    const put = vi.spyOn(FakeObjectStore.prototype, 'put')
+    await database.recoverDatabase('backup')
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ main: damaged, backup: before.main }), expect.stringMatching(/^recovery:/))
+    expect(await readIndexedDatabase()).toMatchObject({ backup: before.main, revision: before.revision + 2 })
+    vi.resetModules(); database = await import('./database'); await database.initDb()
+    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '应保留正文' }])
+  })
+
+  it('rejects an internally corrupt SQLite file even if its header is valid', async () => {
+    let database = await import('./database'); await database.initDb()
+    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('a','重要稿件')"))
+    const before = (await readIndexedDatabase())!
+    const bytes = before.main!
+    bytes[100] = 0xff // B-tree header, not the SQLite file magic.
+    await writeIndexedDatabase(bytes, before.revision)
     vi.resetModules()
     database = await import('./database')
-    const error = await database.initDb().catch(error => error)
-    expect(error.backupAvailable).toBe(true)
-    expect(memory.get(key)).toBe(btoa('damaged-original'))
-    await database.recoverDatabase('backup')
-    expect(database.queryAll<{ title: string }>('SELECT title FROM novels')[0].title).toBe('恢复前书稿')
-    expect([...memory.entries()].some(([name, value]) => name.includes('.recovery-') && value === btoa('damaged-original'))).toBe(true)
+    await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError' })
+    expect((await readIndexedDatabase())?.main).toEqual(bytes)
+  })
+
+  it('rolls back a failed browser import write without advancing the revision', async () => {
+    const database = await import('./database'); await database.initDb()
+    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('kept','原稿')"))
+    const original = await readIndexedDatabase()
+    vi.spyOn(FakeObjectStore.prototype, 'put').mockImplementationOnce(() => { throw new DOMException('quota', 'QuotaExceededError') })
+    await expect(database.runTransaction(() => {
+      database.execute('DELETE FROM novels')
+      database.execute("INSERT INTO novels(id,title) VALUES ('new','未能写入')")
+    }, { restoreOnWriteFailure: true })).rejects.toMatchObject({ name: 'QuotaExceededError' })
+    expect(await readIndexedDatabase()).toEqual(original)
+    expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '原稿' }])
+    await database.runTransaction(() => database.execute("UPDATE novels SET title = '已重试'"))
+    expect((await readIndexedDatabase())?.revision).toBe(original!.revision + 1)
   })
 
   it('does not fall back to browser storage or write anything after a desktop read failure', async () => {
@@ -108,35 +107,6 @@ describe('database recovery without destructive fallback', () => {
     await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError', backupAvailable: false })
     expect(write).not.toHaveBeenCalled()
     expect(memory.get(key)).toBe('stale-browser-data')
-  })
-
-  it('does not rotate a healthy backup merely by opening an up-to-date database', async () => {
-    let database = await import('./database')
-    await database.initDb()
-    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('a','已保存书稿')"))
-    const primary = memory.get(key)!
-    const backup = memory.get(`${key}.bak`)!
-    vi.resetModules()
-    database = await import('./database')
-    await database.initDb()
-    expect(memory.get(key)).toBe(primary)
-    expect(memory.get(`${key}.bak`)).toBe(backup)
-  })
-
-  it('rejects an internally corrupt SQLite file even if its header is valid', async () => {
-    let database = await import('./database')
-    await database.initDb()
-    await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('a','重要书稿')"))
-    const bytes = Uint8Array.from(atob(memory.get(key)!), value => value.charCodeAt(0))
-    bytes[100] = 0xff // B-tree header, not the SQLite file magic.
-    let binary = ''
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    const damaged = btoa(binary)
-    memory.set(key, damaged)
-    vi.resetModules()
-    database = await import('./database')
-    await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError' })
-    expect(memory.get(key)).toBe(damaged)
   })
 
   it('restores in-memory SQL after a failed atomic import write, and later saves can proceed', async () => {

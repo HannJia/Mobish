@@ -40,3 +40,15 @@ describe('HTML knowledge import', () => {
     expect(store.getKB(kb.id)!.entries[0]).toMatchObject({ title: '宋代驿站制度', content: text })
   })
 })
+
+describe('pasted web fragments', () => {
+  it('keeps everything the author selected, with headings, lists and tables, and drops scripts and controls', () => {
+    const clipboard = `<html><body><!--StartFragment--><header><h1>驿站制度</h1></header><nav>上一篇</nav>
+<article><h2>一、设置</h2><p>驿由兵部管理。<script>track()</script></p><ul><li>驿：住宿</li><li>铺：公文</li></ul></article>
+<table><tr><td>路程</td><td>五百里</td></tr></table><button>点赞</button><img src="https://example.com/a.png"><!--EndFragment--></body></html>`
+    expect(htmlToKnowledgeText(clipboard, { fragment: true })).toBe('# 驿站制度\n\n上一篇\n\n## 一、设置\n\n驿由兵部管理。\n\n- 驿：住宿\n\n- 铺：公文\n\n路程 | 五百里')
+  })
+  it('does not add the page title to a fragment', () => {
+    expect(htmlToKnowledgeText('<html><head><title>网站名</title></head><body><p>正文</p></body></html>', { fragment: true })).toBe('正文')
+  })
+})

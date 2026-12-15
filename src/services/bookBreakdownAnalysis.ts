@@ -27,7 +27,7 @@ export interface BreakdownUnit {
 }
 export interface BreakdownHandoff {
   id: string
-  kind: 'inspiration' | 'knowledge' | 'plan' | 'writing' | 'codex'
+  kind: 'inspiration' | 'knowledge' | 'plan' | 'writing' | 'codex' | 'skill'
   targetId: string
   chapterId?: string
   targetLabel: string

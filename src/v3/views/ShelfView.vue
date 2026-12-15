@@ -18,7 +18,12 @@
         </div>
       </div>
 
-      <aside v-if="starPrompt" class="star-prompt" role="note">
+      <aside v-if="backupNotice" class="star-prompt" role="note">
+        <span>{{ backupNotice }}</span>
+        <button type="button" class="m-btn sm pri" :disabled="busy" @click="exportProject">现在备份</button>
+        <button type="button" class="m-btn sm ghost" @click="snoozeBackup">3 天后再提醒</button>
+      </aside>
+      <aside v-else-if="starPrompt" class="star-prompt" role="note">
         <span>墨笔生花陪你写了 {{ totalChapters }} 章。如果它对你有帮助，欢迎到 GitHub 点个 Star，让更多写作者看到它。</span>
         <a class="m-btn sm pri" :href="GITHUB_REPO_URL" target="_blank" rel="noopener noreferrer" @click="closeStarPrompt">去看看</a>
         <button type="button" class="m-btn sm ghost" @click="closeStarPrompt">不再提示</button>
@@ -184,6 +189,8 @@ import emptyShelfArt from '@/assets/v3/empty/shelf.webp'
 import clearArt from '@/assets/v3/empty/review-clear.webp'
 import emptyArt from '@/assets/v3/empty/library.webp'
 import QuickNotesDialog from '../components/QuickNotesDialog.vue'
+import { IS_WEB_BUILD } from '@/services/features'
+import { backupReminder, isIosSafariTab, requestPersistentStorage } from '@/services/browserStorageHealth'
 
 defineOptions({ name: 'V3ShelfView' })
 const router = useRouter()
@@ -325,6 +332,7 @@ async function exportProject() {
     downloadProjectBackup(backup, `mobish-backup-${new Date().toISOString().slice(0, 10)}.json`)
     lastBackup.value = new Date().toISOString()
     try { localStorage.setItem(BACKUP_KEY, lastBackup.value) } catch { /* 仅用于显示 */ }
+    if (IS_WEB_BUILD) void requestPersistentStorage()
     onboarding.recordAchievement('first_backup_exported')
     onboarding.markSeen('shelf.backup')
     toast('项目备份已校验并导出')
@@ -341,9 +349,22 @@ function onKey(e: KeyboardEvent) {
 // 一次性的 Star 提示：用满 7 天且写了 10 章以上，只出现一次
 const totalChapters = computed(() => novels.activeNovels.reduce((sum, novel) => sum + novel.chapters.filter(chapter => chapter.content?.trim()).length, 0))
 const onboarding = useOnboardingStore()
-const showBackupBeacon = computed(() =>
-  !lastBackup.value && onboarding.checklistSummary.coreItems.some(item => item.id === 'first_chapter_saved' && item.done),
-)
+const firstChapterSaved = computed(() => onboarding.checklistSummary.coreItems.some(item => item.id === 'first_chapter_saved' && item.done))
+const showBackupBeacon = computed(() => !lastBackup.value && firstChapterSaved.value)
+// 网页版的作品只存在浏览器里：没备份过或超过 7 天没备份时在书架上提醒。
+const BACKUP_SNOOZE_KEY = 'mojian-backup-reminder-snooze'
+const backupSnoozedUntil = ref(Number((() => { try { return localStorage.getItem(BACKUP_SNOOZE_KEY) } catch { return null } })()) || 0)
+const backupNotice = computed(() => {
+  void hello.value // 每分钟刷新一次
+  return IS_WEB_BUILD ? backupReminder({
+    lastBackup: lastBackup.value, hasWork: novels.activeNovels.length > 0, hasSavedChapter: firstChapterSaved.value,
+    snoozedUntil: backupSnoozedUntil.value, now: Date.now(), iosSafari: isIosSafariTab(),
+  }) : ''
+})
+function snoozeBackup() {
+  backupSnoozedUntil.value = Date.now() + 3 * 86_400_000
+  try { localStorage.setItem(BACKUP_SNOOZE_KEY, String(backupSnoozedUntil.value)) } catch { /* 只影响这次提醒 */ }
+}
 const starPrompt = ref(false)
 function closeStarPrompt() {
   finishStarPrompt()

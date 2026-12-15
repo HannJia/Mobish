@@ -4,7 +4,7 @@ import { useCloudSyncStore } from './cloudSync'
 import { useConfigStore } from './config'
 import { useThemeStore } from './theme'
 import { cloudRequest } from '@/services/cloudSyncApi'
-import { canonicalJson, hashPayload, type CloudSession } from '@/services/cloudSyncModel'
+import { canonicalJson, hashPayload, syncIdentity, type CloudSession } from '@/services/cloudSyncModel'
 import { checkPreferencesRecord, joinConfig, parsePreferences, settingsDigest, splitConfig, type PreferencesBundle, type PreferencesRecord } from '@/services/configSync'
 import { openVault, sealVault } from '@/services/configVault'
 import { activeAiCount } from '@/services/aiActivity'
@@ -40,7 +40,7 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
   let epoch = 0
   let ticking = false
 
-  const currentScope = () => sync.session ? JSON.stringify([sync.session.endpoint, sync.session.user.id]) : ''
+  const currentScope = () => sync.session ? JSON.stringify([syncIdentity(sync.session.endpoint), sync.session.user.id]) : ''
   const stateKey = () => 'mojian-v3-cloud-preferences:' + scope
   const archiveKey = () => 'mojian-v3-cloud-preference-archives:' + scope
   // 独立搜索服务、本机联网方式和对话协议不参与云端配置比较。
@@ -116,6 +116,7 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
   async function operate<T>(action: (auth: CloudSession, check: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
     if (busy.value || cloudPreferencesBusy.value || cloudApplyBusy.value || !idle()) throw new Error('请返回书架或设置页，等待当前 AI、项目或同步任务结束。')
     if (!sync.session) throw new Error('请先登录云同步账号。')
+    if (sync.syncBlockReason) throw new Error(sync.syncBlockReason)
     if (scope !== currentScope()) reset()
     const auth = { ...sync.session, user: { ...sync.session.user } }
     const expectedScope = scope
@@ -128,7 +129,12 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
     error.value = ''
     controller = new AbortController()
     try { return await action(auth, check, controller.signal) }
-    catch (cause) { if (version === epoch) error.value = cause instanceof Error ? cause.message : '配置同步未完成，本机配置已保留。'; throw cause }
+    catch (cause) {
+      if (version === epoch && !await sync.handleSyncRestriction(cause, controller.signal)) {
+        error.value = cause instanceof Error ? cause.message : '配置同步未完成，本机配置已保留。'
+      }
+      throw cause
+    }
     finally { busy.value = false; cloudPreferencesBusy.value = false; controller = null }
   }
 
@@ -151,6 +157,7 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
   async function setEnabled(value: boolean) {
     if (busy.value) throw new Error('请等待配置同步操作结束。')
     if (!sync.session) throw new Error('请先登录。')
+    if (value && sync.syncBlockReason) throw new Error(sync.syncBlockReason)
     if (scope !== currentScope()) reset()
     accountKey = null
     persist({ ...state.value, enabled: value })
@@ -257,7 +264,7 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
 
 
   async function syncNow() {
-    if (ticking || !enabled.value || busy.value || cloudPreferencesBusy.value || !idle() || cloudApplyBusy.value || !sync.session) return
+    if (ticking || !enabled.value || busy.value || cloudPreferencesBusy.value || !idle() || cloudApplyBusy.value || !sync.session || sync.syncBlockReason) return
     ticking = true
     try {
       const expectedScope = currentScope()
@@ -296,5 +303,6 @@ export const useCloudPreferencesStore = defineStore('cloudPreferences', () => {
 
   function dispose() { clearInterval(timer); controller?.abort(); epoch++; accountKey = null }
 
-  return { enabled, busy, supported, status, error, remote, conflict, initialized, archiveCount, initialize, setEnabled, syncNow, refresh, upload, restore, exportArchives, dispose }
+  return { enabled, busy, supported, status: computed(() => sync.syncBlockReason || status.value), error, remote,
+    conflict, initialized, archiveCount, initialize, setEnabled, syncNow, refresh, upload, restore, exportArchives, dispose }
 })

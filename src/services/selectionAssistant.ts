@@ -14,12 +14,12 @@ const instructions = {
 
 export async function requestSelectionReplacement(options: {
   model: ModelConfig; snapshot: SelectionSnapshot; authorInstruction: string; factCard: string; guidance: string;
-  styleRules?: string; signal?: AbortSignal; activityParentId?: string;
+  styleRules?: string; skillIds?: readonly string[]; signal?: AbortSignal; activityParentId?: string;
 }): Promise<string> {
   const snapshot = captureSelectionSnapshot(options.snapshot)
   options.signal?.throwIfAborted()
   const result = await callAI({
-    model: options.model, skillTask: 'writing', taskName: '选区辅助：' + selectionActionLabels[snapshot.mode],
+    model: options.model, skillTask: 'writing', novelId: snapshot.novelId, skillIds: options.skillIds, taskName: '选区辅助：' + selectionActionLabels[snapshot.mode],
     noAutomaticRetry: true, signal: options.signal, activityParentId: options.activityParentId,
     // Providers may count reasoning against the output cap. Even a short
     // replacement needs the author's configured budget to reach visible text.

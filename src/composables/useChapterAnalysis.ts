@@ -166,7 +166,7 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
     let result = ''
     const response = await callAI({
       model,
-      skillTask: 'analysis',
+      skillTask: 'analysis', novelId: targetNovelId,
       structuredOutput: 'concise-json',
       messages: buildChapterAnalysisPrompt(
         sourceContent,
@@ -256,7 +256,7 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
       if (pendingAnalyses.value[key]) { await savePendingAnalysis(key); return }
       const response = await callAI({
         model,
-        skillTask: 'analysis',
+        skillTask: 'analysis', novelId: targetNovelId,
         noAutomaticRetry: true,
         messages: [{
           role: 'system',

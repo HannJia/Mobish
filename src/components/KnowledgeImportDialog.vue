@@ -1,6 +1,6 @@
 <template>
   <V3Modal :show="show" title="导入知识库内容" size="wide" class="knowledge-import-dialog" :closable="!importing && !reviewBusy"
-    description="上传或拖入文件，也可以直接粘贴文字；核对预览后导入，导入前不会写入知识库。" @update:show="close">
+    description="上传或拖入文件，也可以直接粘贴文字或从网页复制的正文；核对预览后导入，导入前不会写入知识库。" @update:show="close">
     <div class="import-fields" :class="{ 'drop-active': dragging }" @dragenter.prevent="dragging = true" @dragover.prevent="dragging = true"
       @dragleave.self="dragging = false" @drop.prevent="onDrop">
       <div class="import-mode-row">
@@ -45,7 +45,8 @@
       <p v-else-if="reading" role="status">正在读取文件...</p>
       <p v-if="error" class="import-error" role="alert">{{ error }}</p>
       <V3Field label="文本预览"><V3Input :value="reading ? text.slice(-12000) : text" type="textarea" :rows="8" :readonly="mode === 'local-ocr'" :disabled="reading || importing || reviewBusy || Boolean(pendingIds)"
-        placeholder="粘贴内容或上传文件..." @update:value="value => text = value" /></V3Field>
+        placeholder="粘贴内容或上传文件...（从网页复制的正文会保留标题、列表和表格）" @update:value="value => text = value" @paste="pasteWebText" /></V3Field>
+      <p v-if="pastedWeb && text" class="import-notice" role="status">已按网页结构整理粘贴的内容：保留标题、列表和表格，去掉了脚本、图片和按钮。要原样文字，改用「粘贴为纯文本」（Windows 上是 Ctrl+Shift+V）。</p>
       <p v-if="progress" class="import-notice" role="status">有文字 {{ progress.textPages }} 页 · 空白结果 {{ progress.blankPages }} 页 · 无缓存 {{ progress.missingPages }} 页 · {{ progress.characters.toLocaleString('zh-CN') }} 字符</p>
       <p v-if="progress?.staleBlankPages" class="import-error" role="alert">有 {{ progress.staleBlankPages }} 页之前识别为空白，重新读取时会再识别一次。</p>
       <p v-if="text" class="import-notice" role="status">预计导入 {{ entryCount }} 个条目 · {{ text.length.toLocaleString('zh-CN') }} 字符{{ splitMode === 'whole' ? ` · 标题：${sections[0]?.title || ''}` : '' }}</p>
@@ -86,6 +87,7 @@ import { KNOWLEDGE_IMPORT_LIMITS, readKnowledgeFile } from '@/services/knowledge
 import type { PdfReadMode, PdfReadProgress } from '@/services/knowledgePdf'
 import { finishAiActivity, startAiActivity } from '@/services/aiActivity'
 import { splitKnowledgeText, type KnowledgeSplitMode } from '@/services/knowledgeText'
+import { htmlToKnowledgeText } from '@/services/knowledgeHtml'
 import { featureFlags } from '@/services/features'
 import OcrReviewPanel from './OcrReviewPanel.vue'
 import type { PdfPageText } from '@/services/knowledgePdfCache'
@@ -128,6 +130,7 @@ const error = ref('')
 const progress = ref<PdfReadProgress | null>(null)
 const pendingIds = ref<string[] | null>(null)
 const acceptIncomplete = ref(false)
+const pastedWeb = ref(false)
 const entryCount = computed(() => sections.value.length)
 const suspiciousPdf = computed(() => Boolean(isPdf.value && progress.value && !reading.value
   && (progress.value.missingPages > 0 || progress.value.completed < progress.value.total
@@ -160,8 +163,19 @@ function close(show: boolean) {
 }
 function resetPreview() {
   text.value = ''; complete.value = false; progress.value = null; attempted.value = false; error.value = ''; paused.value = false
-  acceptIncomplete.value = false
+  acceptIncomplete.value = false; pastedWeb.value = false
   ocrPages.value = []; acceptUnresolved.value = false
+}
+/** 从网页复制的内容带着网页结构；按结构转成带标题的文字，「按标题拆分」才分得出段。没有网页结构时照常粘贴。 */
+function pasteWebText(event: ClipboardEvent) {
+  const area = event.target as HTMLTextAreaElement
+  const html = event.clipboardData?.getData('text/html')
+  if (area.readOnly || !html) return
+  const converted = htmlToKnowledgeText(html, { fragment: true })
+  if (!converted) return
+  event.preventDefault()
+  text.value = text.value.slice(0, area.selectionStart) + converted + text.value.slice(area.selectionEnd)
+  pastedWeb.value = true
 }
 watch(() => props.show, show => {
   if (!show) pause()

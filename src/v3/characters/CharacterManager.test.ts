@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+vi.mock('@/services/browserDatabaseStorage', async () => (await import('@/test/browserDatabase')).memoryBrowserDatabase())
 vi.mock('@/v3/components/BookPage.vue', () => ({ default: { template: '<div><slot /></div>' } }))
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'

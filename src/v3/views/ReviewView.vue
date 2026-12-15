@@ -217,7 +217,7 @@ async function reviewOne(chapterId: string, signal?: AbortSignal) {
       if (!latestNovel || !latestChapter || latestChapter.content !== source || buildChapterReviewInput(latestNovel, latestChapter, { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(latestNovel.id), canonMutations: workspace.getCanonMutations(latestNovel.id), storyMemories: workspace.getStoryMemories(latestNovel.id) }).signature !== signature) throw new Error('正文或审校依据已变化，未采用旧版本审校结果。')
     }
     let coverage: StoredReviewCoverage | undefined
-    const reviewText = await requestCoveredContentReview({ source, chapterIndex: currentChapter.chapterIndex, model, buildContext: input.buildContext, ensureCurrent, checkpoint: currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: signature, signal,
+    const reviewText = await requestCoveredContentReview({ source, chapterIndex: currentChapter.chapterIndex, novelId: currentNovel.id, model, buildContext: input.buildContext, ensureCurrent, checkpoint: currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: signature, signal,
       onProgress: value => { coverage = { ...value, signature }; novelStore.updateChapter(currentNovel.id, chapterId, { contentReviewCoverage: coverage }) },
       onCheckpoint: async value => { ensureCurrent(); const next = { ...value, signature }; novelStore.updateChapter(currentNovel.id, chapterId, { contentReviewCoverage: next }); await novelStore.saveNovelNow(currentNovel.id); ensureCurrent() } })
     ensureCurrent()

@@ -59,7 +59,7 @@ export function useChapterAi(options: ChapterAiOptions) {
   const workspace = useReconstructionWorkspaceStore()
   const novels = useNovelStore()
   const storyStateScans = useStoryStateScansStore()
-  const ending = useChapterEndingCheck()
+  const ending = useChapterEndingCheck(() => session.novel.value?.id)
   const analysis = useChapterAnalysis({
     currentNovelId: computed(() => session.novel.value?.id || ''),
     currentChapterId: computed(() => session.chapter.value?.id || ''),
@@ -113,7 +113,7 @@ export function useChapterAi(options: ChapterAiOptions) {
     }
   }
 
-  async function generateSelection(mode: SelectionRevisionMode, authorInstruction = '', selectionOverride?: { start: number; end: number }) {
+  async function generateSelection(mode: SelectionRevisionMode, authorInstruction = '', selectionOverride?: { start: number; end: number }, skillIds?: readonly string[]) {
     const { novel, chapter } = requireChapter()
     const selection = selectionOverride || options.editor.value?.getSelectionOffsets() || { start: 0, end: 0 }
     if (mode !== 'continue' && selection.end <= selection.start) throw new Error('请先选择要处理的正文。')
@@ -134,7 +134,7 @@ export function useChapterAi(options: ChapterAiOptions) {
         styleRules: useStyleLearningStore().personalStyleFor(novel,
           baseContent.slice(Math.max(0, snapshot.startOffset - 1200), snapshot.endOffset + 1200)),
         factCard: buildChapterFactCard(novel, { ...chapter, content: baseContent }, writingContext),
-        guidance: writingContext.chapterGuidance, signal: undefined })
+        guidance: writingContext.chapterGuidance, skillIds, signal: undefined })
       ensureCurrent(baseContent, baseContext)
       if (!session.saved.value) await session.saveNow()
       const cleaned = cleanInvisibleChars(replacement)
@@ -172,6 +172,7 @@ export function useChapterAi(options: ChapterAiOptions) {
       const report = await requestCoveredContentReview({
         source: baseContent,
         chapterIndex: chapter.chapterIndex,
+        novelId: novel.id,
         model,
         buildContext: source.buildContext,
         ensureCurrent: () => ensureCurrent(baseContent, baseContext),
@@ -230,7 +231,7 @@ export function useChapterAi(options: ChapterAiOptions) {
       if (!latestNovel || !latestChapter) throw new Error('作品或章节已不存在。')
       if (getChapterSummaryStatus(latestChapter) !== 'current') {
         const metadata = await requestChapterMetadata({ model, chapterContent: session.content.value,
-          chapterTitle: session.title.value, chapterIndex: latestChapter.chapterIndex })
+          chapterTitle: session.title.value, chapterIndex: latestChapter.chapterIndex, novelId: latestNovel.id })
         await novels.saveChapterSummary(latestNovel.id, latestChapter.id, session.content.value, latestChapter.summary, metadata.summary, 'ai')
         if (metadata.title && session.title.value !== metadata.title) {
           session.title.value = metadata.title

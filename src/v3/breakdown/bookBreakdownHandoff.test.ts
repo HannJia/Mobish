@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import 'fake-indexeddb/auto'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { callAI } from '@/services/ai'
 import { makeBreakdownSource } from '@/services/bookBreakdownSource'
 import { loadBreakdownSource } from '@/services/bookBreakdownDb'
@@ -14,7 +14,10 @@ import { breakdownEvidenceRoute, destinationRoute, publishBreakdownHandoff } fro
 
 vi.mock('@/services/ai', async original => ({ ...await original<object>(), callAI: vi.fn() }))
 
-it('reopens an interrupted book, preserves an edited card and saves five destinations with the original evidence', async () => {
+beforeEach(() => stubBrowserDatabase())
+afterEach(() => vi.unstubAllGlobals())
+
+it('reopens an interrupted book, preserves an edited card and saves six destinations with the original evidence', async () => {
   const initial = createPinia()
   const reopened = createPinia()
   vi.mocked(callAI).mockResolvedValue({ content: JSON.stringify({ cards: [{ title: '开场悬念', observation: '动作起头',
@@ -56,6 +59,7 @@ it('reopens an interrupted book, preserves an edited card and saves five destina
     for (const [kind, targetId, chapterId, routeName] of [
       ['inspiration', '', undefined, 'BookBreakdownDiscussion'], ['knowledge', base.id, undefined, 'KnowledgeLibrary'],
       ['plan', novel.id, chapter.id, 'V3Plan'], ['writing', novel.id, chapter.id, 'V3Write'], ['codex', novel.id, chapter.id, 'V3Codex'],
+      ['skill', novel.id, undefined, 'Settings'],
     ] as const) {
       const receipt = await publishBreakdownHandoff(store.jobs.find(item => item.id === job.id)!, source, [card], {
         kind, targetId, chapterId, title: kind === 'codex' ? '顾榕' : '开场动作', text: editedText, targetLabel: '合成目标',
@@ -74,6 +78,18 @@ it('reopens an interrupted book, preserves an edited card and saves five destina
     expect(saved.chapters[0].content).toBe('作者的正文。')
     expect(saved.characters[0]).toMatchObject({ name: '顾榕', status: '待核对' })
     expect(saved.characters[0].description).toContain(editedText)
+
+    // 存为写作技能：规则正文不带出处链接，只在选中的作品启用；再次保存同一批成果时更新同一项技能。
+    const config = useConfigStore()
+    const skill = config.skills.find(item => item.source?.origin === '拆书《原书》')!
+    expect(skill).toMatchObject({ name: '开场动作', task: 'writing', instructions: editedText, enabled: false, builtIn: false })
+    expect(config.getSkillPrompt('writing', novel.id)).toContain(editedText)
+    expect(config.getSkillPrompt('writing', 'other-book')).not.toContain(editedText)
+    await publishBreakdownHandoff(store.jobs.find(item => item.id === job.id)!, source, [card], {
+      kind: 'skill', targetId: novel.id, title: '开场动作', text: '先写门锁松动，再写人。', targetLabel: '合成目标',
+    })
+    expect(config.skills.filter(item => item.source?.origin === '拆书《原书》')).toHaveLength(1)
+    expect(config.skills.find(item => item.id === skill.id)?.instructions).toBe('先写门锁松动，再写人。')
   } finally {
     disposePinia(initial)
     disposePinia(reopened)

@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNovelStore } from '@/stores/novel'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -8,7 +9,9 @@ import { loadAllNovelsFromDb } from './db/novels'
 import { runAgentTool } from './agentTools'
 import type { AgentGrant, AgentToolCall } from '@/types/agent'
 
+afterAll(() => vi.unstubAllGlobals())
 beforeAll(() => {
+  stubBrowserDatabase()
   const values = new Map<string, string>()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { electronAPI: undefined }) })
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {

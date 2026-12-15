@@ -23,7 +23,7 @@
       </button>
       <button type="button" class="rail-btn" @click="openSettings"><V3Icon name="sliders" size="l" /><span>设置</span></button>
       <button type="button" class="rail-ver" :class="{ 'has-update': appUpdate.hasUpdate }" :title="updateTitle"
-        :aria-label="`当前版本 v${appUpdate.state.currentVersion}，${updateTitle}`" @click="appUpdate.detailsOpen = true">
+        :aria-label="`当前版本 v${appUpdate.state.currentVersion}，${updateTitle}`" @click="appUpdate.detailsOpen = !IS_WEB_BUILD">
         v{{ appUpdate.state.currentVersion }}<span v-if="appUpdate.hasUpdate" class="rail-update-dot" aria-hidden="true" />
       </button>
     </nav>
@@ -61,8 +61,8 @@
         <template v-else>AI 任务 {{ running.length }}</template>
       </button>
       <span class="status-it" :title="saveErrorText || ''"><i :class="saveErrorText ? 'warn' : saving ? 'busy' : 'ok'" />{{ saveErrorText ? '保存失败' : saving ? '正在保存' : '已保存' }}</span>
-      <button v-if="CLOUD_SYNC_AVAILABLE" type="button" class="status-it" :title="cloud.statusText" @click="openCloudSettings">
-        <span class="cloud-icon"><V3Icon name="cloud" size="s" /><V3Icon v-if="cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span>{{ cloud.session ? cloud.statusText : '云同步未开启' }}
+      <button v-if="CLOUD_SYNC_AVAILABLE || cloud.selfHosted" type="button" class="status-it" :title="cloud.statusText" @click="openCloudSettings">
+        <span class="cloud-icon"><V3Icon name="cloud" size="s" /><V3Icon v-if="cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span>{{ cloud.session || cloud.selfHosted ? cloud.statusText : '云同步未开启' }}
       </button>
     </footer>
 
@@ -98,7 +98,7 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useInspirationSessionsStore } from '@/stores/inspirationSessions'
 import { useThemeStore } from '@/stores/theme'
 import { useCloudSyncStore } from '@/stores/cloudSync'
-import { CLOUD_SYNC_AVAILABLE } from '@/services/features'
+import { CLOUD_SYNC_AVAILABLE, IS_WEB_BUILD } from '@/services/features'
 import { useAppUpdateStore } from '@/stores/appUpdate'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { openAiActivity, useAiActivities } from '@/services/aiActivity'
@@ -153,7 +153,7 @@ function railBadgeLabel(target: BookArea) {
   return target === 'write' ? `${count} 处问题阻塞定稿` : `${count} 项待处理`
 }
 const themeIcon = computed<IconName>(() => ({ fanqie: 'sun', eyecare: 'leaf', dark: 'moon' } as const)[theme.currentTheme])
-const updateTitle = computed(() => appUpdate.state.supported && appUpdate.state.release && !['unsupported', 'current'].includes(appUpdate.state.phase)
+const updateTitle = computed(() => IS_WEB_BUILD ? '网页版' : appUpdate.state.supported && appUpdate.state.release && !['unsupported', 'current'].includes(appUpdate.state.phase)
   ? `${appUpdate.state.phase === 'downloaded' ? '更新已准备好' : '发现新版本'} ${appUpdate.state.release!.version}` : '软件更新')
 const saveErrorText = computed(() => [novels.saveError, knowledge.saveError, inspiration.saveError].filter(Boolean).join('；'))
 const saving = computed(() => novels.saving || novels.hasPendingSaves)

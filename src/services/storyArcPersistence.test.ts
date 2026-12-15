@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
 
 const memory = new Map<string, string>()
 
 beforeEach(() => {
+  stubBrowserDatabase()
   vi.resetModules()
   memory.clear()
   vi.stubGlobal('window', {})
