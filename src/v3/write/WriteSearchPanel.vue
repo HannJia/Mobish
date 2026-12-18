@@ -24,32 +24,36 @@
       <span>已把「{{ state.lastReplace.query }}」{{ state.lastReplace.replacement ? `替换为「${state.lastReplace.replacement}」` : '删掉' }}，共 {{ state.lastReplace.count.toLocaleString() }} 处。</span>
       <button type="button" class="m-link" :disabled="undoing" :aria-busy="undoing" @click="undo">{{ undoing ? '正在撤销…' : '撤销这次替换' }}</button>
     </div>
-    <div class="find-hits">
+    <div ref="hitsBox" class="find-hits" :data-hits="listedHits" @focusin="onFocusin" @focusout="onFocusout">
       <p v-if="!term" class="find-empty">快捷键 Ctrl+Shift+F 直接打开这里。查到的原句按章列出，点一条跳到那一章并选中。</p>
       <p v-else-if="!total" class="find-empty">{{ state.scope === 'volume' ? '本卷' : '全书' }}正文里没有「{{ term }}」。<template v-if="state.scope === 'volume'">可以切到「全书」再找。</template></p>
-      <template v-for="group in groups" v-else :key="group.chapter.id">
-        <div class="find-row">
-          <label v-if="state.replacing" class="m-check find-pick" :title="group.locked ? '已锁定的章不替换' : undefined">
-            <input type="checkbox" :checked="group.picked" :indeterminate="group.picked && group.skipped > 0" :disabled="group.locked"
-              :aria-label="`替换第 ${group.chapter.chapterIndex + 1} 章的 ${group.count} 处`" @change="toggleChapter(group.chapter.id)">
-          </label>
-          <button type="button" class="find-ch" :aria-expanded="!state.closed.has(group.chapter.id)" @click="toggle(group.chapter.id)">
-            <V3Icon :name="state.closed.has(group.chapter.id) ? 'chevR' : 'chevD'" size="s" />
-            <span>第 {{ group.chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(group.chapter.title, group.chapter.chapterIndex, '未命名') }}</span>
-            <small>{{ state.replacing && group.locked ? '已锁定' : `${group.count} 处` }}</small>
-          </button>
-        </div>
-        <template v-if="!state.closed.has(group.chapter.id)">
-          <div v-for="hit in group.hits" :key="hit.nth" class="find-row">
-            <label v-if="state.replacing" class="m-check find-pick hit">
-              <input type="checkbox" :checked="hitPicked(group, hit)" :disabled="!group.picked" aria-label="替换这一处" @change="toggleHit(hit)">
-            </label>
-            <button type="button" class="find-hit" :class="{ on: state.active === group.chapter.id + ':' + hit.nth }" @click="jump(hit)">
-              {{ hit.before }}<template v-if="state.replacing && hitPicked(group, hit)"><del>{{ term }}</del><ins v-if="state.replacement">{{ state.replacement }}</ins></template><mark v-else>{{ term }}</mark>{{ hit.after }}
-            </button>
+      <template v-else>
+        <template v-for="{ row, index, gap } in view.items" :key="row.key">
+          <div v-if="gap" :style="{ height: gap + 'px' }" />
+          <div class="find-slot" :data-row="index" :data-row-key="row.key">
+            <div v-if="row.type === 'chapter'" class="find-row">
+              <label v-if="state.replacing" class="m-check find-pick" :title="row.group.locked ? '已锁定的章不替换' : undefined">
+                <input type="checkbox" :checked="isPicked(row.group)" :indeterminate="isPicked(row.group) && skippedOf(row.group) > 0" :disabled="row.group.locked"
+                  :aria-label="`替换第 ${row.group.chapter.chapterIndex + 1} 章的 ${row.group.count} 处`" @change="toggleChapter(row.group.chapter.id)">
+              </label>
+              <button type="button" class="find-ch" :aria-expanded="!state.closed.has(row.group.chapter.id)" @click="toggle(row.group.chapter.id)">
+                <V3Icon :name="state.closed.has(row.group.chapter.id) ? 'chevR' : 'chevD'" size="s" />
+                <span>第 {{ row.group.chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(row.group.chapter.title, row.group.chapter.chapterIndex, '未命名') }}</span>
+                <small>{{ state.replacing && row.group.locked ? '已锁定' : `${row.group.count} 处` }}</small>
+              </button>
+            </div>
+            <div v-else-if="row.type === 'hit'" class="find-row">
+              <label v-if="state.replacing" class="m-check find-pick hit">
+                <input type="checkbox" :checked="hitPicked(groupOf(row.hit), row.hit)" :disabled="!isPicked(groupOf(row.hit))" aria-label="替换这一处" @change="toggleHit(row.hit)">
+              </label>
+              <button type="button" class="find-hit" :class="{ on: state.active === row.hit.chapterId + ':' + row.hit.nth }" @click="jump(row.hit)">
+                {{ row.hit.before }}<template v-if="state.replacing && hitPicked(groupOf(row.hit), row.hit)"><del>{{ term }}</del><ins v-if="state.replacement">{{ state.replacement }}</ins></template><mark v-else>{{ term }}</mark>{{ row.hit.after }}
+              </button>
+            </div>
+            <p v-else class="find-more">另有 {{ (row.group.count - row.group.hits.length).toLocaleString() }} 处没有列出，随本章一起替换。</p>
           </div>
-          <p v-if="state.replacing && group.picked && group.count > group.hits.length" class="find-more">另有 {{ (group.count - group.hits.length).toLocaleString() }} 处没有列出，随本章一起替换。</p>
         </template>
+        <div v-if="view.tail" :style="{ height: view.tail + 'px' }" />
       </template>
     </div>
     <div v-if="state.replacing" class="find-act">
@@ -64,15 +68,7 @@
         <li>每章替换前都会留一份「全书替换前版本」，可以在该章的「版本历史」里恢复；也可以在查找栏点「撤销这次替换」一起恢复。</li>
       </ul>
       <p v-if="applyError" class="rp-error" role="alert">{{ applyError }}</p>
-      <div class="rp-list">
-        <section v-for="item in previewChapters" :key="item.plan.chapterId" class="rp-ch">
-          <h4>{{ item.label }}<small>{{ item.plan.count.toLocaleString() }} 处</small></h4>
-          <p v-for="(paragraph, index) in item.plan.paragraphs.slice(0, PREVIEW_PARAGRAPHS)" :key="index" class="rp-para">
-            <template v-for="(piece, at) in paragraph" :key="at"><template v-if="'text' in piece">{{ piece.text }}</template><template v-else><del>{{ piece.del }}</del><ins v-if="piece.ins">{{ piece.ins }}</ins></template></template>
-          </p>
-          <p v-if="item.plan.paragraphs.length > PREVIEW_PARAGRAPHS" class="rp-more">本章另有 {{ item.plan.paragraphs.length - PREVIEW_PARAGRAPHS }} 段一起替换。</p>
-        </section>
-      </div>
+      <WriteReplacePreview :chapters="previewChapters" :paragraph-limit="PREVIEW_PARAGRAPHS" />
       <template #footer>
         <button type="button" class="m-btn" :disabled="applying" @click="previewOpen = false">取消</button>
         <button type="button" class="m-btn zhu" :disabled="applying || !plans.length" :aria-busy="applying" @click="confirmReplace">{{ applying ? '正在替换…' : `替换 ${planTotal.toLocaleString()} 处` }}</button>
@@ -85,17 +81,20 @@
 // 写作台左栏的「查找」：在全书或本卷的章节正文里查一个词，按章列出原句；点一条，由写作台跳到那一章并选中第 n 处。
 // 当前章用编辑器里的实时文字，其他章用已保存的正文。
 // 打开「替换」后可以按章、按条勾选，先预览差异再替换；替换和撤销由写作台保存（见 WriteView 的 applyBookReplace）。
-import { computed, ref, watch } from 'vue'
+// 结果再多也只挂载看得见的几十行（useVirtualRows）；查找、勾选、替换仍按全部结果算。
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { Chapter } from '@/types/novel'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import V3Modal from '@/v3/components/V3Modal.vue'
 import { useMessage } from '@/v3/feedback'
 import { errorText } from '@/services/userFacingError'
 import { chapterTitleForDisplay } from './chapterNumber'
-import { findState as state, type FindTarget } from './writeFind'
+import { clearFindCache, findInChapter, findState as state, forgetMissingChapters, type FindHit, type FindTarget } from './writeFind'
 import { FINISHED_STATUSES, hitKey, planBookReplace, type BookReplaceRequest, type ChapterReplacePlan } from './bookReplace'
+import { useVirtualRows } from './useVirtualRows'
+import WriteReplacePreview from './WriteReplacePreview.vue'
 
-interface Hit extends FindTarget { before: string; after: string }
+type Hit = FindHit
 
 const PER_CHAPTER = 50
 const PREVIEW_PARAGRAPHS = 20
@@ -117,39 +116,66 @@ const scoped = computed(() => {
   return props.chapters.filter(chapter => state.scope === 'book' || volume.has(chapter.id))
 })
 
+// 查找结果只跟查找词、范围和各章正文有关；每章的结果按正文缓存（见 writeFind 的 findInChapter），
+// 所以改当前章只重查这一章。勾选状态另算（isPicked、skippedOf），勾选不会重新查找。
 const groups = computed(() => {
   const q = term.value
   if (!q) return []
+  forgetMissingChapters(new Set(props.chapters.map(chapter => chapter.id)))
   return scoped.value.flatMap(chapter => {
-    const text = textOf(chapter)
-    const hits: Hit[] = []
-    let count = 0
-    for (let at = text.indexOf(q); at >= 0; at = text.indexOf(q, at + q.length)) {
-      if (count < PER_CHAPTER) {
-        // 原句：命中前后各取一段，不跨段落
-        const lineStart = text.lastIndexOf('\n', at) + 1
-        const lineEnd = text.indexOf('\n', at + q.length)
-        const start = Math.max(lineStart, at - 18)
-        const end = Math.min(lineEnd < 0 ? text.length : lineEnd, at + q.length + 26)
-        hits.push({ chapterId: chapter.id, query: q, nth: count, before: (start > lineStart ? '…' : '') + text.slice(start, at),
-          after: text.slice(at + q.length, end) + (end < (lineEnd < 0 ? text.length : lineEnd) ? '…' : '') })
-      }
-      count++
-    }
-    if (!count) return []
-    const locked = chapter.status === 'locked'
-    const skipped = hits.filter(hit => state.skipHits.has(hitKey(chapter.id, hit.nth))).length
-    return [{ chapter, hits, count, locked, picked: !locked && !state.skipChapters.has(chapter.id), skipped }]
+    const { hits, count } = findInChapter(chapter.id, textOf(chapter), q, PER_CHAPTER)
+    return count ? [{ chapter, hits, count, locked: chapter.status === 'locked' }] : []
   })
 })
 type Group = typeof groups.value[number]
 const total = computed(() => groups.value.reduce((sum, group) => sum + group.count, 0))
 const capped = computed(() => groups.value.some(group => group.count > PER_CHAPTER))
 const flat = computed(() => groups.value.flatMap(group => group.hits))
-const picked = computed(() => groups.value.reduce((sum, group) => sum + (group.picked ? group.count - group.skipped : 0), 0))
+/** 每章取消勾选了几处（只数列出来的那些）。勾选变了只重算这里。 */
+const skipped = computed(() => {
+  const listed = new Map(groups.value.map(group => [group.chapter.id, group.hits.length]))
+  const counts = new Map<string, number>()
+  for (const key of state.skipHits) {
+    const at = key.lastIndexOf(':'), id = key.slice(0, at), nth = Number(key.slice(at + 1))
+    if (nth < (listed.get(id) ?? 0)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return counts
+})
+function isPicked(group: Group) { return !group.locked && !state.skipChapters.has(group.chapter.id) }
+function skippedOf(group: Group) { return skipped.value.get(group.chapter.id) ?? 0 }
+const picked = computed(() => groups.value.reduce((sum, group) => sum + (isPicked(group) ? group.count - skippedOf(group) : 0), 0))
+
+// 结果摊平成行：章名一行、每处一行、「另有几处没有列出」一行。原句行按章缓存（查找缓存返回同一个数组就复用），
+// 改当前章不用把几万行都重建。
+type Row = { key: string; type: 'chapter' | 'more'; group: Group } | { key: string; type: 'hit'; hit: Hit }
+const hitRows = new WeakMap<Hit[], Row[]>()
+function rowsOfHits(hits: Hit[]) {
+  let rows = hitRows.get(hits)
+  if (!rows) hitRows.set(hits, rows = hits.map(hit => ({ key: `h:${hit.chapterId}:${hit.nth}`, type: 'hit', hit })))
+  return rows
+}
+const groupById = computed(() => new Map(groups.value.map(group => [group.chapter.id, group])))
+const groupOf = (hit: Hit) => groupById.value.get(hit.chapterId)!
+const rows = computed(() => {
+  const list: Row[] = []
+  for (const group of groups.value) {
+    const id = group.chapter.id
+    list.push({ key: 'c:' + id, type: 'chapter', group })
+    if (state.closed.has(id)) continue
+    for (const row of rowsOfHits(group.hits)) list.push(row)
+    if (state.replacing && group.count > group.hits.length && isPicked(group)) list.push({ key: 'm:' + id, type: 'more', group })
+  }
+  return list
+})
+const listedHits = computed(() => rows.value.reduce((sum, row) => sum + (row.type === 'hit' ? 1 : 0), 0))
+const hitsBox = ref<HTMLElement>()
+const ROW_HEIGHT: Record<Row['type'], number> = { chapter: 30, hit: 50, more: 24 }
+const { view, onFocusin, onFocusout } = useVirtualRows(rows, hitsBox, { estimate: row => ROW_HEIGHT[row.type] })
 
 // 换了查找词或范围，第几处就对不上了，勾选从头来
 watch([term, () => state.scope], () => { state.skipChapters.clear(); state.skipHits.clear() })
+// 清空查找词时结果列表不再计算，缓存在这里清
+watch(term, query => { if (!query) clearFindCache() })
 
 function toggle(id: string) {
   if (!state.closed.delete(id)) state.closed.add(id)
@@ -159,7 +185,7 @@ function jump(hit: Hit | undefined) {
   state.active = hit.chapterId + ':' + hit.nth
   emit('jump', { chapterId: hit.chapterId, query: hit.query, nth: hit.nth })
 }
-function hitPicked(group: Group, hit: Hit) { return group.picked && !state.skipHits.has(hitKey(hit.chapterId, hit.nth)) }
+function hitPicked(group: Group, hit: Hit) { return isPicked(group) && !state.skipHits.has(hitKey(hit.chapterId, hit.nth)) }
 function toggleChapter(id: string) {
   if (state.skipChapters.delete(id)) {
     for (const key of [...state.skipHits]) if (key.startsWith(id + ':')) state.skipHits.delete(key)
@@ -176,7 +202,8 @@ const previewBlocked = computed(() => !term.value ? '先输入要查找的文字
   : !picked.value ? '没有勾选要替换的位置' : undefined)
 
 const previewOpen = ref(false)
-const plans = ref<ChapterReplacePlan[]>([])
+// shallowRef：几十万个差异片段只读不改，不需要逐个做成响应式
+const plans = shallowRef<ChapterReplacePlan[]>([])
 const applying = ref(false)
 const applyError = ref('')
 const planTotal = computed(() => plans.value.reduce((sum, plan) => sum + plan.count, 0))
@@ -191,6 +218,9 @@ const previewDescription = computed(() => {
   const range = `共 ${planTotal.value.toLocaleString()} 处，涉及 ${plans.value.length} 章。`
   return state.replacement ? `把「${term.value}」替换为「${state.replacement}」，${range}` : `删掉勾选的「${term.value}」，${range}`
 })
+
+// 关掉预览就放掉差异片段（高频词时有几十万个）
+watch(previewOpen, open => { if (!open) plans.value = [] })
 
 function openPreview() {
   if (!canPreview.value) return
@@ -242,7 +272,9 @@ defineExpose({ focus })
 .find-sum { margin: 0; color: var(--ink-3); font-size: 12px; }
 .find-sum b { color: var(--ink); font: 600 12px var(--f-num); }
 .find-done { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 8px; border-radius: var(--r-s); background: var(--qing-soft); color: var(--ink-2); font-size: 12px; line-height: 1.6; }
-.find-hits { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 2px; margin: 0 -4px; }
+.find-hits { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; margin: 0 -4px; }
+/* 每行外面一层：量行高用，行距和行内的外边距都算在里面 */
+.find-slot { display: flow-root; padding-bottom: 2px; }
 .find-row { display: flex; align-items: flex-start; min-width: 0; }
 .find-row > button { flex: 1; min-width: 0; }
 .find-pick { flex: none; padding: 6px 2px 0 4px; }
@@ -255,18 +287,12 @@ defineExpose({ focus })
 .find-hit:hover, .find-hit:focus-visible { background: var(--paper); }
 .find-hit.on { background: var(--zhu-soft); }
 .find-hit mark { padding: 0 1px; border-radius: 2px; background: var(--jin-soft); color: var(--ink); }
-.find-hit del, .rp-para del { color: var(--zhu); }
-.find-hit ins, .rp-para ins { padding: 0 1px; border-radius: 2px; background: var(--qing-soft); color: var(--qing); text-decoration: none; }
+.find-hit del { color: var(--zhu); }
+.find-hit ins { padding: 0 1px; border-radius: 2px; background: var(--qing-soft); color: var(--qing); text-decoration: none; }
 .find-more { margin: 0 0 4px 46px; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .find-empty { margin: 12px 4px; color: var(--ink-4); font-size: 12.5px; line-height: 1.7; }
 .find-next { margin: 0; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--ink-4); font-size: 11.5px; line-height: 1.6; }
 .find-act { padding-top: 8px; border-top: 1px dashed var(--line); }
 .rp-notes { margin: 0 0 12px; padding-left: 18px; color: var(--ink-3); font-size: 12.5px; line-height: 1.7; }
 .rp-error { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--zhu); border-radius: var(--r-s); background: var(--zhu-soft); color: var(--zhu); font-size: 13px; }
-.rp-list { display: grid; gap: 14px; }
-.rp-ch { content-visibility: auto; contain-intrinsic-size: auto 120px; }
-.rp-ch h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; color: var(--ink); font-size: 14px; }
-.rp-ch h4 small { color: var(--ink-3); font: 400 12px var(--f-num); }
-.rp-para { margin: 0 0 4px; padding: 6px 10px; border-left: 2px solid var(--line-2); background: var(--panel); color: var(--ink-2); font: 14px/1.8 var(--f-serif); white-space: pre-wrap; overflow-wrap: anywhere; }
-.rp-more { margin: 2px 0 0; color: var(--ink-3); font-size: 12px; }
 </style>

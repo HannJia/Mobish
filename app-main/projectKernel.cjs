@@ -7,7 +7,7 @@ const fsp = fs.promises
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const execFile = require('node:util').promisify(require('node:child_process').execFile)
-const { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, openProjectIndex, updateProjectIndex } = require('./projectIndex.cjs')
+const { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, assembleIndexProjection, openProjectIndex, updateProjectIndex } = require('./projectIndex.cjs')
 
 const HASH = /^[a-f0-9]{64}$/
 const REVISION = /^[0-9]{16}-[a-f0-9]{64}$/
@@ -96,11 +96,37 @@ async function processImage(pid) {
   return ''
 }
 
+// Reading a library opens one file per chapter. Waiting for each read before starting the next made
+// opening a 1,650-chapter book take seconds, so chapter reads run a few at a time. The limit sits on
+// the reads themselves: a book waiting for its chapters holds no slot, so books loaded together can
+// never wait on each other. After a failure nothing new starts; callers wait for the reads already
+// running (their file handles closed) before reporting it.
+const DEFAULT_READ_CONCURRENCY = 8
+function chapterReader(limit) {
+  const queue = [], running = new Set()
+  let failure = null
+  function pump() {
+    while (running.size < limit && queue.length) {
+      const job = queue.shift()
+      if (failure) { job.reject(failure); continue }
+      const run = job.task().then(job.resolve, cause => { if (!failure) failure = cause; job.reject(cause) })
+        .finally(() => { running.delete(run); pump() })
+      running.add(run)
+    }
+  }
+  return {
+    read(task) { return new Promise((resolve, reject) => { queue.push({ task, resolve, reject }); pump() }) },
+    fail(cause) { if (!failure) failure = cause; pump() },
+    async idle() { while (running.size) await Promise.allSettled([...running]) },
+  }
+}
+
 async function createProjectKernel(options) {
-  const { root, validateBackup, fault, processImage: lookupProcessImage = processImage } = options || {}
+  const { root, validateBackup, fault, processImage: lookupProcessImage = processImage, readConcurrency = DEFAULT_READ_CONCURRENCY } = options || {}
   if (typeof root !== 'string' || !path.isAbsolute(root) || path.resolve(root) === path.parse(root).root || typeof validateBackup !== 'function' || (fault !== undefined && typeof fault !== 'function')) {
     throw error('PROJECT_INVALID', 'An absolute dedicated root and synchronous validateBackup are required')
   }
+  if (!Number.isSafeInteger(readConcurrency) || readConcurrency < 1 || readConcurrency > 64) throw error('PROJECT_INVALID', 'readConcurrency must be an integer from 1 to 64')
   const base = path.resolve(root)
   const queueKey = process.platform === 'win32' ? base.toLowerCase() : base
   const verifiedMarkers = new Map()
@@ -111,6 +137,12 @@ async function createProjectKernel(options) {
   // verification before this kernel can reuse sources in another write.
   const verifiedSources = new Set()
   let cleanupSeen = '0:'
+  // Index projection parts of the snapshots this kernel last indexed, by project. A snapshot hash names its
+  // whole content, so the parts stay valid for that snapshot; a save that keeps a book's chapters and
+  // revisions (a workspace-only commit) reuses them instead of hashing the whole manuscript twice more.
+  // Repair and status checks always project from the authoritative content instead.
+  const indexParts = new Map()
+  const INDEX_PARTS_KEPT = 4
 
   // Check ancestors too: junctions are symlinks according to Node's lstat. All
   // paths below are built from fixed names, internal hashes or safe revisions.
@@ -182,10 +214,14 @@ async function createProjectKernel(options) {
       exact(value, BACKUP_KEYS)
       check(value.format === 'ai-novel-writer-backup' && value.version === 3, 'Expected ProjectBackup V3')
       jsonTree(value)
-      check(json(value).length <= MAX_JSON_BYTES, 'Project backup exceeds 256 MiB')
-      const result = validateBackup(value)
+      // One serialization serves the size check, the injected validator's own size check and the private
+      // copy: the validators only read the backup (projectKernelStorage.test.ts runs them on a frozen library).
+      const text = JSON.stringify(value)
+      const jsonBytes = Buffer.byteLength(text, 'utf8')
+      check(jsonBytes <= MAX_JSON_BYTES, 'Project backup exceeds 256 MiB')
+      const result = validateBackup(value, { jsonBytes })
       check(!result || typeof result.then !== 'function', 'validateBackup must be synchronous')
-      return JSON.parse(JSON.stringify(value))
+      return JSON.parse(text)
     } catch (cause) { throw error(code, 'Invalid project backup: ' + cause.message, cause) }
   }
   async function disk(action) {
@@ -661,19 +697,32 @@ async function createProjectKernel(options) {
       return { projectId: input.projectId, baseRevision, source, nextCursor }
     })
   }
-  async function loadProject(ref) {
+  // `shared` is the reader of a whole-library load; a single project gets its own.
+  async function loadProject(ref, shared) {
+    const reader = shared || chapterReader(readConcurrency)
     const prefix = 'projects/' + ref.key + '/snapshots/' + ref.snapshot + '/'
     const manifest = await projectManifest(ref)
     const novel = await parsed(prefix + 'project.json', manifest.files['project.json'])
     check(object(novel) && novel.id === ref.id && Array.isArray(novel.chapters) && novel.chapters.length === manifest.chapters.length, 'Project metadata mismatch')
-    for (let i = 0; i < novel.chapters.length; i++) {
-      const chapter = novel.chapters[i], entry = manifest.chapters[i]
-      check(object(chapter) && chapter.id === entry.id && !Object.hasOwn(chapter, 'content'), 'Invalid chapter metadata')
-      const contentHash = manifest.files[entry.filename]
+    novel.chapters.forEach((chapter, i) => {
+      check(object(chapter) && chapter.id === manifest.chapters[i].id && !Object.hasOwn(chapter, 'content'), 'Invalid chapter metadata')
+    })
+    const reads = novel.chapters.map((_, i) => {
+      const contentHash = manifest.files[manifest.chapters[i].filename]
       const source = chapterSource(ref.key, contentHash)
-      chapter.content = (await bytes(source, contentHash)).toString('utf8')
-      verifiedSources.add(source)
+      return reader.read(async () => {
+        const text = (await bytes(source, contentHash)).toString('utf8')
+        verifiedSources.add(source)
+        return text
+      })
+    })
+    let contents
+    try { contents = await Promise.all(reads) } catch (cause) {
+      reader.fail(cause)
+      if (!shared) await reader.idle()
+      throw cause
     }
+    novel.chapters.forEach((chapter, i) => { chapter.content = contents[i] })
     const workspaces = await projectWorkspaces(ref, manifest)
     const revisions = await parsed(prefix + 'revisions.json', manifest.files['revisions.json'])
     check(Array.isArray(workspaces) && workspaces.every(row => object(row) && row.novelId === ref.id), 'Invalid workspace ownership')
@@ -724,8 +773,13 @@ async function createProjectKernel(options) {
     exact(library, ['metadata', 'knowledgeBases', 'inspirationSessions', 'revisionOrder', 'workspaceOrder'])
     exact(library.metadata, ['format', 'version', 'exportedAt'])
     check(Array.isArray(library.knowledgeBases) && Array.isArray(library.inspirationSessions) && Array.isArray(library.revisionOrder) && Array.isArray(library.workspaceOrder), 'Invalid library data')
-    const projects = []
-    for (const ref of marker.projects) projects.push(await loadProject(ref))
+    // Books load together; their chapter reads share one limit (see chapterReader).
+    const reader = chapterReader(readConcurrency)
+    const loaded = await Promise.allSettled(marker.projects.map(ref => loadProject(ref, reader).catch(cause => { reader.fail(cause); throw cause })))
+    await reader.idle()
+    const failed = loaded.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+    const projects = loaded.map(result => result.value)
     function ordered(rows, order, field) {
       const byId = new Map()
       for (const row of rows) { id(row[field]); check(!byId.has(row[field]), 'Duplicate ordered ID'); byId.set(row[field], row) }
@@ -741,15 +795,17 @@ async function createProjectKernel(options) {
 
   async function writeProject(novel, backup) {
     const key = hash(novel.id)
-    const project = JSON.parse(JSON.stringify(novel))
     const files = new Map()
-    const chapters = project.chapters.map((chapter, index) => {
+    // validate() already made a private JSON copy. Only split the active
+    // chapter bodies off it; archived chapters and version snapshots stay intact.
+    const chapters = []
+    const metadata = novel.chapters.map(({ content, ...chapter }, index) => {
       const filename = chapterFilename(chapter.id, index)
-      files.set(filename, Buffer.from(chapter.content, 'utf8'))
-      delete chapter.content
-      return { id: chapter.id, filename }
+      files.set(filename, Buffer.from(content, 'utf8'))
+      chapters.push({ id: chapter.id, filename })
+      return chapter
     })
-    files.set('project.json', json(project))
+    files.set('project.json', json({ ...novel, chapters: metadata }))
     files.set('workspace.json', json(backup.reconstructionWorkspaces.filter(row => row.novelId === novel.id)))
     files.set('revisions.json', json(backup.chapterRevisions.filter(row => row.novelId === novel.id)))
     const manifest = { format: 'mojian-project-snapshot', version: 3, id: novel.id,
@@ -786,19 +842,34 @@ async function createProjectKernel(options) {
     })
     return { id: novel.id, key, snapshot }
   }
-  function indexProjection(ref, backup) {
+  function indexProjection(ref, backup, reuse) {
     const novel = backup.novels.find(row => row.id === ref.id)
     return createIndexProjection(ref, novel, backup.reconstructionWorkspaces.find(row => row.novelId === ref.id),
-      backup.chapterRevisions.filter(row => row.novelId === ref.id))
+      backup.chapterRevisions.filter(row => row.novelId === ref.id), reuse)
+  }
+  function rememberIndexParts(ref, projection) {
+    indexParts.delete(ref.id)
+    indexParts.set(ref.id, { snapshot: ref.snapshot, parts: projection.parts })
+    while (indexParts.size > INDEX_PARTS_KEPT) indexParts.delete(indexParts.keys().next().value)
+  }
+  // unchanged: which sources of this project the commit took over unmodified from previousBackup.
+  function publishedProjections(ref, backup, previousRef, previousBackup, unchanged) {
+    const cached = previousRef && indexParts.get(previousRef.id)
+    const previous = !previousRef || !previousBackup ? null
+      : cached?.snapshot === previousRef.snapshot ? assembleIndexProjection(previousRef, cached.parts) : indexProjection(previousRef, previousBackup)
+    const reuse = previous ? { ...(unchanged?.novel ? { novel: previous.parts.novel } : {}), ...(unchanged?.revisions ? { revisions: previous.parts.revisions } : {}) } : {}
+    const projection = indexProjection(ref, backup, reuse)
+    rememberIndexParts(ref, projection)
+    return { projection, previous }
   }
   async function indexBytes(ref) {
     const target = 'projects/' + ref.key + '/index.sqlite'
     return await regular(target, true) ? bytes(target) : null
   }
   // All callers hold writer(). Only a published marker may authorize replacement.
-  async function buildIndex(ref, backup, previousRef, previousBackup, force = false) {
-    const projection = indexProjection(ref, backup)
-    const previous = previousRef && previousBackup ? indexProjection(previousRef, previousBackup) : null
+  async function buildIndex(ref, backup, previousRef, previousBackup, force = false, unchanged) {
+    const { projection, previous } = force ? { projection: indexProjection(ref, backup), previous: null }
+      : publishedProjections(ref, backup, previousRef, previousBackup, unchanged)
     const built = updateProjectIndex(await sql(), force ? null : await indexBytes(ref), projection, previous, force)
     const target = 'projects/' + ref.key + '/index.sqlite'
     const temp = target + '.tmp-' + randomUUID()
@@ -874,7 +945,7 @@ async function createProjectKernel(options) {
     for (const ref of refs) {
       const previousRef = previousRefs.get(ref.id)
       if (previousRef?.snapshot === ref.snapshot) continue
-      try { await buildIndex(ref, result.backup, previousRef, current.backup) }
+      try { await buildIndex(ref, result.backup, previousRef, current.backup, false, deltaCommit?.unchangedSources?.get(ref.id)) }
       catch (cause) { indexWarnings.push({ projectId: ref.id, message: cause instanceof Error ? cause.message : '索引更新失败，请从正式版本重建。' }) }
     }
     if (indexWarnings.length) result.indexWarnings = indexWarnings
@@ -925,15 +996,25 @@ async function createProjectKernel(options) {
       if (order.length !== revisions.length || new Set(order).size !== order.length || order.some(id => !byId.has(id))) {
         throw error('PROJECT_INVALID', 'Invalid chapter revision order')
       }
+      // Sources a request hands back as the very objects of the current library (a workspace-only commit)
+      // are unchanged; the index reuses its projection of them. Checked by identity before the copy below.
+      const currentNovels = new Map(current.backup.novels.map(row => [row.id, row]))
+      const nextRevisions = order.map(id => byId.get(id))
+      const unchangedSources = new Map(input.projects.map(project => {
+        const before = current.backup.chapterRevisions.filter(row => row.novelId === project.id)
+        const after = nextRevisions.filter(row => row.novelId === project.id)
+        return [project.id, { novel: project.novel === currentNovels.get(project.id),
+          revisions: before.length === after.length && after.every((row, index) => row === before[index]) }]
+      }))
       const backup = validate({ ...current.backup, exportedAt: input.exportedAt,
         novels: replace(current.backup.novels, row => row.id, 'novel'),
         reconstructionWorkspaces: replace(current.backup.reconstructionWorkspaces, row => row.novelId, 'workspace'),
-        chapterRevisions: order.map(id => byId.get(id)),
+        chapterRevisions: nextRevisions,
         knowledgeBases: input.knowledgeBases ?? current.backup.knowledgeBases,
         inspirationSessions: input.inspirationSessions ?? current.backup.inspirationSessions,
       }, 'PROJECT_INVALID')
       await refreshVerifiedSources()
-      const result = await publish(baseRevision, backup, undefined, undefined, undefined, { entries, current, changedProjectIds })
+      const result = await publish(baseRevision, backup, undefined, undefined, undefined, { entries, current, changedProjectIds, unchangedSources })
       return { revision: result.revision, ...(result.indexWarnings ? { indexWarnings: result.indexWarnings } : {}) }
     })
   }

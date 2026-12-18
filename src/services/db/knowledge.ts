@@ -1,11 +1,11 @@
 import { queryAll, execute, initDb, runTransaction } from '../database'
 import type { KnowledgeBase } from '@/stores/knowledge'
 import { upsertRow } from './upsert'
-import { usesProjectKernel, readKernelBackup } from '../projectKernelClient'
+import { usesProjectKernel, readKernelSelection } from '../projectKernelClient'
 import { saveKernelKnowledge, deleteKernelKnowledge } from '../projectKernelRepository'
 
 export async function loadAllKnowledgeBasesFromDb(): Promise<KnowledgeBase[]> {
-  if (usesProjectKernel()) return (await readKernelBackup()).knowledgeBases
+  if (usesProjectKernel()) return readKernelSelection(backup => backup.knowledgeBases)
   await initDb()
   return readAllKnowledgeRows()
 }

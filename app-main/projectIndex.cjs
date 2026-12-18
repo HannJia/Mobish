@@ -32,8 +32,21 @@ function versioned(cells) { return [...cells, sha(stable([INDEX_DATA_VERSION, ..
 function collectionRows(rows) {
   return rows.map((row, position) => versioned([row.id, row.status || null, row.chapterId || null, position, stable(row)]))
 }
-function createIndexProjection(ref, novel, workspace, revisions = []) {
-  if (novel.id !== ref.id || workspace && workspace.novelId !== ref.id || revisions.some(row => row.novelId !== ref.id)) throw new Error('Index source ownership mismatch')
+function sortedTables(tables) {
+  for (const rows of Object.values(tables)) {
+    if (rows.some(row => typeof row[0] !== 'string' || !row[0]) || new Set(rows.map(row => row[0])).size !== rows.length) throw new Error('Index source IDs are missing or duplicated')
+    rows.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+  }
+  return tables
+}
+// A projection is assembled from three parts that depend only on their own source: the book (chapters,
+// its collections and metadata), the workspace and the chapter revisions. A caller that knows a source
+// is unchanged since a projection it already built may pass that part back instead of recomputing it.
+// How often each part was projected from its source; tests use it to check that unchanged sources are reused.
+const partBuilds = { novel: 0, workspace: 0, revisions: 0 }
+function indexPartBuilds() { return { ...partBuilds } }
+function novelIndexPart(novel) {
+  partBuilds.novel++
   const chapters = [...novel.chapters.map(row => ({ row, archived: 0 })), ...(novel.archivedChapters || []).map(row => ({ row, archived: 1 }))]
   const tables = { chapters: chapters.map(({ row, archived }, position) => {
     const contentHash = sha(Buffer.from(row.content, 'utf8'))
@@ -42,23 +55,40 @@ function createIndexProjection(ref, novel, workspace, revisions = []) {
     return versioned([row.id, row.title, row.chapterIndex, archived ? 'project.json' : 'chapters/' + contentHash + '.md',
       contentHash, archived, position, stable({ ...row, content: undefined })])
   }) }
-  for (const [table, field] of Object.entries(collections)) tables[table] = collectionRows(workspace?.[field] || [])
   for (const [table, field] of Object.entries(novelCollections)) tables[table] = collectionRows(novel[field] || [])
-  tables.creation_drafts = collectionRows(workspace?.creationDraft ? [workspace.creationDraft] : [])
-  tables.chapter_revisions = collectionRows(revisions)
-  for (const rows of Object.values(tables)) {
-    if (rows.some(row => typeof row[0] !== 'string' || !row[0]) || new Set(rows.map(row => row[0])).size !== rows.length) throw new Error('Index source IDs are missing or duplicated')
-    rows.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
-  }
   const excluded = new Set(['chapters', 'archivedChapters', ...Object.values(novelCollections)])
   const metadata = stable(Object.fromEntries(Object.entries(novel).filter(([key]) => !excluded.has(key))))
+  return { id: novel.id, title: novel.title, metadata, tables: sortedTables(tables) }
+}
+function workspaceIndexPart(workspace) {
+  partBuilds.workspace++
+  const tables = {}
+  for (const [table, field] of Object.entries(collections)) tables[table] = collectionRows(workspace?.[field] || [])
+  tables.creation_drafts = collectionRows(workspace?.creationDraft ? [workspace.creationDraft] : [])
+  return { tables: sortedTables(tables) }
+}
+function revisionIndexPart(revisions) {
+  partBuilds.revisions++
+  return { tables: sortedTables({ chapter_revisions: collectionRows(revisions) }) }
+}
+function createIndexProjection(ref, novel, workspace, revisions = [], reuse = {}) {
+  if (novel.id !== ref.id || workspace && workspace.novelId !== ref.id || revisions.some(row => row.novelId !== ref.id)) throw new Error('Index source ownership mismatch')
+  return assembleIndexProjection(ref, {
+    novel: reuse.novel || novelIndexPart(novel),
+    workspace: reuse.workspace || workspaceIndexPart(workspace),
+    revisions: reuse.revisions || revisionIndexPart(revisions),
+  })
+}
+function assembleIndexProjection(ref, parts) {
+  if (parts.novel.id !== ref.id) throw new Error('Index source ownership mismatch')
+  const tables = { ...parts.novel.tables, ...parts.workspace.tables, ...parts.revisions.tables }
   // Hash row versions, not another joined copy of every stored manuscript and
   // request payload. Each row version already covers every canonical cell.
-  const projectionHash = createHash('sha256').update(metadata)
+  const projectionHash = createHash('sha256').update(parts.novel.metadata)
   for (const table of Object.keys(tables).sort()) projectionHash.update(stable([table, tables[table].map(row => row.at(-1))]))
-  const meta = { id: ref.id, title: novel.title, snapshot: ref.snapshot, schema_version: String(INDEX_SCHEMA_VERSION),
-    source_format_version: '2', data_version: String(INDEX_DATA_VERSION), metadata, projection_hash: projectionHash.digest('hex') }
-  return { meta, tables }
+  const meta = { id: ref.id, title: parts.novel.title, snapshot: ref.snapshot, schema_version: String(INDEX_SCHEMA_VERSION),
+    source_format_version: '2', data_version: String(INDEX_DATA_VERSION), metadata: parts.novel.metadata, projection_hash: projectionHash.digest('hex') }
+  return { meta, tables, parts }
 }
 function rows(db, query) { return db.exec(query)[0]?.values || [] }
 function assertIndex(db, projection) {
@@ -125,9 +155,10 @@ function updateProjectIndex(SQL, data, projection, previous, force = false) {
       db.run('INSERT OR REPLACE INTO project_meta(key,value) VALUES(?,?)', [key, value]); stats.metadataUpdated++
     }
     db.run('COMMIT')
-    assertIndex(db, projection)
+    // Not verified here: the only caller (projectKernel buildIndex) writes these bytes, reopens the written
+    // file and runs the same full check (integrity, schema, metadata, every cell) before publishing it.
     return { data: Buffer.from(db.export()), stats }
   } finally { db.close() }
 }
 
-module.exports = { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, openProjectIndex, updateProjectIndex }
+module.exports = { INDEX_SCHEMA_VERSION, INDEX_DATA_VERSION, createIndexProjection, assembleIndexProjection, indexPartBuilds, openProjectIndex, updateProjectIndex }

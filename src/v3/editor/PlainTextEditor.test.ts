@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { EditorContent } from '@tiptap/vue-3'
+import { EditorContent, type Editor } from '@tiptap/vue-3'
 import PlainTextEditor from './PlainTextEditor.vue'
 
 let wrapper: ReturnType<typeof mount>
@@ -9,6 +9,7 @@ let nextFrame: number
 const frames = new Map<number, FrameRequestCallback>()
 
 beforeEach(() => {
+  vi.useFakeTimers()
   nextFrame = 0
   frames.clear()
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -21,6 +22,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -40,6 +42,19 @@ async function openEditor(text = '第一段。\n第二段。') {
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 700, height: 600 } as DOMRect)
   vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ top: 510, bottom: 546, left: 100, right: 100 })
   return { editor, viewport, api: wrapper.vm as unknown as InstanceType<typeof PlainTextEditor> }
+}
+
+function dispatchComposition(type: 'compositionstart' | 'compositionend') {
+  wrapper.get('.pte-doc').element.dispatchEvent(new Event(type, { bubbles: true }))
+}
+
+function placeCaretAtEnd(editor: Editor) {
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+}
+
+async function settleComposition() {
+  await vi.advanceTimersByTimeAsync(30)
+  await flushPromises()
 }
 
 describe('正文与定稿检查共享滚动区域', () => {
@@ -74,5 +89,142 @@ describe('正文与定稿检查共享滚动区域', () => {
     expect(wrapper.emitted('scroll')).toHaveLength(1)
     const updates = wrapper.emitted('update:modelValue')!
     expect(updates[updates.length - 1]).toEqual(['新第一段。\n第二段。'])
+  })
+})
+
+describe('输入法组合输入边界', () => {
+  it('组合中途不向外发出中间态，组合结束后同步已确认文本', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('y')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    dispatchComposition('compositionend')
+    await settleComposition()
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文y']])
+    expect(wrapper.emitted('compositionstart')).toHaveLength(1)
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
+  })
+
+  it('即使最后一次 compositionupdate 已经更新 doc，compositionend 仍会同步最终文本', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('雨')
+    editor.commands.insertContent('h')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    dispatchComposition('compositionend')
+    await settleComposition()
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文雨h']])
+  })
+
+  it('连续快速结束并开始下一轮组合时先同步上一轮且不混入下一轮', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('雨')
+    dispatchComposition('compositionend')
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('h')
+    dispatchComposition('compositionend')
+    await settleComposition()
+
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文雨'], ['正文雨h']])
+    expect(wrapper.emitted('compositionend')).toHaveLength(2)
+  })
+
+  it('blur 兜底丢弃中间态并保留此前确认编辑的撤销能力', async () => {
+    const { editor, api } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    editor.commands.insertContent('已确认')
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('yu')
+    expect(editor.view.composing).toBe(true)
+    expect(api.getText()).toBe('正文已确认yu')
+    await wrapper.get('.pte-doc').trigger('blur')
+    await vi.advanceTimersByTimeAsync(49)
+    expect(wrapper.emitted('compositionend')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(editor.view.composing).toBe(false)
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
+    expect(api.getText()).toBe('正文已确认')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文已确认']])
+    expect(editor.commands.undo()).toBe(true)
+    expect(api.getText()).toBe('正文')
+  })
+
+  it('先 blur 后收到 compositionend 时仍提交最终上屏文本', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('雨')
+    expect(editor.view.composing).toBe(true)
+    await wrapper.get('.pte-doc').trigger('blur')
+    await vi.advanceTimersByTimeAsync(40)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    dispatchComposition('compositionend')
+    await settleComposition()
+
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文雨']])
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
+  })
+
+  it('结束事件后的等待期间仍暂缓批注装饰', async () => {
+    const { editor } = await openEditor('正文')
+    dispatchComposition('compositionstart')
+    dispatchComposition('compositionend')
+    expect(editor.view.composing).toBe(false)
+    const dispatch = vi.spyOn(editor.view, 'dispatch')
+    await wrapper.setProps({ marks: [{ id: 'mark', start: 0, end: 1, cls: 'mk-hint' }] })
+    expect(dispatch).not.toHaveBeenCalled()
+    await settleComposition()
+    expect(wrapper.find('[data-mark="mark"]').exists()).toBe(true)
+  })
+
+  it('仍在组词时再次收到 compositionstart 不发出中间态', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('yu')
+    expect(editor.view.composing).toBe(true)
+    dispatchComposition('compositionstart')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    editor.commands.insertContentAt({ from: 3, to: 5 }, '雨')
+    dispatchComposition('compositionend')
+    await settleComposition()
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文雨']])
+  })
+
+  it('replaceDocument 清除旧文档的失焦兜底，普通输入仍能同步', async () => {
+    const { editor, api } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('y')
+    await wrapper.get('.pte-doc').trigger('blur')
+    api.replaceDocument('替换后')
+    expect(editor.view.composing).toBe(false)
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
+    placeCaretAtEnd(editor)
+    editor.commands.insertContent('。')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
+    expect(wrapper.emitted('update:modelValue')).toEqual([['替换后。']])
+  })
+
+  it('先收到 compositionend 再 blur 时立即同步上屏文字', async () => {
+    const { editor } = await openEditor('正文')
+    placeCaretAtEnd(editor)
+    dispatchComposition('compositionstart')
+    editor.commands.insertContent('雨')
+    dispatchComposition('compositionend')
+    await wrapper.get('.pte-doc').trigger('blur')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['正文雨']])
+    await settleComposition()
+    expect(wrapper.emitted('compositionend')).toHaveLength(1)
   })
 })

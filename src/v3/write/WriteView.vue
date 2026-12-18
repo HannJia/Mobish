@@ -85,34 +85,9 @@
       </div>
       <WriteSearchPanel v-if="find.open" ref="findPanel" :chapters="chapters" :volume-chapter-ids="currentGroup?.chapters.map(item => item.id) ?? []"
         :current-chapter-id="chapterId" :current-content="session.content.value" :apply-replace="applyBookReplace" :undo-replace="undoBookReplace" @jump="onFind" />
-      <div v-show="!find.open" ref="chapterTreeEl" class="chapter-tree">
-        <section v-for="group in chapterGroups" :key="group.key" class="tree-volume">
-          <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="toggleGroup(group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
-          <template v-if="!closedGroups.has(group.key)">
-            <template v-for="item in group.chapters" :key="item.id">
-              <div class="tree-row" @contextmenu.prevent="openTreeMenu($event, item.id)">
-              <button type="button" class="tree-item" :class="{ on: item.id === session.chapter.value.id, pending: item.id === pendingChapterId }" :aria-current="item.id === chapterId ? 'page' : undefined"
-                :aria-busy="item.id === pendingChapterId || undefined" @click="openChapter(item.id)">
-                <span class="tree-number">{{ item.chapterIndex + 1 }}</span><span class="tree-dot" :class="treeDot(item)" />
-                <span class="tree-label">{{ chapterTitleForDisplay(item.id === chapterId ? session.title.value : item.title, item.chapterIndex, '未命名') }}</span><small v-if="item.id === pendingChapterId" class="tree-pending" role="status">正在保存…</small>
-                <small v-else-if="TREE_STATUS[treeDot(item)]" class="tree-st" :class="treeDot(item)">{{ TREE_STATUS[treeDot(item)] }}</small>
-                <small v-else class="m-num">{{ (item.id === chapterId ? wordCount : item.wordCount).toLocaleString() }}</small>
-              </button>
-              <button type="button" class="tree-del" :title="`删除第 ${item.chapterIndex + 1} 章`" :aria-label="`删除第 ${item.chapterIndex + 1} 章`" :disabled="busyExceptSave || deletingChapter"
-                @click="askDeleteChapter(item.id)"><V3Icon name="trash" size="s" /></button>
-              </div>
-              <div v-if="item.id === chapterId && scenes.length" class="tree-scenes">
-                <button v-for="scene in scenes" :key="scene.id" type="button" :class="{ on: selectedSceneId === scene.id }" @click="openScene(scene.id)"><i class="m-dot outlined" />{{ scene.title }}</button>
-              </div>
-            </template>
-            <p v-if="!group.chapters.length" class="tree-empty">尚无章节</p>
-          </template>
-        </section>
-      </div>
-      <div v-if="treeMenu" ref="treeMenuEl" class="tree-menu" role="menu" :style="{ left: treeMenu.x + 'px', top: treeMenu.y + 'px' }">
-        <button type="button" role="menuitem" @click="openChapter(treeMenu.id); treeMenu = undefined"><V3Icon name="file" size="s" />打开</button>
-        <button type="button" role="menuitem" class="danger" :disabled="busyExceptSave || deletingChapter" @click="askDeleteChapter(treeMenu.id)"><V3Icon name="trash" size="s" />删除本章…</button>
-      </div>
+      <WriteChapterTree ref="chapterTree" :visible="!find.open" :groups="chapterGroups" :closed-groups="closedGroups" :current-chapter-id="chapterId"
+        :active-chapter-id="session.chapter.value.id" :live="treeLive" :pending-chapter-id="pendingChapterId" :delete-disabled="busyExceptSave || deletingChapter"
+        :scenes="scenes" :selected-scene-id="selectedSceneId" @open="openChapter" @delete="askDeleteChapter" @scene="openScene" @toggle="toggleGroup" />
       <div v-show="!find.open" class="tree-foot">
         <div class="tree-progress"><span>{{ currentGroup?.label || '全书' }} · 定稿</span><span class="m-num">{{ groupFinalized }} / {{ currentGroup?.chapters.length || 0 }}</span></div>
         <div class="m-prog"><i :style="{ width: groupProgress + '%' }" /></div>
@@ -203,7 +178,7 @@
           </div>
         </div>
         <div ref="editorHost" class="editor-host" :style="typographyStyle">
-          <PlainTextEditor ref="editor" v-model="session.content.value" :readonly="editorReadonly" :marks="editorMarks" placeholder="从这里开始写下本章……" @selection="onSelection" @scroll="onEditorHostScroll" @mark-click="onMarkClick" @layout="scheduleMargins" @ready="revealRouteEvidence" />
+          <PlainTextEditor ref="editor" v-model="session.content.value" :readonly="editorReadonly" :marks="editorMarks" placeholder="从这里开始写下本章……" @selection="onSelection" @scroll="onEditorHostScroll" @mark-click="onMarkClick" @layout="scheduleMargins" @ready="revealRouteEvidence" @compositionstart="session.beginComposition" @compositionend="session.endComposition" />
         </div>
         <div v-if="showMargins" class="paper-margins" aria-label="页边批注与候选" :style="{ top: marginViewport.top + 'px', height: marginViewport.height + 'px' }">
           <button v-if="marginOff.above.length" type="button" class="margin-edge top" @click="revealMargin(marginOff.above[marginOff.above.length - 1])">↑ 上方还有 {{ marginOff.above.length }} 项</button>
@@ -460,7 +435,7 @@
 <script setup lang="ts">
 import { foreshadowReminders, lastWrittenChapterIndex } from '../selectors/foreshadowReminders'
 import { errorText } from '@/services/userFacingError'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Icon from '../components/V3Icon.vue'
 import GuideBeacon from '../components/GuideBeacon.vue'
@@ -481,6 +456,7 @@ import { useChapterSession } from './useChapterSession'
 import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
 import WriteSearchPanel from './WriteSearchPanel.vue'
+import WriteChapterTree from './WriteChapterTree.vue'
 import { nthIndex, useFindState, type FindTarget } from './writeFind'
 import type { BookReplaceRequest } from './bookReplace'
 import { deriveDeskReview } from '../selectors/reviewDesk'
@@ -501,7 +477,6 @@ import { getChapterOutlineView } from '@/services/chapterOutline'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { withCurrentStoryEntities } from '@/services/effectiveStory'
 import type { EditorDraft } from '@/types/editorRecovery'
-import type { Chapter } from '@/types/novel'
 import type { ReviewFinding, CandidateChange } from '@/types/reconstruction'
 import type { WritingAdviceSuggestion } from '@/services/writingAdvisor'
 import type { SelectionRevisionMode } from '@/services/selectionRevision'
@@ -633,9 +608,6 @@ watch(finishOpen, open => {
   else document.removeEventListener('pointerdown', closeFinishOutside, true)
 })
 watch(chapterId, () => { finishOpen.value = false })
-/** 目录：当前章用实时状态，其余章用保存的状态；待修订、需重审、待写直接写在章名后面。 */
-const TREE_STATUS: Record<string, string> = { revision: '待修订', stale: '需重审', empty: '待写' }
-const treeDot = (item: Chapter) => item.id === chapterId.value ? currentChapterDot.value : chapterDot(item)
 const quickNotesOpen = ref(false)
 const termOpen = ref(false), termControl = ref<HTMLElement>()
 // 列出全书的专名（不按当前章截断），写到某人首次出场时也能插入。
@@ -780,13 +752,10 @@ const chapterGroups = computed(() => {
 })
 const currentGroup = computed(() => chapterGroups.value.find(group => group.chapters.some(chapter => chapter.id === chapterId.value)))
 // 目录默认只展开当前章所在的卷，其余卷折叠；之后作者手动展开或折叠的状态保留，切到别的卷的章时只补展开那一卷，并把当前章滚到可见处。
-const chapterTreeEl = ref<HTMLElement>()
+const chapterTree = ref<InstanceType<typeof WriteChapterTree>>()
 let treeCollapsedFor = ''
 const treeTouched = new Set<string>()
 let treeAutoKey = ''
-function revealCurrentChapterInTree() {
-  void nextTick(() => chapterTreeEl.value?.querySelector<HTMLElement>('.tree-item.on')?.scrollIntoView?.({ block: 'center' }))
-}
 watch([novelId, () => currentGroup.value?.key, () => chapterGroups.value.length], () => {
   const current = currentGroup.value
   if (!current) return
@@ -802,7 +771,6 @@ watch([novelId, () => currentGroup.value?.key, () => chapterGroups.value.length]
     closedGroups.value = next
   }
   treeAutoKey = current.key
-  revealCurrentChapterInTree()
 }, { immediate: true, flush: 'post' })
 const groupFinalized = computed(() => currentGroup.value?.chapters.filter(chapter => ['finalized', 'locked'].includes(chapter.status)).length || 0)
 const groupProgress = computed(() => currentGroup.value?.chapters.length ? groupFinalized.value / currentGroup.value.chapters.length * 100 : 0)
@@ -812,6 +780,8 @@ const currentChapterDot = computed(() => displayStatus.value === 'needs_revision
   : locked.value ? 'lock' : !session.saved.value ? 'work' : displayStatus.value === 'finalized' ? 'done'
     : session.latestReview.value && !session.workflow.value?.reviewCurrent ? 'stale' : session.chapter.value ? chapterDot(session.chapter.value) : 'empty')
 const wordCount = computed(() => session.content.value.replace(/\s/g, '').length)
+/** 目录里当前章那一行的实时标题、字数和状态点：只交给那一行，打字时目录其余部分不重画。 */
+const treeLive = reactive({ title: computed(() => session.title.value), wordCount, dot: currentChapterDot })
 /** 本章划进了某个分卷阶段时，案头细纲底部的链接说「看本阶段」。 */
 const chapterInStage = computed(() => {
   const index = session.chapter.value?.chapterIndex ?? -1
@@ -1158,24 +1128,8 @@ async function openChapter(id: string) {
 }
 /** 目录右键菜单和悬停的删除按钮：先把当前章存好，再按删除预览给出确认。 */
 const dialog = useDialog()
-const treeMenu = ref<{ id: string; x: number; y: number }>()
-const treeMenuEl = ref<HTMLElement>()
 const deletingChapter = ref(false)
-function openTreeMenu(event: MouseEvent, id: string) {
-  treeMenu.value = { id, x: event.clientX, y: event.clientY }
-  void nextTick(() => treeMenuEl.value?.querySelector('button')?.focus())
-}
-function closeTreeMenu(event: Event) {
-  if (event instanceof KeyboardEvent ? event.key === 'Escape' : !treeMenuEl.value?.contains(event.target as Node)) treeMenu.value = undefined
-}
-watch(() => !!treeMenu.value, open => {
-  for (const type of ['pointerdown', 'keydown'] as const) {
-    if (open) document.addEventListener(type, closeTreeMenu, true)
-    else document.removeEventListener(type, closeTreeMenu, true)
-  }
-})
 async function askDeleteChapter(id: string) {
-  treeMenu.value = undefined
   if (busyExceptSave.value || deletingChapter.value) return
   if (!session.saved.value && !await session.saveNow()) return
   const chapter = novels.getNovel(novelId.value)!.chapters.find(item => item.id === id)!
@@ -1566,6 +1520,16 @@ function onWindowResize() {
 /** 左栏「目录 | 查找」。写作台每换一章会重新挂载，查找状态放在 writeFind 模块里，换章后还在。 */
 const find = useFindState(novelId.value)
 const findPanel = ref<InstanceType<typeof WriteSearchPanel>>()
+// 分卷就绪时写作台可能仍在加载，目录还没挂载。同卷切章也不会改变卷号。
+// 等目录可见、正文和路由一致，再等自动展开的卷渲染完。只开关查找时保留手动滚动位置。
+let revealedChapterId = ''
+watch([chapterTree, () => currentGroup.value?.key, chapterId, () => session.chapter.value?.id, () => find.open],
+  ([tree, group, id, active, searching], [previousTree, previousGroup]) => {
+    if (tree !== previousTree || group !== previousGroup) revealedChapterId = ''
+    if (!tree || !group || searching || id !== active || id === revealedChapterId) return
+    revealedChapterId = id
+    void nextTick(() => tree.reveal())
+  }, { flush: 'post' })
 function openFind() {
   sideOpen.value = true
   focused.value = false
@@ -1755,10 +1719,6 @@ const previousPendingCanon = computed(() => {
 .side-tabs { display: inline-flex; gap: 2px; }
 .side-tabs button { padding: 2px 10px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-3); font: 13px var(--f-ui); cursor: pointer; }
 .side-tabs button[aria-selected="true"] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }.panel-title strong { font: 600 14px var(--f-serif); }
-.chapter-tree { flex: 1; overflow: auto; padding: 0 8px 12px; }.tree-volume { margin-top: 8px; }
-.volume-head { display: flex; gap: 6px; align-items: center; width: 100%; padding: 6px 8px; color: var(--ink-3); font-size: 12px; text-align: left; border-radius: 6px; }
-.volume-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.volume-head small { margin-left: auto; font: 11px var(--f-num); color: var(--ink-3); }.volume-head:hover { background: var(--hover); }
-.tree-item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border-radius: 6px; text-align: left; color: var(--ink-2); font-size: 13px; }
 .outline-link { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--zhu-mid); border-radius: 11px; color: var(--zhu); background: var(--zhu-soft); font-size: 12px; }
 .outline-link:hover { border-color: var(--zhu); }
 .outline-link.none { color: var(--ink-3); border-color: var(--line-2); background: transparent; }
@@ -1767,17 +1727,6 @@ const previousPendingCanon = computed(() => {
 .review-seg .m-seg { align-self: flex-start; }
 .review-seg small { color: var(--ink-3); font-size: 12px; }
 .revision-bulk { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; color: var(--ink-2); }
-.tree-row { position: relative; }.tree-row .tree-item { padding-right: 30px; }
-.tree-del { position: absolute; right: 4px; top: 50%; translate: 0 -50%; width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--ink-3); opacity: 0; }
-.tree-row:hover .tree-del, .tree-del:focus-visible { opacity: 1; }.tree-row:hover .tree-item small { visibility: hidden; }.tree-del:hover { background: var(--hover); color: var(--zhu); }.tree-del:disabled { opacity: 0; }
-.tree-menu { position: fixed; z-index: 30; min-width: 132px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); box-shadow: var(--shadow-2); display: grid; }
-.tree-menu button { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 5px; font-size: 13px; color: var(--ink-2); text-align: left; }.tree-menu button:hover, .tree-menu button:focus-visible { background: var(--hover); }.tree-menu .danger { color: var(--zhu); }
-.tree-item:hover { background: var(--hover); }.tree-item.on { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-1); font-weight: 600; }
-.tree-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--line-2); }.tree-dot.empty { background: transparent; border: 1px solid var(--ink-4); }
-.tree-dot.done { background: var(--qing); }.tree-dot.ok { background: var(--qing); box-shadow: inset 0 0 0 1px var(--paper); border: 1px solid var(--qing); }.tree-dot.work { background: var(--dai); }.tree-dot.lock { background: var(--ink-2); }.tree-dot.revision { background: var(--zhu-solid); }.tree-dot.stale { background: var(--zi); }
-.tree-number { width: 22px; flex: none; font: 11px var(--f-num); color: var(--ink-3); }.tree-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.tree-item small { color: var(--ink-3); font-size: 12px; font-weight: 400; }
-.tree-item.pending .tree-label { color: var(--dai); }.tree-item small.tree-pending { color: var(--dai); white-space: nowrap; }
-.tree-scenes { margin: 2px 0 6px 38px; padding-left: 10px; border-left: 1px solid var(--line-2); }.tree-scenes button { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; color: var(--ink-3); text-align: left; }.tree-scenes button.on { color: var(--zhu); }.tree-empty { padding: 0 20px; color: var(--ink-4); font-size: 12px; }
 .tree-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 7px; color: var(--ink-3); font-size: 12px; }.tree-progress { display: flex; justify-content: space-between; gap: 8px; }.tree-progress .m-num { white-space: nowrap; }.tree-foot a { display: flex; align-items: center; font-size: 12px; }
 .write-banner { max-width: 840px; margin: 0 auto 14px; display: flex; gap: 10px; align-items: flex-start; padding: 9px 14px; border-radius: 8px; background: var(--dai-soft); color: var(--dai); font-size: 12px; }.write-banner .icon { margin-top: 3px; }.finalized-banner { background: var(--qing-soft); color: var(--qing); }
 .paper { --paper-inset: 48px; --margin-w: 198px; flex: 1 1 0; min-height: 0; width: 100%; max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; background: var(--paper); border-radius: 4px; box-shadow: var(--shadow-2); padding: 56px var(--margin-w) 64px var(--paper-inset); position: relative; transition: max-width .18s ease, padding .18s ease, border-radius .18s ease; }
@@ -1786,7 +1735,6 @@ const previousPendingCanon = computed(() => {
 .paper.mobile-preview .chapter-title { font-size: 22px; }
 .mobile-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; padding: 6px 10px; border: 1px dashed var(--line-2); border-radius: 8px; background: var(--panel); color: var(--ink-3); font-size: 12px; }
 .write-type-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-2); cursor: pointer; }
-.tree-item small.tree-st { white-space: nowrap; }.tree-st.revision { color: var(--zhu); }.tree-st.stale { color: var(--zi); }.tree-st.empty { color: var(--ink-4); }
 .tree-fs { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 7px; background: var(--zhu-soft); color: var(--zhu); font-size: 12px; text-decoration: none; }.tree-fs b { font-weight: 600; }.tree-fs span { margin-left: auto; }.tree-fs:hover span { text-decoration: underline; }
 .paper:not(.with-margins) { padding-right: var(--paper-inset); }
 .paper:not(.with-margins) :deep(.pte-doc) { padding-right: 0; }

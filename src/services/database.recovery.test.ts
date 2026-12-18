@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { IDBObjectStore as FakeObjectStore } from 'fake-indexeddb'
 import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { BROWSER_DATABASE_KEY as key, readIndexedDatabase, writeIndexedDatabase } from './browserDatabaseStorage'
 
 const memory = new Map<string, string>()
+// 数据库文件有三十多万字节，vitest 逐字节深比较一次要 0.8～1.6 秒，一条用例比几次就逼近 5 秒超时。
+// 改为比较长度加 SHA-256 摘要：字节不同摘要就不同，严格程度不变。
+const digest = (bytes: Uint8Array | null | undefined) => bytes == null ? bytes : `${bytes.length}:${createHash('sha256').update(bytes).digest('hex')}`
+const digested = (row: object | undefined) => row && Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Uint8Array ? digest(value) : value]))
 beforeEach(() => {
   vi.resetModules()
   memory.clear()
@@ -29,7 +34,7 @@ describe('database recovery without destructive fallback', () => {
     await database.runTransaction(() => database.execute("INSERT INTO novels(id,title) VALUES ('a','已保存作品')"))
     const before = await readIndexedDatabase()
     vi.resetModules(); database = await import('./database'); await database.initDb()
-    expect(await readIndexedDatabase()).toEqual(before)
+    expect(digested(await readIndexedDatabase())).toEqual(digested(before))
     expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '已保存作品' }])
   })
 
@@ -50,7 +55,7 @@ describe('database recovery without destructive fallback', () => {
     expect([...memory]).toEqual([[key, encode(main!)], [key + '.bak', encode(backup!)]])
     await reopened.initDb()
     expect(reopened.queryAll('SELECT title FROM novels')).toEqual([{ title: '手稿' }])
-    expect(await readIndexedDatabase()).toMatchObject({ main, backup, revision: 1 })
+    expect(digested(await readIndexedDatabase())).toMatchObject({ main: digest(main), backup: digest(backup), revision: 1 })
     expect(memory.size).toBe(0)
   })
 
@@ -62,11 +67,12 @@ describe('database recovery without destructive fallback', () => {
     await writeIndexedDatabase(damaged, before.revision)
     vi.resetModules(); database = await import('./database')
     await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError', backupAvailable: true })
-    expect(await readIndexedDatabase()).toMatchObject({ main: damaged, backup: before.main })
+    expect(digested(await readIndexedDatabase())).toMatchObject({ main: digest(damaged), backup: digest(before.main) })
     const put = vi.spyOn(FakeObjectStore.prototype, 'put')
     await database.recoverDatabase('backup')
-    expect(put).toHaveBeenCalledWith(expect.objectContaining({ main: damaged, backup: before.main }), expect.stringMatching(/^recovery:/))
-    expect(await readIndexedDatabase()).toMatchObject({ backup: before.main, revision: before.revision + 2 })
+    const archived = put.mock.calls.filter(([, archiveKey]) => typeof archiveKey === 'string' && /^recovery:/.test(archiveKey))
+    expect(archived.map(([value]) => digested(value as object))).toContainEqual(expect.objectContaining({ main: digest(damaged), backup: digest(before.main) }))
+    expect(digested(await readIndexedDatabase())).toMatchObject({ backup: digest(before.main), revision: before.revision + 2 })
     vi.resetModules(); database = await import('./database'); await database.initDb()
     expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '应保留正文' }])
   })
@@ -81,7 +87,7 @@ describe('database recovery without destructive fallback', () => {
     vi.resetModules()
     database = await import('./database')
     await expect(database.initDb()).rejects.toMatchObject({ name: 'DatabaseRecoveryError' })
-    expect((await readIndexedDatabase())?.main).toEqual(bytes)
+    expect(digest((await readIndexedDatabase())?.main)).toBe(digest(bytes))
   })
 
   it('rolls back a failed browser import write without advancing the revision', async () => {
@@ -93,7 +99,7 @@ describe('database recovery without destructive fallback', () => {
       database.execute('DELETE FROM novels')
       database.execute("INSERT INTO novels(id,title) VALUES ('new','未能写入')")
     }, { restoreOnWriteFailure: true })).rejects.toMatchObject({ name: 'QuotaExceededError' })
-    expect(await readIndexedDatabase()).toEqual(original)
+    expect(digested(await readIndexedDatabase())).toEqual(digested(original))
     expect(database.queryAll('SELECT title FROM novels')).toEqual([{ title: '原稿' }])
     await database.runTransaction(() => database.execute("UPDATE novels SET title = '已重试'"))
     expect((await readIndexedDatabase())?.revision).toBe(original!.revision + 1)

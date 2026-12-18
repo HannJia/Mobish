@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed, defineComponent, ref, type Ref } from 'vue'
+import { computed, defineComponent, ref, type ComponentOptions, type ComponentPublicInstance, type Ref } from 'vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useNovelStore } from '@/stores/novel'
@@ -13,7 +13,7 @@ import type { useChapterSession } from './useChapterSession'
 import type { useChapterAi } from './useChapterAi'
 import type { ChapterWorkflow } from '../selectors/chapterWorkflow'
 import type { CandidateChange, ReviewFinding } from '@/types/reconstruction'
-import type { ChapterRevision } from '@/types/novel'
+import type { Chapter, ChapterRevision } from '@/types/novel'
 import WriteView from './WriteView.vue'
 
 const state = vi.hoisted(() => ({ session: {} as ReturnType<typeof useChapterSession>, ai: {} as ReturnType<typeof useChapterAi> }))
@@ -29,7 +29,7 @@ vi.mock('@/composables/useWritingAdvisor', () => ({ useWritingAdvisor: () => ({
 const revealRange = vi.fn()
 const replaceText = vi.fn()
 const EditorDouble = defineComponent({
-  props: ['modelValue', 'marks', 'readonly'], emits: ['selection', 'scroll', 'layout', 'ready', 'mark-click', 'update:modelValue'],
+  props: ['modelValue', 'marks', 'readonly'], emits: ['selection', 'scroll', 'layout', 'ready', 'mark-click', 'update:modelValue', 'compositionstart', 'compositionend'],
   setup(_props, { expose }) {
     expose({ getSelectionOffsets: () => ({ start: 0, end: 3 }), revealRange, replaceText, coordsAtOffset: () => ({ top: 250, bottom: 286, left: 200 }) })
     return {}
@@ -67,13 +67,13 @@ function finishStep(n: number) {
     await flushPromises()
   } }
 }
-async function mountDesk(query: Record<string, string> = {}) {
+async function mountDesk(query: Record<string, string> = {}, mixins: ComponentOptions[] = []) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/write/:novelId/:chapterId', component: WriteView },
     { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
   ] })
   await router.push({ path: `/write/${state.session.novel.value!.id}/${currentChapter.id}`, query })
-  wrapper = mount(WriteView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
+  wrapper = mount(WriteView, { attachTo: document.body, global: { plugins: [pinia, router], mixins, stubs: {
     PlainTextEditor: EditorDouble, WriteRecoveryNotice: true, ImportSummaryBar: true, ChapterTimePanel: true, CharacterAvatar: true,
     BookChat: true, WritingAdvisorSidebar: true, StoryCandidateEditor: true, EventCausalityPanel: true,
   } } })
@@ -109,7 +109,7 @@ beforeEach(() => {
     contentVersion: computed(() => buildAnalysisSourceVersionId(content.value)), contextVersion: ref('ctx'), reviewSourceVersion: ref('review-source'),
     reviewSignature: ref('signature'), findings: ref([]), candidates: ref([]), latestReview: ref(undefined),
     storyTime: ref({ known: true, startDay: 0, endDay: 1, elapsedDays: 1 }), workflow, drafts: ref([]), pendingRevision: ref(undefined), hasPlan: ref(false),
-    saveNow: vi.fn().mockResolvedValue(true), saveTitle: vi.fn(), restoreDraft: vi.fn(), discardDraft: vi.fn(), restoreVersion: vi.fn(),
+    saveNow: vi.fn().mockResolvedValue(true), saveTitle: vi.fn(), beginComposition: vi.fn(), endComposition: vi.fn(), restoreDraft: vi.fn(), discardDraft: vi.fn(), restoreVersion: vi.fn(),
     refreshRevision: vi.fn(), acceptRevision: vi.fn().mockResolvedValue(true), rejectRevision: vi.fn().mockResolvedValue(true), markChanged: vi.fn(),
   } as unknown as ReturnType<typeof useChapterSession>
   state.ai = { reviewBusy: ref(false), selectionBusy: ref(false), completeBusy: ref(false), statusText: ref(''), error: ref(''),
@@ -121,6 +121,15 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); disposePinia(pinia); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = '' })
 
 describe('V3 写作台原型交互', () => {
+  it('把正文编辑器的组合输入边界传给章节会话', async () => {
+    await mountDesk()
+    const editor = wrapper.findComponent(EditorDouble)
+    editor.vm.$emit('compositionstart')
+    editor.vm.$emit('compositionend')
+    expect(state.session.beginComposition).toHaveBeenCalledOnce()
+    expect(state.session.endComposition).toHaveBeenCalledOnce()
+  })
+
   it('hides the internal review schema version in the writing desk', async () => {
     await mountDesk()
     await button('审校').trigger('click')
@@ -320,6 +329,88 @@ describe('V3 写作台原型交互', () => {
     heads = wrapper.findAll('.volume-head')
     expect(heads[0].attributes('aria-expanded')).toBe('true')
     expect(heads[1].attributes('aria-expanded')).toBe('false')
+  })
+
+  it('等目录挂载并选中当前章才定位，同卷切章和重新展开会定位，打字不抢滚动', async () => {
+    const novel = state.session.novel.value!
+    const other = useNovelStore().addChapter(novel.id, { title: '渡口', content: '另一章', volumeIndex: 0 })!
+    const active = state.session.chapter as Ref<Chapter> // 测试替身用可写的 ref 模拟异步载入
+    const revealed: Element[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      if (this.matches('.tree-item')) revealed.push(this)
+    })
+    state.session.loading.value = true
+    const router = await mountDesk()
+    expect(wrapper.find('.chapter-tree').exists()).toBe(false)
+    state.session.loading.value = false
+    await flushPromises()
+    expect(revealed).toEqual([wrapper.get('.tree-item.on').element])
+    revealed.length = 0
+    await router.push(`/write/${novel.id}/${other.id}`)
+    await flushPromises()
+    expect(revealed).toHaveLength(0)
+    active.value = other
+    await flushPromises()
+    expect(revealed).toEqual([wrapper.get('.tree-item[aria-current="page"]').element])
+    revealed.length = 0
+    state.session.content.value += '改字'
+    await flushPromises()
+    const [directory, search] = wrapper.findAll('.tree-side .side-tabs button')
+    await search.trigger('click')
+    await directory.trigger('click')
+    await flushPromises()
+    expect(revealed).toHaveLength(0)
+    await search.trigger('click')
+    await router.push(`/write/${novel.id}/${currentChapter.id}`)
+    active.value = currentChapter
+    await flushPromises()
+    expect(revealed).toHaveLength(0)
+    await directory.trigger('click')
+    await flushPromises()
+    expect(revealed).toEqual([wrapper.get('.tree-item.on').element])
+    revealed.length = 0
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="切换目录"]')!
+    toggle.click(); await flushPromises()
+    toggle.click(); await flushPromises()
+    expect(revealed).toEqual([wrapper.get('.tree-item.on').element])
+  })
+
+  it('打字、改标题时目录本身和其余章节行都不重画，只重画正在写的那一行', async () => {
+    const novels = useNovelStore()
+    for (let index = 0; index < 40; index++) novels.addChapter(novels.novels[0].id, { title: `旧章${index}`, content: '旧章正文。', volumeIndex: 0 })
+    const updates: string[] = []
+    const counter: ComponentOptions = { beforeUpdate(this: ComponentPublicInstance) {
+      const name = (this.$.type as { __name?: string }).__name
+      if (name === 'WriteChapterTree') updates.push('目录')
+      if (name === 'WriteChapterTreeRow') updates.push((this.$props as { chapter: Chapter }).chapter.id)
+    } }
+    await mountDesk({}, [counter])
+    expect(wrapper.findAll('.tree-item')).toHaveLength(41)
+    const current = wrapper.get('.tree-item.on')
+    state.session.content.value += '新写的一句话。'
+    await flushPromises()
+    expect(current.get('.m-num').text()).toBe(state.session.content.value.replace(/\s/g, '').length.toLocaleString())
+    expect(current.get('.tree-dot').classes()).toContain('work')
+    state.session.title.value = '雨夜（改）'
+    await flushPromises()
+    expect(current.get('.tree-label').text()).toContain('雨夜（改）')
+    expect(updates.length).toBeGreaterThan(0)
+    expect(new Set(updates)).toEqual(new Set([currentChapter.id]))
+  })
+  it('收起侧栏再展开，作者手动展开的卷仍然展开', async () => {
+    const novel = state.session.novel.value!
+    novel.volumes.push({ id: 'v2', volumeIndex: 1, title: '旧河', theme: '', summary: '', keyTurningPoints: '', characterChanges: '', estimatedChapters: 1, estimatedWordCount: 1 })
+    const other = useNovelStore().addChapter(novel.id, { title: '渡口', content: '另一卷的章' })!
+    other.volumeIndex = 1
+    await mountDesk()
+    await wrapper.findAll('.volume-head')[1].trigger('click')
+    expect(wrapper.findAll('.tree-item')).toHaveLength(2)
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="切换目录"]')!
+    toggle.click(); await flushPromises()
+    expect(wrapper.find('.chapter-tree').exists()).toBe(false)
+    toggle.click(); await flushPromises()
+    expect(wrapper.findAll('.volume-head').map(head => head.attributes('aria-expanded'))).toEqual(['true', 'true'])
+    expect(wrapper.findAll('.tree-item')).toHaveLength(2)
   })
 
   it('写作模式切换只保存偏好，不自动请求模型', async () => {

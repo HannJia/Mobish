@@ -1,10 +1,13 @@
 import type { Novel } from '@/types/novel'
 import type { KnowledgeBase } from '@/types/knowledge'
 import type { StoryAggregate } from './storyAggregate'
+import type { ChapterOrderOperation, ChapterOrderReview } from './chapterDeletionTransactions'
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from './reconstructionReviewVersion'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
 import { beginChapterReviewInvalidationScope, clearChapterReview, endChapterReviewInvalidationScope, registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { createProjectionScope, withProjectionScope } from './effectiveStory'
+import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
+import { reviewCreationDraft } from './reconstructionPlanning'
 
 interface ReviewIdentity { signature: string; sourceVersionId: string }
 
@@ -18,8 +21,11 @@ export function invalidateChapterReviews(novel: Novel, chapterIds: string[]): st
  * yields between chapters. The synchronous runner drains it at once; the async runner hands the main
  * thread back to the page every few milliseconds so the UI stays responsive on long books.
  */
-type Steps<T> = Generator<void, T, void>
+/** Yielded when a transaction needs the identities a running warm-up is computing; the async runner awaits it. */
+const AWAIT_WARMUP = Symbol('await-warmup')
+type Steps<T> = Generator<void | typeof AWAIT_WARMUP, T, void>
 
+/** The synchronous runner cannot wait, so a transaction run this way computes everything itself. */
 function runSync<T>(steps: Steps<T>): T {
   let step = steps.next()
   while (!step.done) step = steps.next()
@@ -48,7 +54,8 @@ async function runAsync<T>(steps: Steps<T>): Promise<T> {
   let sliceStart = performance.now()
   let step = steps.next()
   while (!step.done) {
-    if (performance.now() - sliceStart > 24) { await yieldToPage(); sliceStart = performance.now() }
+    if (step.value === AWAIT_WARMUP) { warmAwaited = true; wakeWarmup?.(); await warming; sliceStart = performance.now() }
+    else if (performance.now() - sliceStart > 24) { await yieldToPage(); sliceStart = performance.now() }
     step = steps.next()
   }
   return step.value
@@ -57,11 +64,12 @@ async function runAsync<T>(steps: Steps<T>): Promise<T> {
 /** Short books finish in well under a frame; only long ones are worth splitting (and splitting adds timer hops). */
 const YIELD_FROM_WRITTEN_CHAPTERS = 8
 
-function* reviewInputsSteps(aggregate: StoryAggregate, knowledge: KnowledgeBase[]): Steps<Map<string, ReviewIdentity>> {
+function* reviewInputsSteps(aggregate: StoryAggregate, knowledge: KnowledgeBase[],
+  only?: ReadonlyMap<string, string> | ReadonlySet<string>): Steps<Map<string, ReviewIdentity>> {
   const { novel, workspace } = aggregate
   const scope = createProjectionScope()
   const identities = new Map<string, ReviewIdentity>()
-  const written = novel.chapters.filter(chapter => chapter.content.trim())
+  const written = novel.chapters.filter(chapter => (!only || only.has(chapter.id)) && chapter.content.trim())
   const split = written.length >= YIELD_FROM_WRITTEN_CHAPTERS
   for (const chapter of written) {
     withProjectionScope(scope, () => {
@@ -86,7 +94,9 @@ function reviewInputsKey(aggregate: StoryAggregate, knowledge: KnowledgeBase[]):
   const { updatedAt: _, ...rest } = aggregate.novel
   const characters = rest.characters.map(({ avatarColor: _c, avatarId: _i, avatarImage: _u, avatarOff: _o, autoAvatarId: _a, important: _m, ...character }) => character)
   // An object (not an array) so an absent field stays absent when the inputs are rebuilt from the key.
-  const { creationDraft, canonMutations, storyMemories } = workspace
+  // Review ignores an unconfirmed draft, so creating or editing one (the contract page) keeps the key.
+  const { canonMutations, storyMemories } = workspace
+  const creationDraft = reviewCreationDraft(workspace.creationDraft)
   return JSON.stringify({ novel: { ...rest, characters }, knowledge, creationDraft, canonMutations, storyMemories })
 }
 
@@ -96,11 +106,18 @@ function reviewInputsKey(aggregate: StoryAggregate, knowledge: KnowledgeBase[]):
  */
 const identityCache = new Map<string, Map<string, ReviewIdentity>>()
 const IDENTITY_CACHE_LIMIT = 3
+/** How often a lookup hit, missed, and had to rebuild the whole book from its key (tests only). */
+let cacheHits = 0, cacheMisses = 0, rebuiltFromKey = 0
+export function reviewIdentityCacheStats() { return { hits: cacheHits, misses: cacheMisses, rebuiltFromKey } }
 
-function* identitiesFor(key: string, aggregate: StoryAggregate, knowledge: KnowledgeBase[]): Steps<Map<string, ReviewIdentity>> {
+/** The inputs are asked for only on a miss: rebuilding them from a key parses the whole book's JSON. */
+function* identitiesFor(key: string, inputs: () => [StoryAggregate, KnowledgeBase[]], awaitWarmup = false): Steps<Map<string, ReviewIdentity>> {
+  // A warm-up for exactly these inputs is part way through: let it finish instead of starting over.
+  if (awaitWarmup && !identityCache.has(key) && warmActive && warmingKey === key) yield AWAIT_WARMUP
   const cached = identityCache.get(key)
-  if (cached) return cached
-  const identities = yield* reviewInputsSteps(aggregate, knowledge)
+  if (cached) { cacheHits++; return cached }
+  cacheMisses++
+  const identities = yield* reviewInputsSteps(...inputs())
   if (identityCache.size >= IDENTITY_CACHE_LIMIT) identityCache.delete(identityCache.keys().next().value!)
   identityCache.set(key, identities)
   return identities
@@ -108,6 +125,7 @@ function* identitiesFor(key: string, aggregate: StoryAggregate, knowledge: Knowl
 
 /** Rebuild the review inputs from their key; the key is their exact JSON. */
 function inputsFromKey(key: string): [StoryAggregate, KnowledgeBase[]] {
+  rebuiltFromKey++
   const { novel, knowledge, creationDraft, canonMutations, storyMemories } = JSON.parse(key)
   return [{ novel, workspace: { creationDraft, canonMutations, storyMemories } } as StoryAggregate, knowledge]
 }
@@ -115,30 +133,88 @@ function inputsFromKey(key: string): [StoryAggregate, KnowledgeBase[]] {
 let warmGeneration = 0
 let warming: Promise<void> = Promise.resolve()
 let warmingKey = ''
+let warmActive = false
+/** A transaction is waiting for the running warm-up: it no longer steps aside for typing. */
+let warmAwaited = false
+/** Ends the warm-up's current pause for typing early (a transaction started waiting for it). */
+let wakeWarmup: (() => void) | undefined
+
+/**
+ * The warm-up steps aside while the author types: a chapter takes tens to hundreds of milliseconds on a
+ * long book, and a key pressed meanwhile waits for it. No chapter starts within INPUT_QUIET_MS of the last
+ * keyboard, input-method or chapter navigation event. Only timing changes, never the identities.
+ */
+const INPUT_QUIET_MS = 800
+let lastInputAt = -Infinity
+let pendingChapterSaves = 0
+export function noteAuthorInput() { lastInputAt = performance.now() }
+/** A click on another chapter may first have to wait for a draft and the formal save. */
+export async function deferWarmupDuringChapterSave<T>(save: () => Promise<T>): Promise<T> {
+  pendingChapterSaves++
+  try { return await save() }
+  finally { pendingChapterSaves-- }
+}
+export function reviewWarmupDelay() {
+  if (pendingChapterSaves) return INPUT_QUIET_MS
+  return Math.max(0, lastInputAt + INPUT_QUIET_MS - performance.now())
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  for (const type of ['keydown', 'beforeinput', 'compositionupdate']) window.addEventListener(type, noteAuthorInput, { capture: true, passive: true })
+}
+function quietAfterInput(): Promise<void> | undefined {
+  const wait = reviewWarmupDelay()
+  if (wait <= 0 || warmAwaited) return undefined
+  return new Promise(resolve => {
+    const timer = setTimeout(done, wait)
+    function done() { clearTimeout(timer); if (wakeWarmup === done) wakeWarmup = undefined; resolve() }
+    wakeWarmup = done
+  })
+}
+
+function stopWarmup() {
+  warmGeneration++
+  warmActive = false
+  wakeWarmup?.()
+}
 
 /**
  * Clearing invalidated reviews changes the inputs once more, so the settled identities are computed in
- * the background for the next transaction. A transaction that starts meanwhile cancels the warm-up.
+ * the background for the next transaction. A transaction that starts meanwhile cancels the warm-up,
+ * unless it starts from these same inputs and can wait (see invalidationSteps).
  */
 function warmIdentities(key: string) {
-  const generation = ++warmGeneration
+  // Already being computed: restarting would throw away the chapters done so far.
+  if (warmActive && warmingKey === key) return
+  stopWarmup()
+  const generation = warmGeneration
   warmingKey = key
+  warmActive = true
+  warmAwaited = false
   warming = (async () => {
-    const steps = identitiesFor(key, ...inputsFromKey(key))
-    let sliceStart = performance.now()
-    let step = steps.next()
-    while (!step.done) {
-      if (performance.now() - sliceStart > 24) { await yieldToPage(); sliceStart = performance.now() }
-      if (generation !== warmGeneration) return
-      step = steps.next()
-    }
+    try {
+      const steps = identitiesFor(key, () => inputsFromKey(key))
+      let sliceStart = performance.now()
+      // The first next() also parses the key and, for a short book, computes every chapter.
+      while (generation === warmGeneration) {
+        const quiet = quietAfterInput()
+        if (quiet) {
+          await quiet
+          sliceStart = performance.now()
+          continue
+        }
+        if (steps.next().done) return
+        if (performance.now() - sliceStart > 24) { await yieldToPage(); sliceStart = performance.now() }
+      }
+    } finally { if (generation === warmGeneration) warmActive = false }
   })()
 }
 
 /** Forget every cached identity table and stop the warm-up (tests start from a cold cache). */
 export function resetReviewIdentityCache() {
-  warmGeneration++
+  stopWarmup()
+  lastInputAt = -Infinity
   identityCache.clear()
+  cacheHits = cacheMisses = rebuiltFromKey = 0
 }
 
 /** Resolves once the background warm-up started by the last transaction has finished or stopped. */
@@ -146,30 +222,79 @@ export function reviewIdentityWarmup(): Promise<void> {
   return warming
 }
 
-function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[], operation: () => R) {
+function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[],
+  operation: (() => R) | ChapterOrderOperation<R>, awaitWarmup = false) {
   const { novel, workspace } = aggregate
-  warmGeneration++
   const capturedKnowledge = JSON.parse(JSON.stringify(knowledge)) as KnowledgeBase[]
-  const beforeKey = reviewInputsKey(aggregate, capturedKnowledge)
+  // A standalone deletion/restoration supplies its own original signatures during planning.
+  const beforeKey = typeof operation === 'function' ? reviewInputsKey(aggregate, capturedKnowledge) : undefined
+  // A warm-up for other inputs is no longer useful. One for these starting inputs is kept when the
+  // caller can wait for it, and only waited on if the operation turns out to change review inputs.
+  const keepWarmup = awaitWarmup && warmActive && warmingKey === beforeKey
+  if (!keepWarmup) stopWarmup()
   const priorReports = new Set((workspace.impactReports || []).map(report => report.id))
   let value: R
   let requests: string[][] = []
-  // From here to the end of the operation nothing yields, so the mutation stays atomic.
+  // Order changes may yield during read-only planning. They mutate the private aggregate
+  // in one synchronous step and never publish it before the usual live and disk checks.
+  let order: ChapterOrderReview | undefined
   const scope = beginChapterReviewInvalidationScope(novel)
   try {
-    value = operation()
+    if (typeof operation === 'function') value = operation()
+    else {
+      const result = yield* operation.run(aggregate, capturedKnowledge)
+      value = result.value
+      order = result.review
+    }
     if (value && typeof (value as { then?: unknown }).then === 'function') throw new Error('故事事务修改必须同步完成')
   } finally { requests = endChapterReviewInvalidationScope(novel) }
   const afterKey = reviewInputsKey(aggregate, capturedKnowledge)
-  // Identical inputs give identical identities: skip the whole-book projection (both passes).
-  // Otherwise the starting identities come from the key, since the operation has already run.
-  const unchanged = afterKey === beforeKey
-  const before = unchanged ? new Map<string, ReviewIdentity>() : yield* identitiesFor(beforeKey, ...inputsFromKey(beforeKey))
-  const after = unchanged ? before : yield* identitiesFor(afterKey, aggregate, capturedKnowledge)
+  const compareBook = beforeKey !== undefined && afterKey !== beforeKey
+  const compare = compareBook || !!order?.beforeSignatures.size
+  let before = new Map<string, ReviewIdentity>(), after = new Map<string, ReviewIdentity>()
+  const replaced = new Set<string>()
+  if (compareBook && scope.originalBodies) {
+    // review-v8 includes the body version. A different version proves a change,
+    // but equal hashes (including collisions) still require full context comparison.
+    // A replacement clears the active review; never skip matching-review checks otherwise.
+    if (keepWarmup) stopWarmup()
+    const unresolved = new Set<string>()
+    for (const chapter of novel.chapters) {
+      const original = scope.originalBodies.get(chapter.id)
+      if (original !== undefined && original !== chapter.content && !chapter.contentReviewSignature && !chapter.contentReviewCoverage
+        && buildAnalysisSourceVersionId(original) !== buildAnalysisSourceVersionId(chapter.content)) {
+        replaced.add(chapter.id)
+      } else if (original?.trim() || chapter.content.trim()) unresolved.add(chapter.id)
+    }
+    // The remaining chapters may depend on edited prose. Compare exactly those,
+    // yielding between chapters. Never publish partial tables under a whole-book key.
+    if (unresolved.size) {
+      before = identityCache.get(beforeKey) ?? (yield* reviewInputsSteps(...inputsFromKey(beforeKey), unresolved))
+      after = identityCache.get(afterKey) ?? (yield* reviewInputsSteps(aggregate, capturedKnowledge, unresolved))
+    }
+  } else if (compareBook) {
+    before = yield* identitiesFor(beforeKey, () => inputsFromKey(beforeKey), keepWarmup)
+    after = yield* identitiesFor(afterKey, () => [aggregate, capturedKnowledge])
+  } else if (order?.beforeSignatures.size) {
+    // Status and story time may have changed during the mutation. Recheck that prefix using
+    // the final inputs, without ever putting a partial identity table into the book cache.
+    after = yield* reviewInputsSteps(aggregate, capturedKnowledge, order.beforeSignatures)
+  }
   const invalidated = new Set<string>()
-  if (!unchanged) for (const chapter of novel.chapters) {
-    const previous = before.get(chapter.id), current = after.get(chapter.id)
-    if (previous?.signature === current?.signature) continue
+  if (order || compare) for (const chapter of novel.chapters) {
+    if (replaced.has(chapter.id)) {
+      if (chapter.content.trim()) invalidated.add(chapter.id)
+      continue
+    }
+    if (order && !order.beforeSignatures.has(chapter.id)) {
+      // The order change already cleared new and renumbered chapters. Reports, unlike
+      // candidate invalidation, count only written chapters and follow directory order.
+      if (order.changed.has(chapter.id) && chapter.content.trim()) invalidated.add(chapter.id)
+      continue
+    }
+    const previous = order ? order.beforeSignatures.get(chapter.id) : before.get(chapter.id)?.signature
+    const current = after.get(chapter.id)
+    if (previous === current?.signature) continue
     // Accepting an already reviewed candidate may publish its matching report in this transaction.
     const matchingReview = current && chapter.contentReviewSignature === current.signature
       && isReviewCoverageComplete(chapter.contentReviewCoverage, current.signature, chapter.content)
@@ -193,10 +318,10 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
     report.reviewChapterIds = [...invalidated]
   }
   // Recompute later only if something feeding the identities moved after this point.
-  const settledKey = reviewInputsKey(aggregate, capturedKnowledge)
-  return { value, reviewChapterIds: [...invalidated], settledKey, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
+  const settledKey = compare ? reviewInputsKey(aggregate, capturedKnowledge) : afterKey
+  return { value, reviewChapterIds: [...invalidated], settledKey, partial: !!scope.originalBodies, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
     if (reviewInputsKey(aggregate, currentKnowledge) === settledKey) return
-    const after = runSync(identitiesFor(afterKey, ...inputsFromKey(afterKey)))
+    const after = runSync(identitiesFor(afterKey, () => inputsFromKey(afterKey)))
     const current = runSync(reviewInputsSteps(aggregate, currentKnowledge))
     if (current.size !== after.size || [...after].some(([id, input]) => current.get(id)?.signature !== input.signature)) {
       throw new Error('知识库参考已变化，本次故事修改未保存，请核对后重试。')
@@ -219,10 +344,10 @@ export function prepareStoryReviewIdentities(aggregate: StoryAggregate, knowledg
 }
 
 /** Same result, but gives the page back to the UI between chapters; the aggregate must be a private copy. */
-export async function withStoryReviewInvalidationAsync<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[], operation: () => R) {
-  // A warm-up for exactly these starting inputs is already part way through: let it finish instead of starting over.
-  if (warmingKey === reviewInputsKey(aggregate, JSON.parse(JSON.stringify(knowledge)))) await warming
-  const result = await runAsync(invalidationSteps(aggregate, knowledge, operation))
-  if (!identityCache.has(result.settledKey)) warmIdentities(result.settledKey)
+export async function withStoryReviewInvalidationAsync<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[],
+  operation: (() => R) | ChapterOrderOperation<R>) {
+  const result = await runAsync(invalidationSteps(aggregate, knowledge, operation, true))
+  // A reorder or replacement intentionally has no full table. Do not immediately rebuild the book we just skipped.
+  if (typeof operation === 'function' && !result.partial && !identityCache.has(result.settledKey)) warmIdentities(result.settledKey)
   return result
 }

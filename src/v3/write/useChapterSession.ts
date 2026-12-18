@@ -9,6 +9,7 @@ import { useEditorRecovery, type EditorDraftSession } from '@/composables/useEdi
 import { registerDraftSaver, type DraftFlushToken } from '@/services/appLifecycle'
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/reconstructionReviewVersion'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { deferWarmupDuringChapterSave, noteAuthorInput } from '@/services/chapterReviewInvalidation'
 import { projectStoryTime } from '@/services/storyTime'
 import { deriveChapterWorkflow, type ChapterWorkflow } from '../selectors/chapterWorkflow'
 import type { Chapter, ChapterRevision, Novel } from '@/types/novel'
@@ -42,6 +43,8 @@ export function useChapterSession(options: ChapterSessionOptions) {
   const loadError = ref('')
   const saving = ref(false)
   const saveError = ref('')
+  // updateChapter 先更新内存。写盘失败后即使正文相同、提示被关闭，也必须再走一次正式保存。
+  const pendingWrite = ref(false)
   const loadedKey = ref('')
   const changed = ref(0)
   const session = ref<EditorDraftSession>()
@@ -56,6 +59,9 @@ export function useChapterSession(options: ChapterSessionOptions) {
   let saveWork: Promise<boolean> | undefined
   let persistedContent = ''
   let acceptedAiTexts: string[] = []
+  let composing = false
+  let deferredDraft = false
+  let deferredSave = false
   /**
    * 正文与标题停笔 300 毫秒后的快照。审校签名、故事时间、工作流等较重的计算只跟随快照，
    * 避免每次按键都遍历整本书；提交、保存、发起 AI 前调用 flushStable() 取最新值。
@@ -65,7 +71,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
   const novel = computed(() => novels.getNovel(options.novelId.value))
   const chapter = computed(() => novel.value?.chapters.find(item => item.id === options.chapterId.value))
   const chapterKey = computed(() => `${options.novelId.value}:${options.chapterId.value}`)
-  const saved = computed(() => !!chapter.value && content.value === chapter.value.content && title.value === chapter.value.title)
+  const saved = computed(() => !pendingWrite.value && !!chapter.value && content.value === chapter.value.content && title.value === chapter.value.title)
   /** 实时正文是否已经领先快照：此时旧审校结果不能用于提交。 */
   const stale = computed(() => stable.value.content !== content.value || stable.value.title !== title.value)
   const reviewInputs = computed(() => {
@@ -116,7 +122,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
     return deriveChapterWorkflow({
       chapter: c,
       content: stable.value.content,
-      contextVersion: contextVersion.value,
+      get contextVersion() { return contextVersion.value },
       hasPlan: hasPlan.value,
       storyTimeKnown: storyTime.value?.known === true,
       latestReview: latestReview.value,
@@ -168,20 +174,28 @@ export function useChapterSession(options: ChapterSessionOptions) {
   async function load() {
     const sequence = ++loadSequence
     const nId = options.novelId.value, cId = options.chapterId.value
+    composing = false
+    deferredDraft = false
+    deferredSave = false
     loading.value = true; loadError.value = ''; loadedKey.value = ''
     try {
       if (!nId || !cId) throw new Error('写作台缺少作品或章节。')
+      // 鼠标切章没有键盘事件，也要给新章的读取和挂载留出空档。
+      noteAuthorInput()
       await workspace.hydrateFromPersistence(nId)
       if (sequence !== loadSequence) return
       const n = novels.getNovel(nId), c = n?.chapters.find(item => item.id === cId)
       if (!n || !c) throw new Error('作品或章节不存在。')
       persistedContent = c.content
+      pendingWrite.value = false
       acceptedAiTexts = []
       setEditor(c.content, c.title)
       startDraftSession(n, c)
       loadedKey.value = chapterKey.value
       await refreshRevision()
+      if (sequence !== loadSequence) return
       markChanged()
+      noteAuthorInput()
       workspace.prepareStoryReviewAfterOpen(nId)
     } catch (error) {
       loadError.value = error instanceof Error ? error.message : String(error)
@@ -190,26 +204,48 @@ export function useChapterSession(options: ChapterSessionOptions) {
     }
   }
 
-  function queueDraft() {
+  function queueDraft(token?: DraftFlushToken) {
+    deferredDraft = false
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = undefined }
     const current = session.value, n = novel.value, c = chapter.value
     if (!current || !n || !c || loadedKey.value !== chapterKey.value) return
-    recovery.queue(current, { chapterId: c.id, title: title.value, content: content.value, sourceContent: c.content })
+    recovery.queue(current, { chapterId: c.id, title: title.value, content: content.value, sourceContent: c.content }, token)
   }
 
   /** 恢复草稿最多每 300 毫秒合并写一次；连续输入时也按这个间隔交出，不必等停笔。 */
   function scheduleDraft() {
-    draftTimer ||= setTimeout(queueDraft, 300)
+    if (composing) { deferredDraft = true; return }
+    draftTimer ||= setTimeout(() => {
+      draftTimer = undefined
+      if (composing) { deferredDraft = true; return }
+      queueDraft()
+    }, 300)
+  }
+
+  function beginComposition() {
+    if (composing) return
+    composing = true
+  }
+
+  function endComposition() {
+    if (!composing) return
+    composing = false
+    const draftWasDeferred = deferredDraft
+    const saveWasDeferred = deferredSave
+    deferredDraft = false
+    deferredSave = false
+    if ((draftWasDeferred || saveWasDeferred) && !saved.value) queueDraft()
+    if (saveWasDeferred && !saved.value) void saveNow().catch(() => undefined)
   }
 
   async function saveNow(token?: DraftFlushToken): Promise<boolean> {
     flushStable()
-    if (draftTimer) queueDraft()
+    if (draftTimer || deferredDraft) queueDraft(token)
     while (saveWork) {
       await saveWork
       if (saved.value) return true
     }
-    const work = persistNow(token)
+    const work = deferWarmupDuringChapterSave(() => persistNow(token))
     saveWork = work
     try { return await work }
     finally { if (saveWork === work) saveWork = undefined }
@@ -226,7 +262,9 @@ export function useChapterSession(options: ChapterSessionOptions) {
     const excludedTexts = [...acceptedAiTexts]
     const saveSequence = loadSequence
     const collectAuthored = n.writingMode !== 'ai'
-    const nextSignature = savedContent ? buildChapterReviewSignature(savedContent, contextVersionFor(savedContent, savedTitle)) : ''
+    // 只有正文完全相同才可能保留审校。改过正文时不要为一个必定失效的签名投影整本书。
+    const signatureForSave = () => savedContent ? buildChapterReviewSignature(savedContent, contextVersionFor(savedContent, savedTitle)) : ''
+    const nextSignature = c.content === savedContent ? signatureForSave() : undefined
     const savedContentVersion = buildAnalysisSourceVersionId(savedContent)
     let checkpoint: EditorDraft | undefined
     if (session.value) {
@@ -244,7 +282,8 @@ export function useChapterSession(options: ChapterSessionOptions) {
     saving.value = true; saveError.value = ''
     try {
       const hasBody = savedContent.trim().length > 0
-      const keepReview = c.contentReviewSignature === nextSignature && c.content === savedContent
+      // 若等待草稿期间另一处恰好写入了同样的正文，也必须核对签名，不能仅凭正文一致沿用。
+      const keepReview = c.content === savedContent && c.contentReviewSignature === (nextSignature ?? signatureForSave())
       const changedText = c.content !== savedContent || c.title !== savedTitle
       const status = changedText ? (hasBody ? 'writing' : 'draft') : c.status
       const ok = novels.updateChapter(n.id, c.id, {
@@ -255,8 +294,13 @@ export function useChapterSession(options: ChapterSessionOptions) {
         reviewRewriteBlockedSignature: c.reviewRewriteBlockedSignature === savedContentVersion ? c.reviewRewriteBlockedSignature : '',
       })
       if (!ok) throw new Error('章节已锁定或不存在，正文未保存。')
+      if (loadSequence === saveSequence) pendingWrite.value = true
       await novels.saveNovelNow(n.id)
-      if (loadSequence === saveSequence) persistedContent = savedContent
+      if (loadSequence === saveSequence) {
+        persistedContent = savedContent
+        pendingWrite.value = false
+        if (saved.value) deferredSave = false
+      }
       if (collectAuthored) {
         styleLearning.recordAuthoredText({ novelId: n.id, chapterId: c.id, sourceId: `save:${c.id}:${savedContentVersion}`,
           previous: previousContent, next: savedContent, excludedTexts, now: new Date().toISOString() })
@@ -268,7 +312,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
       // 只有草稿检查点正好是这次保存的内容时才收回它；保存期间又写的内容留在草稿里。
       if (checkpoint && session.value && checkpoint.payload?.content === savedContent && checkpoint.payload?.title === savedTitle) {
         const committedSession = session.value
-        const consumed = await recovery.consume(committedSession, checkpoint)
+        const consumed = await recovery.consume(committedSession, checkpoint, token)
         // Consumed draft IDs are durable tombstones. The next save/edit must
         // start from a fresh identity rather than consume that checkpoint twice.
         // Keep a session that received newer input while cleanup was pending.
@@ -400,7 +444,12 @@ export function useChapterSession(options: ChapterSessionOptions) {
 
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => { void saveNow().catch(() => undefined) }, 5000)
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined
+      if (saved.value) return
+      if (composing) { deferredSave = true; return }
+      void saveNow().catch(() => undefined)
+    }, 5000)
   }
 
   watch([options.novelId, options.chapterId], () => { void load() }, { immediate: true })
@@ -413,15 +462,18 @@ export function useChapterSession(options: ChapterSessionOptions) {
   })
   onMounted(() => {
     unregisterDraftSaver = registerDraftSaver(async token => {
-      if (draftTimer) queueDraft()
+      if (draftTimer) queueDraft(token)
       if (session.value) await recovery.flushSession(session.value, token)
-      if (!saved.value) await saveNow(token)
+      if (saveWork || !saved.value) await saveNow(token)
     })
   })
   onBeforeUnmount(() => {
     if (saveTimer) clearTimeout(saveTimer)
     if (stableTimer) clearTimeout(stableTimer)
     if (draftTimer) queueDraft()
+    composing = false
+    deferredDraft = false
+    deferredSave = false
     unregisterDraftSaver?.()
   })
 
@@ -429,7 +481,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
     novel, chapter, content, title, loading, loadError, saving, saveError, saved, stale, flushStable, contextVersion,
     stableContent: computed(() => stable.value.content),
     reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime,
-    workflow, drafts, pendingRevision, pendingRevisions, hasPlan, saveNow, saveTitle, restoreDraft, discardDraft, restoreVersion,
+    workflow, drafts, pendingRevision, pendingRevisions, hasPlan, saveNow, saveTitle, beginComposition, endComposition, restoreDraft, discardDraft, restoreVersion,
     refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged, syncFromStore,
   }
 }

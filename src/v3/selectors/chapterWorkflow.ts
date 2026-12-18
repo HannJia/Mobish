@@ -54,20 +54,22 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   const locked = chapter.status === 'locked'
   const saved = content === chapter.content
   const version = buildAnalysisSourceVersionId(content)
-  const signature = buildChapterReviewSignature(content, input.contextVersion)
-  const reviewVersion = buildChapterReviewSourceVersion(content, input.contextVersion)
+  // 开章时上下文由 getter 按需提供。没有可匹配的覆盖记录时，既不能显示进度，也不能判为已审校。
+  const stored = normalizeStoredReviewCoverage(chapter.contentReviewCoverage)
+  const context = stored?.totalCharacters === content.length ? input.contextVersion : undefined
+  const signature = context !== undefined ? buildChapterReviewSignature(content, context) : undefined
 
   const current = input.findings.filter(f => f.sourceVersionId === version && f.status !== 'stale')
   const blockers = current.filter(isFindingBlocking)
   const pendingCandidates = input.candidates.filter(candidate => isCurrentPendingCandidate(candidate, version))
 
-  const review = input.latestReview?.sourceVersionId === reviewVersion ? input.latestReview : undefined
-  const coverageComplete = saved && chapter.contentReviewSignature === signature
+  const coverageComplete = saved && signature !== undefined && chapter.contentReviewSignature === signature
     && isReviewCoverageComplete(chapter.contentReviewCoverage, signature, content)
-  const reviewCurrent = !!review && coverageComplete
+  const review = input.latestReview
+  const reviewCurrent = coverageComplete && !!review && context !== undefined
+    && review.sourceVersionId === buildChapterReviewSourceVersion(content, context)
   const openFindings = input.findings.filter(isOpenReviewFinding)
-  const stored = normalizeStoredReviewCoverage(chapter.contentReviewCoverage)
-  const coverage = stored && stored.signature === signature && stored.totalCharacters === content.length
+  const coverage = stored && stored.signature === signature
     ? { completed: stored.completedChunks, total: stored.totalChunks, covered: stored.coveredCharacters, chars: stored.totalCharacters } : null
   const reviewPassed = reviewCurrent && review!.deterministicChecksPassed && review!.semanticChecksPassed === true
     && (review!.status === 'ready_to_finalize' || review!.status === 'approved') && !blockers.length

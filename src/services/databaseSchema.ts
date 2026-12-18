@@ -391,6 +391,7 @@ const CHARACTER_AVATAR_OFF_COLUMN = 'ALTER TABLE characters ADD COLUMN avatar_of
 const CHARACTER_AUTO_AVATAR_COLUMN = 'ALTER TABLE characters ADD COLUMN auto_avatar_id TEXT'
 const EVENT_TRUTH_COLUMN = 'ALTER TABLE story_events ADD COLUMN truth TEXT'
 const NOVEL_SECRET_SETTINGS_COLUMN = 'ALTER TABLE novels ADD COLUMN secret_settings TEXT'
+const CHAPTER_ARCHIVE_COLUMN = 'ALTER TABLE chapters ADD COLUMN archive_metadata TEXT'
 
 export function initializeSchema(database: Database): boolean {
   const version = database.exec('PRAGMA user_version')[0]?.values[0]?.[0]
@@ -424,7 +425,9 @@ export function initializeSchema(database: Database): boolean {
     if (!hasEventTruth) database.exec(EVENT_TRUTH_COLUMN)
     const hasSecretSettings = database.exec('PRAGMA table_info(novels)')[0]?.values.some(row => row[1] === 'secret_settings')
     if (!hasSecretSettings) database.exec(NOVEL_SECRET_SETTINGS_COLUMN)
-    return !hasKnowledge || !hasVolume || !hasVolumeStages || !hasChapterOutlines || !hasPanelCharacter || !hasCharacterGender || !hasCharacterImportant || !hasCharacterCustomFields || !hasCharacterAvatarImage || !hasCharacterAvatarOff || !hasCharacterAutoAvatar || !hasEventTruth || !hasSecretSettings
+    const hasArchiveMetadata = database.exec('PRAGMA table_info(chapters)')[0].values.some(row => row[1] === 'archive_metadata')
+    if (!hasArchiveMetadata) database.exec(CHAPTER_ARCHIVE_COLUMN)
+    return !hasKnowledge || !hasVolume || !hasVolumeStages || !hasChapterOutlines || !hasPanelCharacter || !hasCharacterGender || !hasCharacterImportant || !hasCharacterCustomFields || !hasCharacterAvatarImage || !hasCharacterAvatarOff || !hasCharacterAutoAvatar || !hasEventTruth || !hasSecretSettings || !hasArchiveMetadata
   }
   if (version !== 0) throw new UnsupportedProjectSchemaError()
   database.exec(PROJECT_SCHEMA)
@@ -440,6 +443,7 @@ export function initializeSchema(database: Database): boolean {
   database.exec(CHARACTER_AUTO_AVATAR_COLUMN)
   database.exec(EVENT_TRUTH_COLUMN)
   database.exec(NOVEL_SECRET_SETTINGS_COLUMN)
+  database.exec(CHAPTER_ARCHIVE_COLUMN)
   assertCurrentSchema(database)
   return true
 }

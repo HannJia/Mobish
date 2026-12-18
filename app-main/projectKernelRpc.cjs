@@ -2,16 +2,19 @@ const { validateProjectBackup } = require('./kernel-validation/projectBackupVali
 const { createProjectKernel } = require('./projectKernel.cjs')
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-function validateBackup(value) {
+// The kernel passes the size it has just measured on the same backup, so the library is not serialized again.
+function validateBackup(value, measured) {
   if (!value || value.format !== 'ai-novel-writer-backup' || value.version !== 3) throw new Error('只接受完整的 V3 项目数据。')
-  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > 256 * 1024 * 1024) throw new Error('项目数据超过 256 MB 上限。')
+  const jsonBytes = Number.isSafeInteger(measured?.jsonBytes) ? measured.jsonBytes : Buffer.byteLength(JSON.stringify(value), 'utf8')
+  if (jsonBytes > 256 * 1024 * 1024) throw new Error('项目数据超过 256 MB 上限。')
   validateProjectBackup(value)
 }
 
-function createProjectKernelHandler({ root, authorize }) {
+// kernelOptions is for benchmarks and tests (for example readConcurrency); the app passes none.
+function createProjectKernelHandler({ root, authorize, kernelOptions }) {
   let kernel
   const getKernel = async () => {
-    if (!kernel) kernel = createProjectKernel({ root, validateBackup }).catch(error => { kernel = null; throw error })
+    if (!kernel) kernel = createProjectKernel({ ...kernelOptions, root, validateBackup }).catch(error => { kernel = null; throw error })
     return kernel
   }
   return async (event, request) => {

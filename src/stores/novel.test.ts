@@ -7,6 +7,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { bindStoryProposalSource } from '@/services/storyProposalSource'
 import { chapterPlanningSourceVersion, type ChapterPlanInput } from '@/services/storyPlanTransactions'
 import * as storyAggregate from '@/services/storyAggregate'
+import * as reviewProjection from '@/services/chapterReviewProjection'
 import { INSPIRATION_KB_DESC } from '@/services/chatKnowledgeDocument'
 
 describe('novels with bound discussion libraries', () => {
@@ -223,13 +224,14 @@ describe('novel store data panel integration', () => {
 
   it('replaces several chapters in one transaction, keeping a version per chapter and the finished status of each chapter', async () => {
     vi.spyOn(storyAggregate, 'readStoryAggregate').mockResolvedValue({ novel: null, workspace: { candidates: [], reviewFindings: [], canonMutations: [] } })
-    vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
+    const save = vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
     const store = useNovelStore(), novel = createBook('全书替换')
     const first = store.addChapter(novel.id, { content: '林澈进城。' })!
     const second = store.addChapter(novel.id, { content: '林澈出城，林澈回头。' })!
     const third = store.addChapter(novel.id, { content: '林澈睡了。' })!
     store.updateChapter(novel.id, second.id, { status: 'completed', contentReviewSignature: 'old-review' })
     store.updateChapter(novel.id, third.id, { status: 'finalized' })
+    const project = vi.spyOn(reviewProjection, 'projectChapterReview')
     const changed = await store.replaceChapterContents(novel.id, [
       { chapterId: first.id, expected: '林澈进城。', next: '林澄进城。' },
       { chapterId: second.id, expected: '林澈出城，林澈回头。', next: '林澄出城，林澈回头。' },
@@ -238,6 +240,9 @@ describe('novel store data panel integration', () => {
     const book = store.getNovel(novel.id)!
     const [one, two, three] = [first.id, second.id, third.id].map(id => book.chapters.find(chapter => chapter.id === id)!)
     expect(changed).toEqual([first.id, second.id, third.id])
+    expect(project).not.toHaveBeenCalled()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0][0].workspace.impactReports?.[0].reviewChapterIds).toEqual([first.id, second.id])
     expect([one.content, two.content, three.content]).toEqual(['林澄进城。', '林澄出城，林澈回头。', ''])
     // 作者选择保留完成状态：完成的章不回到写作中，但审校结果作废；替换成空正文的章回到草稿。
     expect([one.status, two.status, three.status]).toEqual(['writing', 'completed', 'draft'])

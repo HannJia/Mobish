@@ -12,8 +12,11 @@ export const PERFORMANCE_TESTS = [
   'src/services/semanticIndex.test.ts',
   'src/services/semanticIndex.incremental.test.ts',
   'src/services/contractInit.performance.test.ts',
+  'src/services/chapterOrderReview.performance.test.ts',
+  'src/v3/write/WriteSearchPanel.performance.test.ts',
 ]
-export const BASE_EXCLUDE = ['.compare/**', '.local-recovery/**', 'node_modules/**', 'scripts/model-team/*.test.cjs']
+// 子目录里各自装的依赖（例如 promo-video/node_modules）也不收集。
+export const BASE_EXCLUDE = ['.compare/**', '.local-recovery/**', '**/node_modules/**', 'scripts/model-team/*.test.cjs']
 
 export default defineConfig({
   plugins: [vue()],

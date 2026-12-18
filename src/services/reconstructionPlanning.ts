@@ -13,6 +13,18 @@ export function requireConfirmedStory(draft: CreationDraft): void {
   }
 }
 
+/**
+ * The draft that review is allowed to see. Review only takes approved planning from a draft (see
+ * getApprovedPlanning; syncing chapter plans never changes contract or skeleton approval), so an
+ * unconfirmed draft carries nothing for review and is treated as no draft. Otherwise opening the
+ * contract page, which creates an empty draft, would change review inputs and clear finished chapters.
+ */
+export function reviewCreationDraft(draft: CreationDraft | undefined): CreationDraft | undefined {
+  if (!draft) return undefined
+  try { requireConfirmedStory(draft) } catch { return undefined }
+  return draft
+}
+
 export function confirmChapterPlan(draft: CreationDraft, planId: string, now: string): CreationDraft {
   requireConfirmedStory(draft)
   const plan = draft.chapterPlans.find(item => item.id === planId && item.status !== 'archived')

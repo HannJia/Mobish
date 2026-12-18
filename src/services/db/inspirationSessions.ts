@@ -1,6 +1,6 @@
 import { execute, initDb, queryAll, runTransaction } from '../database'
 import { sortInspirationSessions, parseInspirationSession, type InspirationSession } from '../inspirationSessions'
-import { usesProjectKernel, readKernelBackup, mutateProjectLibrary } from '../projectKernelClient'
+import { usesProjectKernel, readKernelSelection, mutateProjectLibrary } from '../projectKernelClient'
 
 export function writeInspirationSessions(sessions: InspirationSession[]) {
   const checked = sessions.map(parseInspirationSession)
@@ -8,7 +8,7 @@ export function writeInspirationSessions(sessions: InspirationSession[]) {
   for (const session of checked) execute('INSERT INTO inspiration_sessions(id,value) VALUES(?,?)', [session.id, JSON.stringify(session)])
 }
 export async function loadInspirationSessions(): Promise<InspirationSession[]> {
-  if (usesProjectKernel()) return (await readKernelBackup()).inspirationSessions
+  if (usesProjectKernel()) return readKernelSelection(backup => backup.inspirationSessions)
   await initDb()
   return readInspirationSessionRows()
 }

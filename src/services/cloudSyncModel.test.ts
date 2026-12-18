@@ -8,6 +8,7 @@ import { parseInspirationSession } from './inspirationSessions'
 import { contractCards, parseContractExploration, toggleContractCard } from './storyContract'
 import { characterStateFixture } from '@/test/characterStateFixture'
 import { recordDataPanelReference } from './dataPanelReference'
+import { captureChapterDeletionBaseline, captureChapterRestoreBaseline, deleteChaptersWithImpact, restoreArchivedChapterWithImpact } from './chapterDeletionTransactions'
 
 function book() {
   const store = useNovelStore()
@@ -17,6 +18,21 @@ function book() {
 beforeEach(() => setActivePinia(createPinia()))
 
 describe('云同步文档与冲突判断', () => {
+  it('keeps the original referent when another client restores a synced deletion', () => {
+    const { novel } = characterStateFixture()
+    const target = novel.chapters[1].id
+    novel.characters[0].firstAppearChapter = 1
+    novel.characters[1].firstAppearChapter = 2
+    const source = createProjectBackup([novel], [])
+    const aggregate = { novel: source.novels[0], workspace: source.reconstructionWorkspaces[0] }
+    deleteChaptersWithImpact(aggregate, target, captureChapterDeletionBaseline(aggregate.novel, target), novel.updatedAt, () => 'delete')
+    const merged = mergeCloudDocuments(createProjectBackup([], []), projectDocuments(source))
+    const remote = { novel: merged.novels[0], workspace: merged.reconstructionWorkspaces[0] }
+    expect(remote.novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 1])
+    restoreArchivedChapterWithImpact(remote, target, captureChapterRestoreBaseline(remote.novel, target), novel.updatedAt, () => 'restore')
+    expect(remote.novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 2])
+  })
+
   it('preserves panel bindings and their revisions when serializing and merging cloud projects', () => {
     const { novel } = characterStateFixture()
     const { createdAt } = novel

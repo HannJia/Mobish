@@ -37,11 +37,14 @@ interface Kernel {
   restoreNovel(input: { baseRevision: string; revision: string; novelId: string; scope: import('@/types/projectHistory').ProjectHistoryScope }): Promise<Snapshot>
   getProjectLocation(id: string): Promise<string>
   rebuildIndex(id: string): Promise<void>
+  commitWorkspace(input: { baseRevision: string; workspace: ProjectBackup['reconstructionWorkspaces'][number]; exportedAt: string }): Promise<{ revision: string; indexWarnings?: unknown[] }>
+  indexStatus(id: string): Promise<{ state: string }>
 }
 const kernelModule = require.resolve('../../app-main/projectKernel.cjs')
 const validationModule = require.resolve('../../app-main/projectKernelRpc.cjs')
 const { createProjectKernel } = require(kernelModule) as { createProjectKernel(options: { root: string; validateBackup: (value: unknown) => void; fault?: (stage: string) => void | Promise<void>; processImage?: (pid: number) => Promise<string> }): Promise<Kernel> }
 const { validateBackup } = require(validationModule) as { validateBackup: (value: unknown) => void }
+const { indexPartBuilds } = require('../../app-main/projectIndex.cjs') as { indexPartBuilds(): { novel: number; workspace: number; revisions: number } }
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 let root: string
@@ -585,6 +588,31 @@ describe('main-process project kernel on real files', () => {
     expect((await kernel.read()).backup).toEqual(backup)
   })
 
+  it('validates a frozen library without changing it and serializes the library once per commit', async () => {
+    // 内核只转一次 JSON：大小检查、注入校验器的大小检查和私有副本共用这一份，前提是校验器只读不写。
+    const freeze = (value: unknown): void => {
+      if (!value || typeof value !== 'object' || Object.isFrozen(value)) return
+      Object.freeze(value)
+      for (const child of Object.values(value)) freeze(child)
+    }
+    const kernel = await open(), backup = fixture()
+    freeze(backup)
+    expect(() => validateBackup(backup)).not.toThrow()
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      const result = await kernel.commit({ baseRevision: null, backup })
+      expect(stringify.mock.calls.filter(([value]) => value === backup)).toHaveLength(1)
+      // 存档只序列化不含活动正文的元数据，不能额外往返复制含正文的整本书。
+      const books = stringify.mock.calls.map(([value]) => value).filter(value => value?.id === backup.novels[0].id
+        && Array.isArray(value.chapters) && value.chapters[0]?.title)
+      expect(books).toHaveLength(1)
+      expect(books[0].chapters[0]).not.toHaveProperty('content')
+      expect(result.backup).toEqual(backup)
+      expect(Object.isFrozen(result.backup)).toBe(false)
+    } finally { stringify.mockRestore() }
+    expect((await (await open()).read()).backup).toEqual(backup)
+  })
+
   it.each(['after-project-write', 'before-publish'])('keeps the whole previous commit current after %s failure and restart', async stage => {
     const backup = fixture(), kernel = await open()
     const previous = await kernel.commit({ baseRevision: null, backup, sync: { state: { cursor: 'old' }, conflicts: [] } })
@@ -790,6 +818,62 @@ describe('main-process project kernel on real files', () => {
     await kernel.rebuildIndex(backup.novels[0].id)
     expect((await readFile(indexPath)).subarray(0, 15).toString()).toBe('SQLite format 3')
     expect(await kernel.history()).toHaveLength(1)
+  })
+
+  it('reuses the index projection of a book whose chapters and revisions a workspace commit kept, and matches a full rebuild', async () => {
+    const SQL = await require('sql.js')({ wasmBinary: await readFile(require.resolve('sql.js/dist/sql-wasm.wasm')) })
+    const backup = fixture(), novel = backup.novels[0]
+    let kernel = await open()
+    let revision = (await kernel.commit({ baseRevision: null, backup })).revision!
+    const indexPath = path.join(await kernel.getProjectLocation(novel.id), 'index.sqlite')
+    const indexRows = async () => {
+      const db = new SQL.Database(await readFile(indexPath))
+      try {
+        const tables: string[] = db.exec("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")[0].values.map(([name]: unknown[]) => String(name))
+        return Object.fromEntries(tables.map((table: string) => [table, db.exec('SELECT * FROM ' + table + ' ORDER BY 1')[0]?.values ?? []]))
+      } finally { db.close() }
+    }
+    // 每步之后的索引都要和从正式内容整份重建的一致
+    const matchesRebuild = async () => {
+      const incremental = await indexRows()
+      await kernel.rebuildIndex(novel.id)
+      expect(await indexRows()).toEqual(incremental)
+      expect((await kernel.indexStatus(novel.id)).state).toBe('ready')
+    }
+    const workspace = clone(backup.reconstructionWorkspaces.find(row => row.novelId === novel.id)!)
+    const chapter = novel.chapters[0], at = '2026-06-02T00:00:00.000Z'
+    const draft = (content: string, version: number) => ({ id: 'draft', novelId: novel.id, kind: 'chapter-form' as const, scope: novel.id + ':' + chapter.id, targetId: chapter.id,
+      openedBaseline: JSON.stringify(chapter), status: 'active' as const, revision: version, lastOperationId: 'operation-' + version, createdAt: at, updatedAt: at,
+      payload: { chapterId: chapter.id, title: chapter.title, content, sourceContent: chapter.content } })
+
+    // 只改恢复草稿：整本书和修订的投影直接沿用，只重算工作区
+    let before = indexPartBuilds()
+    revision = (await kernel.commitWorkspace({ baseRevision: revision, exportedAt: at, workspace: { ...workspace, editorDrafts: [draft('草稿一', 1)] } })).revision
+    expect(indexPartBuilds()).toEqual({ ...before, workspace: before.workspace + 1 })
+    await matchesRebuild()
+
+    // 工作区里进索引的集合变了：照样只重算工作区，审校行跟着更新
+    workspace.chapterReviews[0].status = 'needs_revision'
+    before = indexPartBuilds()
+    revision = (await kernel.commitWorkspace({ baseRevision: revision, exportedAt: at, workspace: { ...workspace, editorDrafts: [draft('草稿二', 2)] } })).revision
+    expect(indexPartBuilds()).toEqual({ ...before, workspace: before.workspace + 1 })
+    expect(JSON.stringify((await indexRows()).chapter_reviews)).toContain('needs_revision')
+    await matchesRebuild()
+
+    // 正文变了：书的投影重算
+    const changed = clone(novel)
+    changed.chapters[0].content += '新正文'
+    before = indexPartBuilds()
+    revision = (await kernel.commitDelta({ baseRevision: revision, exportedAt: at, projects: [{ id: novel.id, novel: changed, workspace: { ...workspace, editorDrafts: [draft('草稿二', 2)] },
+      revisions: backup.chapterRevisions.filter(row => row.novelId === novel.id) }], deletedProjectIds: [], revisionOrder: backup.chapterRevisions.map(row => row.id) })).revision
+    expect(indexPartBuilds().novel).toBe(before.novel + 1)
+    await matchesRebuild()
+
+    // 换一个内核（没有缓存）接着存：上一版投影从正式内容现算，结果一样
+    kernel = await open()
+    revision = (await kernel.commitWorkspace({ baseRevision: revision, exportedAt: at, workspace: { ...workspace, editorDrafts: [draft('草稿三', 3)] } })).revision
+    await matchesRebuild()
+    expect((await (await open()).read()).backup!.reconstructionWorkspaces.find(row => row.novelId === novel.id)!.editorDrafts![0].revision).toBe(3)
   })
 
   it('rejects invalid backups and unsafe sync trees before publication, including disk sync with valid hashes', async () => {

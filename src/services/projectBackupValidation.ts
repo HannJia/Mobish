@@ -11,6 +11,7 @@ import { normalizeStoredReviewCoverage } from './chapterReviewAcceptance'
 import { validateVolumeStages } from './volumeStages'
 import { storyTimeRecordWellFormed, storyTimeOriginWellFormed, storyTimePointWellFormed } from '../types/storyTime'
 import { assertCharacterFieldSettings, assertCustomFieldValues, isAvatarImage } from './characterFields'
+import type { ArchivedChapterReference, ChapterArchiveMetadata } from '../types/novel'
 type Check = (value: unknown, path: string) => void
 const fail = (path: string): never => { throw new Error(`备份数据不完整或无效：${path}`) }
 const text: Check = (value, path) => { if (typeof value !== 'string' || value.length > 5_000_000) fail(path) }
@@ -224,6 +225,33 @@ const chapterFields = { id, volumeIndex: chapterVolumeIndex, chapterIndex: integ
   sceneNotes: optional(list(object({ id, title: text, content: text, source, ...times }), 10_000)),
 }
 const archivedPlanStatuses = optional(list(object({ id, status: oneOf('planned', 'active', 'awaiting_review', 'completed', 'archived') })))
+const referenceDepth: Record<ArchivedChapterReference['kind'], number> = {
+  character: 1, eventRecord: 1, eventTarget: 1, eventProgress: 1, eventResolution: 1, nodeTarget: 2, nodeActual: 2,
+  panelMention: 1, pendingRule: 3, panelChange: 1, proposal: 1, reveal: 1,
+}
+const referenceEntry = object({ kind: oneOf(...Object.keys(referenceDepth)), ids: list(id, 3) })
+const archivedReferences: Check = (value, path) => {
+  object({ nextChapterId: id, entries: list(referenceEntry, 1_000_000) })(value, path)
+  const { entries } = value as NonNullable<ChapterArchiveMetadata['archivedReferences']>
+  if (!entries.length) fail(path)
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (entry.ids.length !== referenceDepth[entry.kind]) fail(path)
+    if (entry.kind === 'reveal') {
+      integer(entry.index, path)
+      if (entry.index >= 100_000 || typeof entry.version !== 'string' || !/^content:[0-9a-f]{1,8}:\d{1,10}$/.test(entry.version)) fail(path)
+    }
+    if (Object.keys(entry).length !== (entry.kind === 'reveal' ? 4 : 2)) fail(path)
+    const key = JSON.stringify([entry.kind, entry.ids, entry.kind === 'reveal' ? entry.index : null])
+    if (seen.has(key)) fail(path + '：重复的章节关联')
+    seen.add(key)
+  }
+}
+const archiveFields = { archivedPlans: archivedPlanStatuses, archivedDraftPlans: archivedPlanStatuses, archivedReferences: optional(archivedReferences) }
+export function assertChapterArchiveMetadata(value: unknown): asserts value is ChapterArchiveMetadata {
+  object(archiveFields)(value, '章节归档')
+  if (Object.keys(value as object).some(key => !Object.prototype.hasOwnProperty.call(archiveFields, key))) fail('章节归档')
+}
 const storyTimeRecord = object({ id, kind: oneOf('origin', 'absolute', 'relative'), status: oneOf('current', 'superseded', 'invalid', 'unverified'),
   boundary: oneOf('origin', 'chapter'), chapterId: optional(id), chapterIndex: optional(integer), startDay: number, endDay: number,
   elapsedDays: number, confirmedAt: date, confirmationOrder: integer, source: oneOf('author', 'canon', 'unverified'),
@@ -255,8 +283,7 @@ const book = object({
     stages: optional(list(object({ id, title: text, targetChapterStart: integer, targetChapterEnd: integer, endChange: text }))),
   }), 10_000),
   chapters: list(object(chapterFields), 30_000),
-  archivedChapters: optional(list(object({ ...chapterFields, archivedAt: date,
-    archivedPlans: archivedPlanStatuses, archivedDraftPlans: archivedPlanStatuses }), 30_000)),
+  archivedChapters: optional(list(object({ ...chapterFields, archivedAt: date, ...archiveFields }), 30_000)),
   characters: list(object({ id, ...strings('name identity personality powerLevel faction description avatarColor'), aliases: list(text),
     avatarId: optional(text), autoAvatarId: optional(text),
     gender: optional(oneOf('male', 'female')), important: optional(boolean),
@@ -405,7 +432,9 @@ export function validateProjectBackup(value: unknown): void {
     }
     // Archived IDs share the physical chapter namespace and cannot alias a live chapter or another book.
     unique('chapters', novel.archivedChapters || [])
-    if (novel.chapters.some(chapter => 'archivedAt' in chapter)) fail(novel.title + '：归档标记不能出现在正式章节中')
+    if (novel.chapters.some(chapter => 'archivedAt' in chapter || 'archivedReferences' in chapter
+      || 'archivedPlans' in chapter || 'archivedDraftPlans' in chapter)) fail(novel.title + '：归档标记不能出现在正式章节中')
+    if (novel.archivedChapters?.some(row => row.archivedReferences?.nextChapterId === row.id)) fail(novel.title + '：归档章节不能指向自身')
     if (novel.targetWordCountMin < 0 || novel.targetWordCountMax < novel.targetWordCountMin) fail(`${novel.title}：目标字数`)
     const timeHistory = novel.storyClock?.history || []
     const timeIds = new Set<string>()

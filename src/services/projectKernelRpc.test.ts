@@ -61,6 +61,21 @@ describe('typed project IPC handler', () => {
     expect(() => validateBackup({ ...backup, reconstructionWorkspaces: undefined })).toThrow()
     expect(() => validateBackup({ ...backup, knowledgeBases: [{ id: '__proto__' }] })).toThrow()
   })
+  it('uses the size the kernel measured on the same backup and measures it itself otherwise', () => {
+    const backup = createTestProjectBackup([], [])
+    expect(() => validateBackup(backup, { jsonBytes: 256 * 1024 * 1024 + 1 })).toThrow('256 MB')
+    expect(() => validateBackup(backup, { jsonBytes: 256 * 1024 * 1024 })).not.toThrow()
+    const stringify = vi.spyOn(JSON, 'stringify')
+    const serializations = (measured?: unknown) => {
+      stringify.mockClear()
+      validateBackup(backup, measured)
+      return stringify.mock.calls.filter(([value]) => value === backup).length
+    }
+    try {
+      const measured = serializations({ jsonBytes: 100 })
+      for (const missing of [undefined, {}, { jsonBytes: Number.NaN }, { jsonBytes: '1' }, { jsonBytes: 1.5 }]) expect(serializations(missing)).toBe(measured + 1)
+    } finally { stringify.mockRestore() }
+  })
   it('validates and executes the retention preview and confirmation RPCs', async () => {
     const backup = createTestProjectBackup([], [])
     const committed = await handle(trusted, { method: 'commit', baseRevision: null, backup })

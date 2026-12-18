@@ -4,11 +4,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, watchEffect } from 'vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { applyEditorDraftCommand } from '@/services/editorRecovery'
+import { flushEditorDrafts, isDraftFlushTokenActive, type DraftFlushToken } from '@/services/appLifecycle'
 import type { EditorDraft, EditorDraftCommand } from '@/types/editorRecovery'
 import { useChapterSession } from './useChapterSession'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import * as reviewVersions from '@/services/reconstructionReviewVersion'
+import { reviewWarmupDelay } from '@/services/chapterReviewInvalidation'
 import { buildV3DenseVisualFixture } from '@/test/v3DenseVisualFixture'
 
 const stores = vi.hoisted(() => ({ novels: {} as any, workspace: {} as any,
@@ -31,13 +33,18 @@ describe('V3 chapter session recovery lifecycle', () => {
     vi.clearAllMocks()
     pinia = createPinia(); setActivePinia(pinia)
     rows = []
-    chapter = reactive({ id: 'chapter-1', title: '渡口', content: '林澈在渡口等候。', chapterIndex: 0, status: 'writing', wordCount: 8 })
+    chapter = reactive({ id: 'chapter-1', title: '渡口', content: '林澈在渡口等候。', chapterIndex: 0, status: 'writing', wordCount: 8, versions: [] as Array<{ snapshot: string }> })
     const novel = reactive({ id: 'novel-1', chapters: [chapter], chapterPlans: [], settings: {}, writingStyle: {} })
     saveFormal = vi.fn().mockResolvedValue(undefined)
     stores.novels = {
       getNovel: () => novel,
       getChapterRevisions: vi.fn().mockResolvedValue([]),
-      updateChapter: vi.fn((_owner, _id, patch) => { Object.assign(chapter, patch); return true }),
+      updateChapter: vi.fn((_owner, _id, patch) => {
+        if (patch.content !== undefined && patch.content !== chapter.content) {
+          chapter.versions.push({ snapshot: JSON.stringify({ content: chapter.content }) })
+        }
+        Object.assign(chapter, patch); return true
+      }),
       saveNovelNow: saveFormal,
     }
     stores.workspace = {
@@ -82,6 +89,21 @@ describe('V3 chapter session recovery lifecycle', () => {
     expect(version).toHaveBeenCalledTimes(1)
   })
 
+  it('打开未审校章节展示工作流不构建上下文，有覆盖记录或主动审校才计算', () => {
+    const version = vi.spyOn(reviewVersions, 'buildReviewContextVersion')
+    expect(session.workflow.value?.reviewCurrent).toBe(false)
+    expect(version).not.toHaveBeenCalled()
+    chapter.contentReviewCoverage = { signature: 'old', totalChunks: 1, completedChunks: 1,
+      coveredCharacters: chapter.content.length, totalCharacters: chapter.content.length, globalStatus: 'not-needed', status: 'complete' }
+    expect(session.workflow.value?.coverage).toBeNull()
+    expect(version).toHaveBeenCalledTimes(1)
+    delete chapter.contentReviewCoverage
+    expect(session.workflow.value?.coverage).toBeNull()
+    expect(version).toHaveBeenCalledTimes(1)
+    expect(session.reviewSignature.value).not.toBe('')
+    expect(version).toHaveBeenCalledTimes(2)
+  })
+
   it('角色原地修改后用最新资料计算审校上下文版本', () => {
     const novel = stores.novels.getNovel('novel-1')
     const [character] = buildV3DenseVisualFixture().novel.characters
@@ -97,7 +119,87 @@ describe('V3 chapter session recovery lifecycle', () => {
     await vi.advanceTimersByTimeAsync(6000)
     expect(rows).toEqual([])
     expect(saveFormal).not.toHaveBeenCalled()
+    expect(chapter.versions).toEqual([])
     expect(session.drafts.value).toEqual([])
+  })
+
+  it('组合输入停顿超过 5 秒时不写确认前草稿或正式正文，取消后补齐原正文保存', async () => {
+    session.content.value = '已确认正文'
+    await flushPromises()
+    session.beginComposition()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(rows).toEqual([])
+    expect(saveFormal).not.toHaveBeenCalled()
+
+    // Esc 取消组合输入，没有新的 update:modelValue，但之前的确认正文仍须落盘。
+    session.endComposition()
+    await flushPromises()
+    expect(saveFormal).toHaveBeenCalledOnce()
+    expect(chapter.content).toBe('已确认正文')
+    expect(rows.filter(row => row.status === 'active')).toEqual([])
+  })
+
+  it('组合结束后保存确认正文，下一次保存的版本快照也只含已确认文本', async () => {
+    session.beginComposition()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(stores.workspace.saveEditorDraft).not.toHaveBeenCalled()
+    expect(stores.novels.updateChapter).not.toHaveBeenCalled()
+    expect(chapter.versions).toEqual([])
+
+    session.content.value = '最终确认正文'
+    session.endComposition()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(saveFormal).toHaveBeenCalledOnce()
+    expect(chapter.content).toBe('最终确认正文')
+    expect(rows.filter(row => row.status === 'active')).toEqual([])
+
+    session.content.value = '下一次确认的正文'
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(chapter.versions.map(({ snapshot }: { snapshot: string }) => JSON.parse(snapshot).content))
+      .toEqual(['林澈在渡口等候。', '最终确认正文'])
+  })
+
+  it('未改动章节在组合期间显式 saveNow 不写恢复草稿', async () => {
+    session.beginComposition()
+    await expect(session.saveNow()).resolves.toBe(true)
+    expect(stores.workspace.saveEditorDraft).not.toHaveBeenCalled()
+    expect(chapter.versions).toEqual([])
+    session.endComposition()
+  })
+
+  it.each([1000, 6000])('组合期间显式保存确认正文后，新上屏文字仍按自己的 5 秒计时保存（已过 %i ms）', async delay => {
+    session.content.value = '此前确认正文'
+    await flushPromises()
+    session.beginComposition()
+    await vi.advanceTimersByTimeAsync(delay)
+    await expect(session.saveNow()).resolves.toBe(true)
+    expect(chapter.content).toBe('此前确认正文')
+    expect(rows.filter(row => row.status === 'active')).toEqual([])
+    const draftWrites = stores.workspace.saveEditorDraft.mock.calls.length
+    await expect(session.saveNow()).resolves.toBe(true)
+    expect(stores.workspace.saveEditorDraft).toHaveBeenCalledTimes(draftWrites)
+    await vi.advanceTimersByTimeAsync(5000)
+    saveFormal.mockClear()
+
+    session.content.value = '此前确认正文雨'
+    session.endComposition()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(saveFormal).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(saveFormal).toHaveBeenCalledOnce()
+    expect(chapter.content).toBe('此前确认正文雨')
+  })
+
+  it('关窗刷盘在组合期间也只刷此前确认正文', async () => {
+    session.content.value = '关窗前确认正文'
+    await flushPromises()
+    session.beginComposition()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(saveFormal).not.toHaveBeenCalled()
+    await flushEditorDrafts()
+    expect(saveFormal).toHaveBeenCalledOnce()
+    expect(chapter.content).toBe('关窗前确认正文')
+    expect(rows.filter(row => row.status === 'active')).toEqual([])
   })
 
   it('正在写的草稿不进可恢复列表，保存期间也不会弹出恢复提示', async () => {
@@ -163,6 +265,39 @@ describe('V3 chapter session recovery lifecycle', () => {
     }))
     expect(useOnboardingStore().state.achieved).toEqual(['first_chapter_saved'])
     expect(rows.filter(row => row.status === 'active')).toEqual([])
+  })
+
+  it('关窗保存失败后不能把内存中的正文当作已保存，再关窗要重试并收回对应草稿', async () => {
+    session.content.value += '关窗前的最后一句。'
+    await flushPromises()
+    saveFormal.mockRejectedValueOnce(new Error('磁盘写入失败'))
+    await expect(flushEditorDrafts()).rejects.toThrow('磁盘写入失败')
+    expect(chapter.content).toBe(session.content.value)
+    session.saveError.value = '' // 关闭提示不等于完成保存
+    expect(session.saved.value).toBe(false)
+    expect(rows[0].status).toBe('active')
+    await flushEditorDrafts()
+    expect(saveFormal).toHaveBeenCalledTimes(2)
+    expect(session.saved.value).toBe(true)
+    expect(rows).toEqual([expect.objectContaining({ status: 'discarded', payload: null })])
+    expect(stores.style.recordAuthoredText).toHaveBeenCalledOnce()
+  })
+
+  it.each([0, 300])('受保护的保存同时覆盖草稿提交与清理，完成后权限失效（已输入 %i ms）', async delay => {
+    session.content.value += '立即备份。'
+    await vi.advanceTimersByTimeAsync(delay)
+    const tokens: DraftFlushToken[] = []
+    const writer = stores.workspace.saveEditorDraft
+    stores.workspace.saveEditorDraft = vi.fn((command: EditorDraftCommand, token?: DraftFlushToken) => {
+      if (!token || !isDraftFlushTokenActive(token)) return Promise.reject(new Error('操作没有临时保存权限'))
+      tokens.push(token)
+      return writer(command, token)
+    })
+    await flushEditorDrafts()
+    expect(tokens).toHaveLength(delay ? 1 : 2)
+    expect(tokens.some(isDraftFlushTokenActive)).toBe(false)
+    expect(rows[0].status).toBe('discarded')
+    expect(saveFormal).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])('commits edited text and learns once even if closing the original fails (%s)', async closeFails => {
@@ -232,6 +367,19 @@ describe('V3 chapter session recovery lifecycle', () => {
     expect(rows.filter(row => row.status === 'active')).toEqual([])
   })
 
+  it('切章等正文落盘超过静默期也不启动预热，保存失败后解除等待', async () => {
+    session.content.value = '切章前最后一句。'
+    let fail!: (reason: Error) => void
+    saveFormal.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject }))
+    const saving = session.saveNow()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(reviewWarmupDelay()).toBeGreaterThan(0)
+    fail(new Error('磁盘写入失败'))
+    await expect(saving).rejects.toThrow('磁盘写入失败')
+    expect(reviewWarmupDelay()).toBe(0)
+  })
+
   it('serializes an automatic save overlapping a manual save', async () => {
     session.content.value = '自动与手动保存重叠的正文。'
     await flushPromises()
@@ -247,6 +395,25 @@ describe('V3 chapter session recovery lifecycle', () => {
     expect(rows.filter(row => row.status === 'active')).toEqual([])
   })
 
+  it('关窗遇到正在提交的正文要等待原保存，不提前放行或重复提交', async () => {
+    session.content.value += '仍在保存。'
+    await flushPromises()
+    let release!: () => void
+    saveFormal.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+    const writing = session.saveNow()
+    await flushPromises()
+    expect(session.saved.value).toBe(false)
+    const closed = vi.fn()
+    const closing = flushEditorDrafts().then(closed)
+    await flushPromises()
+    expect(closed).not.toHaveBeenCalled()
+    release()
+    await Promise.all([writing, closing])
+    expect(closed).toHaveBeenCalledOnce()
+    expect(saveFormal).toHaveBeenCalledOnce()
+    expect(rows[0].status).toBe('discarded')
+  })
+
   it('合并恢复草稿写入：300 毫秒内的连续输入只写一次草稿', async () => {
     const save = stores.workspace.saveEditorDraft as ReturnType<typeof vi.fn>
     for (const text of ['一', '一二', '一二三', '一二三四']) {
@@ -257,6 +424,36 @@ describe('V3 chapter session recovery lifecycle', () => {
     await vi.advanceTimersByTimeAsync(300)
     expect(save).toHaveBeenCalledTimes(1)
     expect(rows.find(row => row.status === 'active')?.payload?.content).toBe('一二三四')
+  })
+
+  it('正文修改后保存清空旧审校，不投影整书；只改标题仍按签名决定是否保留', async () => {
+    const version = vi.spyOn(reviewVersions, 'buildReviewContextVersion').mockReturnValue('ctx')
+    chapter.contentReviewSignature = reviewVersions.buildChapterReviewSignature(chapter.content, 'ctx')
+    session.title.value = '新渡口'
+    await session.saveTitle()
+    expect(chapter.contentReviewSignature).toBe(reviewVersions.buildChapterReviewSignature(chapter.content, 'ctx'))
+    version.mockReturnValue('changed')
+    session.title.value = '另一个渡口'
+    await session.saveTitle()
+    expect(chapter.contentReviewSignature).toBe('')
+    expect(version).toHaveBeenCalledTimes(2)
+
+    chapter.contentReviewSignature = reviewVersions.buildChapterReviewSignature(chapter.content, 'changed')
+    session.content.value = '林澈在岸边等候。'
+    await session.saveNow()
+    expect(chapter.contentReviewSignature).toBe('')
+    expect(version).toHaveBeenCalledTimes(2)
+  })
+
+  it('等草稿时正文被同步为同一份，须再次验证审校依据', async () => {
+    const version = vi.spyOn(reviewVersions, 'buildReviewContextVersion').mockReturnValue('current')
+    session.content.value = '同步的新内容。'
+    const saving = session.saveNow()
+    chapter.content = session.content.value
+    chapter.contentReviewSignature = reviewVersions.buildChapterReviewSignature(chapter.content, 'old')
+    await expect(saving).resolves.toBe(true)
+    expect(version).toHaveBeenCalledTimes(1)
+    expect(chapter.contentReviewSignature).toBe('')
   })
 
   it('审校签名跟随停笔快照，保存前立即追上实时正文', async () => {

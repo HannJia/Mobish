@@ -33,16 +33,16 @@ import { captureStoryImpact } from '@/services/storyImpactAnalysis'
 import { appendStoryImpactReport, captureStoryContextBaseline, editCharacterFieldsWithImpact, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
   editVolumeWithImpact, editVolumeCollectionWithImpact, invalidateWrittenChapterReviews,
   type StoryContextField } from '@/services/storyImpactTransactions'
-import { retainChapterStatus } from '@/services/chapterReviewInvalidationRequests'
+import { captureReplacementBodies, retainChapterStatus } from '@/services/chapterReviewInvalidationRequests'
 import { normalizeSecretSettings } from '@/services/storySecrets'
 import { applyStoryArcEdit, type StoryArcEdit, type ArcEditImpact } from '@/services/storyArcEditing'
 import { storyProposalSourceIsCurrent } from '@/services/storyProposalSource'
 import { characterFieldsAiKey, newBookCharacterFields } from '@/services/characterFields'
 import { storyStateProposalTargetAllowed } from '@/services/storyPlanning'
 import { applyChapterPlanEdit, type ChapterPlanEdit, type ChapterPlanInput } from '@/services/storyPlanTransactions'
-import { captureChapterDeletionBaseline as captureDeletionBaseline, assertChapterDeletionBaseline, deleteChaptersWithImpact,
+import { captureChapterDeletionBaseline as captureDeletionBaseline, assertChapterDeletionBaseline, ChapterOrderOperation,
   previewChapterDeletion as computeDeletionPreview, type ChapterDeletionBaseline, type ChapterDeletionPreview,
-  captureChapterRestoreBaseline as captureRestoreBaseline, assertChapterRestoreBaseline, restoreArchivedChapterWithImpact,
+  captureChapterRestoreBaseline as captureRestoreBaseline, assertChapterRestoreBaseline,
   previewChapterRestore as computeRestorePreview, type ChapterRestoreBaseline, type ChapterRestorePreview } from '@/services/chapterDeletionTransactions'
 import { remapStagesForVolumes, saveVolumeStages as commitVolumeStages } from '@/services/volumeStages'
 import { deleteImportJobsForNovel } from '@/services/manuscriptImportStorage'
@@ -468,7 +468,7 @@ export const useNovelStore = defineStore('novel', () => {
 
   /**
    * 一次改多章正文（写作台全书替换及撤销）。和恢复历史版本走同一套处理：每章先存一份 label 版本，
-   * 改过的章回到写作中、需要重新审校。expected 是预览时的正文，任何一章对不上就整次不改。已锁定的章不改。
+   * 改过的章保留完成状态、需要重新审校。expected 是预览时的正文，任何一章对不上就整次不改。已锁定的章不改。
    * 返回实际改了的章节 ID。
    */
   async function replaceChapterContents(novelId: string, edits: ReadonlyArray<{ chapterId: string; expected: string; next: string }>,
@@ -476,8 +476,9 @@ export const useNovelStore = defineStore('novel', () => {
     if (!edits.length) return []
     return useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
       const { novel, workspace } = aggregate
+      const chapters = new Map(novel.chapters.map(row => [row.id, row]))
       const targets = edits.map(edit => {
-        const chapter = novel.chapters.find(item => item.id === edit.chapterId)
+        const chapter = chapters.get(edit.chapterId)
         if (!chapter) throw new Error('有章节已被删除，请重新预览。')
         if (chapter.status === 'locked') throw new Error(`「${chapter.title || '未命名章节'}」已锁定，不能替换。`)
         if (chapter.content !== edit.expected) throw new Error('有章节的正文已经变化，请重新预览。')
@@ -485,9 +486,7 @@ export const useNovelStore = defineStore('novel', () => {
       }).filter(({ chapter, next }) => chapter.content !== next)
       if (!targets.length) return []
       const before = captureStoryImpact(novel, workspace), now = new Date().toISOString()
-      const signature = (item: Chapter) => buildChapterReviewSignature(item.content, buildReviewContextVersion(novel, item,
-        useKnowledgeStore().knowledgeBases, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories))
-      const inputs = new Map(novel.chapters.filter(item => item.content.trim()).map(item => [item.id, signature(item)]))
+      captureReplacementBodies(novel)
       for (const { chapter, next } of targets) {
         chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), label)
         const status: Chapter['status'] = !next.trim() ? 'draft' : chapter.status === 'draft' ? 'writing' : chapter.status
@@ -499,11 +498,10 @@ export const useNovelStore = defineStore('novel', () => {
       invalidateStoryTimeSources(novel)
       novel.currentWordCount = novel.chapters.reduce((sum, item) => sum + item.wordCount, 0)
       novel.updatedAt = now
-      const unchanged = novel.chapters.filter(item => inputs.get(item.id) === signature(item)).map(item => item.id)
-      const reviewChapterIds = invalidateWrittenChapterReviews(aggregate, unchanged)
+      // 事务协调器在比较真实审校输入后回填报告，不能只看直接替换的章节。
       appendStoryImpactReport(aggregate, before, targets.map(({ chapter }) => ({
         target: { kind: 'chapter' as const, id: chapter.id, label: chapter.title || '未命名章节' }, action: 'update' as const, fields: ['content'] })),
-      reviewChapterIds, now, generateId, undefined, 'changed-inputs')
+      [], now, generateId, undefined, 'changed-inputs')
       return targets.map(({ chapter }) => chapter.id)
     }, changed => !changed.length)
   }
@@ -847,18 +845,14 @@ export const useNovelStore = defineStore('novel', () => {
     const baseline = { ...(opening ?? captureChapterDeletionBaseline(novelId, chapterId)) }
     let ownsGuard = false
     try {
-      return await useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
-        if (!aggregate.novel.chapters.some(chapter => chapterId === undefined || chapter.id === chapterId)) return false
+      const operation = ChapterOrderOperation.delete(chapterId, baseline, generateId, () => {
         const live = getNovel(novelId)
         if (!live) throw new Error('作品已不存在。')
         assertChapterDeletionBaseline(live, chapterId, baseline)
         if (deletionWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，请重新打开删除确认。')
-        const changed = deleteChaptersWithImpact(aggregate, chapterId, baseline, new Date().toISOString(), generateId, useKnowledgeStore().knowledgeBases)
-        if (changed) {
-          deletingChapters.add(novelId); ownsGuard = true
-        }
-        return changed
-      }, changed => !changed, () => {
+        deletingChapters.add(novelId); ownsGuard = true
+      })
+      return await useReconstructionWorkspaceStore().transactStory(novelId, operation, changed => !changed, () => {
         const live = getNovel(novelId)
         if (!live) throw new Error('作品已不存在。')
         assertChapterDeletionBaseline(live, chapterId, baseline)
@@ -890,15 +884,11 @@ export const useNovelStore = defineStore('novel', () => {
     const baseline = { ...opening }
     let ownsGuard = false
     try {
-      return await useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
-        if (!aggregate.novel.archivedChapters?.some(chapter => chapter.id === archivedId)) return false
+      const operation = ChapterOrderOperation.restore(archivedId, baseline, generateId, () => {
         if (restoreWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，请重新打开恢复确认。')
-        const changed = restoreArchivedChapterWithImpact(aggregate, archivedId, baseline, new Date().toISOString(), generateId, useKnowledgeStore().knowledgeBases)
-        if (changed) {
-          deletingChapters.add(novelId); ownsGuard = true
-        }
-        return changed
-      }, changed => !changed, () => {
+        deletingChapters.add(novelId); ownsGuard = true
+      })
+      return await useReconstructionWorkspaceStore().transactStory(novelId, operation, changed => !changed, () => {
         assertChapterRestoreBaseline(getNovel(novelId)!, archivedId, baseline)
         if (restoreWorkspaceBaseline(novelId) !== baseline.workspace) throw new Error('审校或故事决定已经变化，恢复未保存。')
       })

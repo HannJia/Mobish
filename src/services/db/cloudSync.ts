@@ -2,7 +2,7 @@ import { execute, initDb, queryAll, runTransaction } from '../database'
 import { emptySyncState, hashKnowledgeMergeFields, hashPayload, projectDocuments, sha256, type SyncState, type SyncConflict } from '../cloudSyncModel'
 import { createProjectBackup, parseProjectBackup, type ProjectBackup } from '../projectBackup'
 import { writeProjectRows } from './project'
-import { usesProjectKernel, readProjectLibrary, mutateProjectLibrary } from '../projectKernelClient'
+import { usesProjectKernel, readProjectLibrary, readKernelSync, mutateProjectLibrary } from '../projectKernelClient'
 import { readAllKnowledgeRows, writeKnowledgeBaseRows, deleteKnowledgeBaseRows } from './knowledge'
 import { readAllNovelRows } from './novels'
 import { readProjectChapterRevisionRows } from './chapterRevisions'
@@ -13,7 +13,7 @@ import { findKnowledgeDuplicates, knowledgeMergeInputs, planKnowledgeMerge, prev
 
 async function ready() { await initDb() }
 export async function readCloudState(): Promise<SyncState> {
-  if (usesProjectKernel()) return (await readProjectLibrary()).sync.state || emptySyncState()
+  if (usesProjectKernel()) return (await readKernelSync()).state || emptySyncState()
   await ready()
   return readCloudStateRow()
 }
@@ -27,7 +27,7 @@ function writeCloudStateRow(state: SyncState) {
     [JSON.stringify(state)])
 }
 export async function readCloudConflicts(): Promise<SyncConflict[]> {
-  if (usesProjectKernel()) return (await readProjectLibrary()).sync.conflicts.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  if (usesProjectKernel()) return (await readKernelSync()).conflicts.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   await ready()
   return queryAll<{ value: string }>('SELECT value FROM cloud_sync_conflicts ORDER BY created_at DESC')
     .map(row => JSON.parse(row.value))

@@ -18,9 +18,8 @@ import type { KnowledgeMergeConfirmation, KnowledgeMergeSelection } from '@/serv
 import { downloadProjectBackup } from '@/services/projectBackup'
 import { adoptProjectSnapshot, captureProjectSnapshot, flushProjectState } from '@/services/projectSnapshot'
 import { retainProjectRestorePoint } from '@/services/database'
-import { cloudApplyBusy, cloudPreferencesBusy, appUpdateInstalling, activeAutonomousRunCount, activeMemoryRunCount } from '@/services/appLifecycle'
-import { chapterBackgroundQueue } from '@/services/aiTaskQueue'
-import { activeAiCount } from '@/services/aiActivity'
+import { cloudApplyBusy, cloudPreferencesBusy, appUpdateInstalling } from '@/services/appLifecycle'
+import { aiWorkBusy } from '@/services/aiBusy'
 import { exportProjectSnapshot, projectTransferBusy } from '@/services/projectTransfer'
 
 const SESSION_KEY = 'mojian-v3-cloud-session'
@@ -136,8 +135,7 @@ export const useCloudSyncStore = defineStore('cloudSync', () => {
     return ['', '/', '/settings'].includes(path)
   }
   function localWorkBusy() {
-    return activeAiCount.value > 0 || activeAutonomousRunCount.value > 0 || activeMemoryRunCount.value > 0 || chapterBackgroundQueue.pendingCount > 0
-      || projectTransferBusy.value || appUpdateInstalling.value
+    return aiWorkBusy() || projectTransferBusy.value || appUpdateInstalling.value
   }
   async function capture() {
     return captureProjectSnapshot()

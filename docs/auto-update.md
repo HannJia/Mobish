@@ -100,7 +100,7 @@ node scripts/audit-release.cjs
 
    **本机 Windows 不可用时。** 在公开仓库手动运行「Build Windows Installer」（`.github/workflows/build-windows.yml`），全部步骤通过后下载产物 `mobish-windows-x64-unsigned`，核对 `latest.yml` 与 `.exe` 的大小和 SHA-512、两份 `.sha256`，再上传到 Release 草稿（`latest.yml.sig` 也在产物里）。工作流的「Sign update manifest」一步读仓库的 Actions Secret `UPDATE_MANIFEST_SIGNING_KEY`（内容是私钥文件的全文），没配时工作流失败。标签要打在这次构建所用的提交上。1.2.9 按这条路径发布。
 
-5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致，`latest.yml.sig` 与这份 `latest.yml` 一起上传。官网 `dl.mobish.cn`（根目录和版本目录）、Gitee 备用源都要放同一份 `latest.yml` 和 `latest.yml.sig`；官网部署脚本在另一个仓库，同步时把 `.sig` 一并带上。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
+5. 核对 `latest.yml` 中版本、文件名、大小和 SHA-512 与 `.exe` 一致，`latest.yml.sig` 与这份 `latest.yml` 一起上传。官网 `dl.mobish.cn`（根目录和版本目录）、Gitee 备用源都要放同一份 `latest.yml` 和 `latest.yml.sig`；官网仓库的 `node scripts/deploy.mjs installer <exe>` 会连同同目录的 `latest.yml.sig` 一起上传（1.3.0 起；缺签名时不上传清单）。下载站 Nginx 已放行 `.sig`（2026-12-15），发布后用 `https://dl.mobish.cn/latest.yml.sig` 确认能取到。不要将旧版 `latest.yml` 搭配新版安装包，也不要在构建后单独替换 `.exe`。
 6. 填写更新说明，确认全部附件上传完成后再公开 Release，并设为 Latest。不要勾选预发布。
 
 程序读取公开仓库 `HannJia/mobish` 的最新正式 Release，按标准版本比较，只更新到更高版本。发现新版本后，下载清单与安装包固定到该版本标签下，避免检查和下载之间切换到不同版本。

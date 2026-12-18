@@ -208,6 +208,41 @@ describe.each(['sql', 'kernel'] as const)('chapter deletion persistence (%s)', b
     const reopenedRevisions = await import('./db/chapterRevisions')
     expect(await reopenedRevisions.listChapterRevisions(chapter.id)).toEqual(revisionBefore)
     expect(novel.archivedChapters?.[0].content).toBe(before.content)
+
+    const baseline = novels.captureChapterRestoreBaseline(novel.id, chapter.id)
+    const archived = copy(novel)
+    failWrite()
+    await expect(novels.restoreArchivedChapter(novel.id, chapter.id, baseline)).rejects.toThrow('synthetic deletion disk failure')
+    expect(novel).toEqual(archived)
+    expect(await stored()).toEqual(saved)
+    expect(await novels.restoreArchivedChapter(novel.id, chapter.id, baseline)).toBe(true)
+    const restored = copy(await stored())
+    await reopen()
+    expect(await stored()).toEqual(restored)
+    expect(novel.chapters[1]).toMatchObject({ id: before.id, content: before.content, chapterIndex: before.chapterIndex })
+    expect(novel.archivedChapters || []).toEqual([])
+    expect(await (await import('./db/chapterRevisions')).listChapterRevisions(chapter.id)).toEqual(revisionBefore)
+  })
+
+  it('persists reference ownership and archived plan status across deletion, reopen, restoration and reopen', async () => {
+    const target = novel.chapters[1].id
+    await workspace.transactStory(novel.id, ({ novel }) => {
+      novel.characters[0].firstAppearChapter = 1
+      novel.characters[1].firstAppearChapter = 2
+      novel.chapterPlans = [{ id: 'plan', title: '原细纲', targetChapterStart: 1, targetChapterEnd: 1, horizon: 'near',
+        objective: '', summary: '', beats: [], relatedArcIds: [], relatedEventIds: [], status: 'active',
+        source: 'user', createdAt: now, updatedAt: now }]
+    })
+    await novels.deleteChapter(novel.id, target)
+    const deleted = copy(novel.archivedChapters)
+    await reopen()
+    expect(novel.archivedChapters).toEqual(deleted)
+    expect(novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 1])
+    expect(await novels.restoreArchivedChapter(novel.id, target, novels.captureChapterRestoreBaseline(novel.id, target))).toBe(true)
+    await reopen()
+    expect(novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 2])
+    expect(novel.chapterPlans![0].status).toBe('active')
+    expect(novel.chapters[1]).not.toHaveProperty('archivedReferences')
   })
 
   it('round trips multiple deletions and a new chapter without rebinding archived history to display numbers', async () => {

@@ -110,8 +110,12 @@ export async function readProjectLibrary(refresh = false): Promise<ProjectLibrar
   })
 }
 
-export async function readKernelBackup(): Promise<ProjectBackup> {
-  return (await readProjectLibrary()).backup!
+/** 同步状态和冲突记录不在作品数据（backup）里，readKernelSelection 取不到；只复制这一小块，不复制整个作品库。返回副本，改它不影响缓存。 */
+export async function readKernelSync(): Promise<ProjectLibraryState['sync']> {
+  return serialize(async () => {
+    assertReady()
+    return clone(library!.sync)
+  })
 }
 
 const same = (before: unknown, after: unknown) => JSON.stringify(before) === JSON.stringify(after)
@@ -244,14 +248,36 @@ function replaceProjectRow<T>(rows: T[], previous: T | null, next: T | null): T[
 }
 
 export async function mutateProjectNovel(novelId: string, change: (draft: ProjectNovelDraft) => void): Promise<void> {
+  return writeProjectNovel(novelId, previous => {
+    const draft = clone(previous)
+    change(draft)
+    return same(previous, draft) ? null : draft
+  })
+}
+
+/** 正文保存替换整份新稿，不需要先复制一份马上要丢弃的旧稿、工作区和全部修订。 */
+export async function replaceProjectNovel(novel: Novel, initialWorkspace: ProjectWorkspaceSnapshot): Promise<void> {
+  // 排队前固定调用时的版本。同一份 JSON 也用于判重，不再把新稿序列化第二次。
+  const text = JSON.stringify(novel)
+  const captured = JSON.parse(text) as Novel
+  const initial = clone(initialWorkspace)
+  return writeProjectNovel(captured.id, previous => {
+    const chapters = new Set([...captured.chapters, ...(captured.archivedChapters || [])].map(chapter => chapter.id))
+    const revisions = previous.revisions.filter(revision => chapters.has(revision.chapterId))
+    if (previous.novel && revisions.length === previous.revisions.length && JSON.stringify(previous.novel) === text) return null
+    return { novel: captured, workspace: previous.novel ? previous.workspace : initial, revisions }
+  })
+}
+
+// Keep this private: prepare may reuse unchanged rows but must never mutate or expose cached data.
+function writeProjectNovel(novelId: string, prepare: (previous: ProjectNovelDraft) => ProjectNovelDraft | null): Promise<void> {
   return serialize(async () => {
     assertReady()
     const current = library!
     const backup = current.backup!
     const previous = projectNovel(backup, novelId)
-    const draft = clone(previous)
-    change(draft)
-    if (same(previous, draft)) return
+    const draft = prepare(previous)
+    if (!draft) return
 
     const revisions = draft.novel ? draft.revisions : []
     const byId = new Map(revisions.map(row => [row.id, row]))

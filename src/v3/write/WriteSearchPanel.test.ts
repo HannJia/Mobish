@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import type { Chapter } from '@/types/novel'
 import WriteSearchPanel from './WriteSearchPanel.vue'
-import { nthIndex, useFindState } from './writeFind'
+import { findCacheStats, nthIndex, useFindState } from './writeFind'
 
 const message = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn() }))
 vi.mock('@/v3/feedback', async original => ({ ...await original<object>(), useMessage: () => message }))
 
 const chapter = (id: string, chapterIndex: number, content: string) => ({ id, chapterIndex, title: `第${chapterIndex + 1}章 雨夜`, content }) as Chapter
+// 查找状态是全局的：上一个用例的面板不卸载，会跟着下一个用例一起重查，数出的次数就不准。
+enableAutoUnmount(afterEach)
 
 describe('全书查找', () => {
   beforeEach(() => { useFindState('other'); useFindState('book') })
@@ -107,3 +109,165 @@ describe('全书替换', () => {
   })
 })
 
+
+describe('查找结果按章缓存', () => {
+  beforeEach(() => { useFindState('other'); useFindState('book') })
+  const sum = (wrapper: ReturnType<typeof mount>) => wrapper.find('.find-sum').text()
+  async function scans(step: () => Promise<unknown>) {
+    const before = findCacheStats().scans
+    await step()
+    return findCacheStats().scans - before
+  }
+  const mountWith = (chapters: Chapter[], currentContent = chapters[0].content) =>
+    mount(WriteSearchPanel, { props: { chapters, volumeChapterIds: [], currentChapterId: chapters[0].id, currentContent } })
+
+  it('改当前章只重查这一章，勾选不重查；换查找词后结果跟着变', async () => {
+    const wrapper = mountWith([chapter('c1', 0, '甲'), chapter('c2', 1, '甲乙'), chapter('c3', 2, '乙')])
+    expect(await scans(() => wrapper.find('input').setValue('甲'))).toBe(3)
+    expect(await scans(() => wrapper.setProps({ currentContent: '甲甲' }))).toBe(1)
+    expect(sum(wrapper)).toBe('找到 3 处，分布在 2 章')
+    await wrapper.find('.find-toggle').trigger('click')
+    expect(await scans(() => wrapper.findAll('.find-pick.hit input')[0].setValue(false))).toBe(0)
+    expect(sum(wrapper)).toBe('找到 3 处，分布在 2 章，勾选了 2 处')
+    await wrapper.find('input').setValue('乙')
+    expect(sum(wrapper)).toBe('找到 2 处，分布在 2 章，勾选了 2 处')
+  })
+
+  it('别的章正文变了（替换、撤销、恢复版本）只重查那一章，结果跟着变', async () => {
+    const chapters = [chapter('c1', 0, '无'), chapter('c2', 1, '甲'), chapter('c3', 2, '甲')]
+    const wrapper = mountWith(chapters)
+    await wrapper.find('input').setValue('甲')
+    expect(sum(wrapper)).toBe('找到 2 处，分布在 2 章')
+    expect(await scans(() => wrapper.setProps({ chapters: [chapters[0], chapter('c2', 1, '丙'), chapters[2]] }))).toBe(1)
+    expect(sum(wrapper)).toBe('找到 1 处，分布在 1 章')
+    expect(await scans(() => wrapper.setProps({ chapters }))).toBe(1)
+    expect(sum(wrapper)).toBe('找到 2 处，分布在 2 章')
+  })
+
+  it('删掉的章不再出现，缓存也清掉；恢复后重新出现', async () => {
+    const chapters = [chapter('c1', 0, '无'), chapter('c2', 1, '甲'), chapter('c3', 2, '甲')]
+    const wrapper = mountWith(chapters)
+    await wrapper.find('input').setValue('甲')
+    await wrapper.setProps({ chapters: [chapters[0], chapters[2]] })
+    expect(sum(wrapper)).toBe('找到 1 处，分布在 1 章')
+    expect(findCacheStats().cached).toBe(2)
+    await wrapper.setProps({ chapters })
+    expect(sum(wrapper)).toBe('找到 2 处，分布在 2 章')
+  })
+
+  it('换书后不用上一本书的结果', async () => {
+    const first = mountWith([chapter('c1', 0, '甲'), chapter('c2', 1, '甲'), chapter('c3', 2, '甲')])
+    await first.find('input').setValue('甲')
+    first.unmount()
+    useFindState('second-book')
+    const second = mountWith([chapter('c1', 0, '甲')])
+    expect(await scans(() => second.find('input').setValue('甲'))).toBe(1)
+    expect(sum(second)).toBe('找到 1 处，分布在 1 章')
+    expect(findCacheStats().cached).toBe(1)
+  })
+
+  it('清空查找词、换书时缓存清空', async () => {
+    const wrapper = mountWith([chapter('c1', 0, '甲'), chapter('c2', 1, '甲')])
+    await wrapper.find('input').setValue('甲')
+    expect(findCacheStats().cached).toBe(2)
+    await wrapper.find('input').setValue('')
+    expect(findCacheStats().cached).toBe(0)
+    await wrapper.find('input').setValue('甲')
+    useFindState('another-book')
+    expect(findCacheStats().cached).toBe(0)
+  })
+
+  it('连续换不同的查找词，缓存不会越来越大', async () => {
+    const wrapper = mountWith([chapter('c1', 0, '甲乙丙'), chapter('c2', 1, '丁戊己'), chapter('c3', 2, '庚')])
+    for (const query of ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛']) {
+      await wrapper.find('input').setValue(query)
+      expect(findCacheStats().cached).toBeLessThanOrEqual(3)
+    }
+  })
+})
+
+describe('结果很多时只挂载看得见的行', () => {
+  beforeEach(() => { useFindState('other'); useFindState('book') })
+  // 10 章、每章 60 处：列出 500 条（每章最多 50 条），连章名行和「另有」行超过整列渲染的上限
+  const many = () => Array.from({ length: 10 }, (_, index) => chapter(`c${index}`, index, Array.from({ length: 60 }, (_, at) => `第${at}句有甲。`).join('\n')))
+  const panel = (applyReplace = vi.fn(async () => {})) => {
+    const chapters = many()
+    const wrapper = mount(WriteSearchPanel, { attachTo: document.body, props: { chapters, volumeChapterIds: [], currentChapterId: 'c0', currentContent: chapters[0].content!, applyReplace } })
+    return { wrapper, chapters, applyReplace }
+  }
+  async function scrollTo(wrapper: ReturnType<typeof panel>['wrapper'], top: number) {
+    const box = wrapper.find('.find-hits')
+    box.element.scrollTop = top
+    await box.trigger('scroll')
+  }
+  const chapterRows = (wrapper: ReturnType<typeof panel>['wrapper']) => wrapper.findAll('.find-ch').map(item => item.find('span').text())
+
+  it('逻辑上列出全部，实际只挂载一屏左右；滚到后面挂载后面的行', async () => {
+    const { wrapper } = panel()
+    await wrapper.find('input').setValue('甲')
+    expect(wrapper.find('.find-sum').text()).toBe('找到 600 处，分布在 10 章（每章最多列 50 处）')
+    expect(wrapper.find('.find-hits').attributes('data-hits')).toBe('500')
+    expect(wrapper.findAll('.find-hit').length).toBeLessThan(60)
+    expect(chapterRows(wrapper)).toEqual(['第 1 章 · 雨夜'])
+    await scrollTo(wrapper, 30 + 50 * 50 * 5 + 30 * 5)
+    expect(chapterRows(wrapper)).toContain('第 6 章 · 雨夜')
+    expect(wrapper.findAll('.find-hit').length).toBeLessThan(60)
+  })
+
+  it('滚出去再回来，取消的勾选还在，预览按全部结果算', async () => {
+    const { wrapper } = panel()
+    await wrapper.find('input').setValue('甲')
+    await wrapper.find('.find-toggle').trigger('click')
+    expect(wrapper.find('.find-hits').attributes('data-hits')).toBe('500')
+    await wrapper.findAll('.find-pick.hit input')[1].setValue(false)
+    await scrollTo(wrapper, 20_000)
+    await scrollTo(wrapper, 0)
+    expect((wrapper.findAll('.find-pick.hit input')[1].element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.find('.find-sum').text()).toContain('勾选了 599 处')
+    await wrapper.find('.find-act button').trigger('click')
+    expect(wrapper.find('.m-modal').text()).toContain('共 599 处，涉及 10 章。')
+  })
+
+  it('折叠一章只收起它的行；点最后一章的结果照样跳到那一处', async () => {
+    const { wrapper } = panel()
+    await wrapper.find('input').setValue('甲')
+    await wrapper.find('.find-ch').trigger('click')
+    expect(wrapper.find('.find-hits').attributes('data-hits')).toBe('450')
+    expect(chapterRows(wrapper).slice(0, 2)).toEqual(['第 1 章 · 雨夜', '第 2 章 · 雨夜'])
+    await scrollTo(wrapper, 1_000_000)
+    const hits = wrapper.findAll('.find-hit')
+    await hits[hits.length - 1].trigger('click')
+    expect(wrapper.emitted('jump')).toEqual([[{ chapterId: 'c9', query: '甲', nth: 49 }]])
+  })
+
+  it('替换预览只挂载前面几章，确认时仍按全部勾选的位置交出', async () => {
+    const chapters = Array.from({ length: 40 }, (_, index) => chapter(`p${index}`, index, '甲甲甲'))
+    const applyReplace = vi.fn(async (_request: { plans: Array<{ count: number }> }) => {})
+    const wrapper = mount(WriteSearchPanel, { attachTo: document.body, props: { chapters, volumeChapterIds: [], currentChapterId: 'p0', currentContent: '甲甲甲', applyReplace } })
+    await wrapper.find('input').setValue('甲')
+    await wrapper.find('.find-toggle').trigger('click')
+    await wrapper.find('input[aria-label="替换为"]').setValue('丙')
+    await wrapper.find('.find-act button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.m-modal').text()).toContain('共 120 处，涉及 40 章。')
+    const mounted = wrapper.findAll('.rp-ch').length
+    expect(mounted).toBeGreaterThan(0)
+    expect(mounted).toBeLessThan(40)
+    await wrapper.findAll('.m-modal-f button')[1].trigger('click')
+    await flushPromises()
+    expect(applyReplace.mock.calls[0][0].plans.map(plan => plan.count)).toEqual(Array(40).fill(3))
+  })
+
+  it('聚焦中的行滚出视野也不卸载，前后行一起留着', async () => {
+    const { wrapper } = panel()
+    await wrapper.find('input').setValue('甲')
+    const button = wrapper.findAll('.find-hit')[3].element as HTMLButtonElement
+    button.focus()
+    await wrapper.find('.find-hits').trigger('focusin')
+    button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await scrollTo(wrapper, 15_000)
+    expect(button.isConnected).toBe(true)
+    expect(document.activeElement).toBe(button)
+    expect(button.closest('.find-slot')!.nextElementSibling).not.toBeNull()
+  })
+})

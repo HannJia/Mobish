@@ -103,7 +103,7 @@ function createEditorRecovery(workspace: Workspace) {
     sessions.add(session)
     return session
   }
-  function queue(session: EditorDraftSession, payload: unknown): void {
+  function queue(session: EditorDraftSession, payload: unknown, token?: DraftFlushToken): void {
     ensureRegistered()
     sessions.add(session)
     assertEditorPayload(payload)
@@ -112,7 +112,7 @@ function createEditorRecovery(workspace: Workspace) {
     session.latest = captured
     session.sequence++
     touch()
-    void flushSession(session).catch(() => undefined)
+    void flushSession(session, token).catch(() => undefined)
   }
   function flushSession(session: EditorDraftSession, token?: DraftFlushToken): Promise<EditorDraft | undefined> {
     if (session.running) return session.running
@@ -146,11 +146,11 @@ function createEditorRecovery(workspace: Workspace) {
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure) throw failure.reason
   }
-  async function discard(draft: EditorDraft): Promise<void> {
+  async function discard(draft: EditorDraft, token?: DraftFlushToken): Promise<void> {
     const related = [...sessions].filter(session => session.identity.id === draft.id && session.identity.novelId === draft.novelId)
     if (related.some(session => hasPending(session) || session.running)) throw new Error('仍有更新的输入待保存，请先完成保存再选择要丢弃的版本。')
     await workspace.saveEditorDraft({ action: 'discard', novelId: draft.novelId, id: draft.id,
-      expected: editorDraftVersion(draft), operationId: crypto.randomUUID() })
+      expected: editorDraftVersion(draft), operationId: crypto.randomUUID() }, token)
   }
   /** Explicitly forget only failed, uncommitted input. Durable records are never deleted by this action. */
   async function discardPending(session: EditorDraftSession, expected: PendingEditorDraftVersion): Promise<void> {
@@ -165,10 +165,10 @@ function createEditorRecovery(workspace: Workspace) {
     touch(); maybeUnregister()
   }
   /** Call only after formal save succeeds, with the exact checkpoint captured before that save. */
-  async function consume(session: EditorDraftSession, checkpoint: EditorDraft): Promise<boolean> {
+  async function consume(session: EditorDraftSession, checkpoint: EditorDraft, token?: DraftFlushToken): Promise<boolean> {
     if (hasPending(session) || session.running || session.version.revision !== checkpoint.revision
       || session.version.operationId !== checkpoint.lastOperationId) return false
-    await discard(checkpoint)
+    await discard(checkpoint, token)
     return true
   }
   /** Explicit conflict escape: persist a new ID with the SAME baseline; old durable versions remain. */

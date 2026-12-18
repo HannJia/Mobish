@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { deriveChapterPendingCanon, deriveChapterWorkflow, derivePreviousChapterPendingCanon, type ChapterWorkflowInput } from './chapterWorkflow'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
-import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
+import { buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import type { Chapter } from '@/types/novel'
 import type { CandidateChange, ChapterReview, ReviewFinding } from '@/types/reconstruction'
 
@@ -30,6 +30,25 @@ describe('deriveChapterWorkflow', () => {
     expect(wf.reviewCurrent).toBe(false)
     expect(wf.status).toBe('drafting')
     expect(wf.primary).toBe('complete')
+  })
+  it('只在覆盖记录可能匹配时读取上下文；进度和可定稿状态仍分别校验', () => {
+    const signature = buildChapterReviewSignature(content, 'ctx')
+    const covered = chapter({ contentReviewSignature: signature, contentReviewCoverage: {
+      signature, totalChunks: 1, completedChunks: 1, coveredCharacters: content.length, totalCharacters: content.length,
+      globalStatus: 'not-needed', status: 'complete',
+    } })
+    const withoutContext = (over: Partial<ChapterWorkflowInput>) =>
+      deriveChapterWorkflow({ ...input({ latestReview: review(), ...over }), get contextVersion(): string { throw new Error('不应生成审校上下文') } })
+    expect(withoutContext({}).reviewCurrent).toBe(false)
+    expect(withoutContext({ chapter: covered, content: content + '改' }).coverage).toBeNull()
+    const matched = input({ chapter: covered, latestReview: review() })
+    expect(deriveChapterWorkflow(matched)).toMatchObject({ reviewCurrent: true, status: 'ready_to_finalize' })
+    expect(deriveChapterWorkflow({ ...matched, contextVersion: 'changed' })).toMatchObject({ reviewCurrent: false, coverage: null })
+    expect(deriveChapterWorkflow({ ...matched, content: '雪' + content.slice(1) }).coverage).toBeNull()
+    expect(deriveChapterWorkflow({ ...matched, latestReview: review({ sourceVersionId: 'old' }) }).reviewCurrent).toBe(false)
+    expect(deriveChapterWorkflow({ ...matched, latestReview: undefined })).toMatchObject({ reviewCurrent: false, coverage: { completed: 1 } })
+    Object.assign(covered.contentReviewCoverage!, { status: 'running', completedChunks: 0, coveredCharacters: 0 })
+    expect(deriveChapterWorkflow(matched)).toMatchObject({ reviewCurrent: false, status: 'reviewing', coverage: { completed: 0 } })
   })
   it('counts only current-version blockers and pending candidates', () => {
     const wf = deriveChapterWorkflow(input({ findings: [blocker, { ...blocker, id: 'old', sourceVersionId: 'x' }],

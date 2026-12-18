@@ -25,6 +25,29 @@ describe('项目备份格式', () => {
     expect(parseProjectBackup(JSON.stringify(backup))).toEqual(backup)
   })
 
+  it('rejects invalid chapter links before import and never accepts archive links on live chapters', () => {
+    const book = validBook(), store = useNovelStore()
+    const chapter = store.addChapter(book.id, { content: '归档正文。' })!
+    const next = store.addChapter(book.id, { content: '现有正文。' })!
+    const item = { kind: 'character', ids: ['person'] }
+    book.archivedChapters = [{ ...chapter, archivedAt: book.updatedAt }]
+    book.chapters = [next]
+    const backup = createProjectBackup([book], [])
+    const stored = backup.novels[0], archived = stored.archivedChapters![0]
+    for (const entries of [[], [item, item], [{ ...item, kind: 'unknown' }], [{ ...item, ids: [''] }],
+      [{ kind: 'nodeTarget', ids: ['node'] }], [{ kind: 'pendingRule', ids: ['panel', 'field'] }],
+      [{ kind: 'reveal', ids: ['plan'], index: -1, version: 'content:34:2' }], [{ kind: 'reveal', ids: ['plan'], index: 0 }]]) {
+      Object.assign(archived, { archivedReferences: { nextChapterId: next.id, entries } })
+      expect(() => parseProjectBackup(JSON.stringify(backup))).toThrow('备份数据不完整或无效')
+    }
+    archived.archivedReferences = { nextChapterId: archived.id, entries: [{ kind: 'character', ids: ['person'] }] }
+    expect(() => parseProjectBackup(JSON.stringify(backup))).toThrow('归档章节不能指向自身')
+    archived.archivedReferences.nextChapterId = next.id
+    expect(parseProjectBackup(JSON.stringify(backup))).toEqual(backup)
+    Object.assign(stored.chapters[0], { archivedReferences: archived.archivedReferences })
+    expect(() => parseProjectBackup(JSON.stringify(backup))).toThrow('归档标记不能出现在正式章节中')
+  })
+
   it.each(['active-alias', 'archive-alias', 'bad-time', 'bad-body', 'wrong-summary', 'active-marker'] as const)(
     'rejects malformed archived chapters before import: %s', problem => {
       const book = validBook(), chapter = useNovelStore().addChapter(book.id, { content: '合成正文。', summary: '合成总结。' })!

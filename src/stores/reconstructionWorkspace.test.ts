@@ -8,6 +8,7 @@ import { loadReconstructionWorkspace, saveReconstructionWorkspace, type Reconstr
 import { useNovelStore } from './novel'
 import { characterStateFixture } from '@/test/characterStateFixture'
 import type { StoryAggregate } from '@/services/storyAggregate'
+import * as review from '@/services/chapterReviewInvalidation'
 import * as ai from '@/services/ai'
 import type { ModelConfig } from './config'
 
@@ -38,6 +39,37 @@ describe('flushing reconstruction workspaces', () => {
     disk.clear()
     load.mockReset().mockImplementation(async id => structuredClone(disk.get(id) || empty()))
     save.mockReset().mockImplementation(async (id, snapshot) => { disk.set(id, structuredClone(snapshot)) })
+  })
+
+  it('打开后连续输入不读取预热快照；切换作品后只为当前作品准备一次', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const { novel } = characterStateFixture()
+    const prepare = vi.spyOn(review, 'prepareStoryReviewIdentities').mockImplementation(() => {})
+    const lookup = vi.spyOn(useNovelStore(), 'getNovel').mockReturnValue(novel)
+    vi.useFakeTimers()
+    review.resetReviewIdentityCache()
+    try {
+      store.prepareStoryReviewAfterOpen('previous')
+      await vi.advanceTimersByTimeAsync(1200)
+      review.noteAuthorInput()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(load).not.toHaveBeenCalled()
+      store.prepareStoryReviewAfterOpen(novel.id)
+      await vi.advanceTimersByTimeAsync(1400)
+      review.noteAuthorInput()
+      store.prepareStoryReviewAfterOpen(novel.id)
+      await vi.advanceTimersByTimeAsync(600)
+      expect(load).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(201)
+      expect(load.mock.calls).toEqual([[novel.id]])
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(prepare.mock.calls[0][0].novel).toBe(novel)
+    } finally {
+      vi.useRealTimers()
+      review.resetReviewIdentityCache()
+      lookup.mockRestore()
+      prepare.mockRestore()
+    }
   })
 
   it('saves chapter outlines and publishes persisted outline candidates', async () => {

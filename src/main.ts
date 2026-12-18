@@ -8,8 +8,7 @@ import { useConfigStore } from './stores/config'
 import { useKnowledgeStore } from './stores/knowledge'
 import { initializeAiTaskHistory } from './services/aiTaskQueue'
 import { showRecoveryScreen } from './services/recoveryScreen'
-import { flushEditorDrafts } from './services/appLifecycle'
-import { useReconstructionWorkspaceStore } from './stores/reconstructionWorkspace'
+import { flushProjectState } from './services/projectSnapshot'
 import { prepareUpdateInstall } from './services/updateSafety'
 import { CLOUD_SYNC_AVAILABLE, IS_WEB_BUILD, syncStoreEnabled } from '@/services/features'
 import { requestPersistentStorage } from '@/services/browserStorageHealth'
@@ -64,16 +63,7 @@ async function bootstrap() {
     await useOnboardingStore().initialize({ hadPreExistingSnapshot: hadProjectSnapshotBeforeInit(), configLoadFailed: !configLoaded })
     void initializeAiTaskHistory().catch(error => console.warn('AI task recovery update failed', error))
 
-    const saveBeforeClose = async () => {
-      await flushEditorDrafts()
-      await knowledgeStore.flushPendingSaves()
-      await novelStore.flushPendingSaves()
-      await Promise.all([
-        useInspirationSessionsStore().flushPendingSaves(),
-        useReconstructionWorkspaceStore().flushPendingSaves(novelStore.novels.map(novel => novel.id)),
-        configStore.flushPendingSaves(),
-      ])
-    }
+    const saveBeforeClose = () => flushProjectState({ includeConfig: true })
     window.electronAPI?.onBeforeClose?.(
       () => syncStoreEnabled() ? useCloudSyncStore().flushBeforeClose(saveBeforeClose) : saveBeforeClose(),
       () => decideWindowClose(router.currentRoute.value.path),

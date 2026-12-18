@@ -4,7 +4,7 @@ import type { EventCausalityEdit } from '@/types/eventCausality'
 import { createAuthorStoryMemoryRun } from '@/services/storyMemoryGeneration'
 import type { StoryMemoryTaskDraft } from '@/services/storyMemoryTask'
 import { refreshMemoryRequestMetrics } from '@/services/aiRunRequestValidation'
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { confirmCompletionClock, commitChapterCompletion, type ChapterCompletionInput } from '@/services/chapterCompletionTransactions'
 import { saveChapterReviewSnapshot, type ChapterReviewSubmission } from '@/services/chapterReviewTransactions'
 import { commitStoryStateScan, type StoryStateScanSubmission } from '@/services/storyStateScanTransactions'
@@ -43,7 +43,8 @@ import { commitChapterAnalysis, type ChapterAnalysisSubmission } from '@/service
 import { saveWritingSuggestion, type SaveWritingSuggestionInput } from '@/services/writingSuggestionTransactions'
 import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
-import { prepareStoryReviewIdentities, withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
+import { prepareStoryReviewIdentities, reviewWarmupDelay, withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
+import type { ChapterOrderOperation } from '@/services/chapterDeletionTransactions'
 import { projectTransferBusy, cloudApplyBusy, appUpdateInstalling, isDraftFlushTokenActive, type DraftFlushToken } from '@/services/appLifecycle'
 import type { Novel } from '@/types/novel'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
@@ -767,9 +768,11 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   function transactStory<R, P>(novelId: string, operation: (aggregate: StoryAggregate, prepared: P) => R,
     skipPersistence: ((value: R) => boolean) | undefined, assertLive: (() => void) | undefined,
     options: StoryTransactionOptions<P> & { prepare: () => Promise<P> }): Promise<R>
+  function transactStory<R>(novelId: string, operation: ChapterOrderOperation<R>,
+    skipPersistence?: (value: R) => boolean, assertLive?: () => void): Promise<R>
   function transactStory<R>(novelId: string, operation: (aggregate: StoryAggregate) => R,
     skipPersistence?: (value: R) => boolean, assertLive?: () => void): Promise<R>
-  async function transactStory<R, P = undefined>(novelId: string, operation: (aggregate: StoryAggregate, prepared: P) => R,
+  async function transactStory<R, P = undefined>(novelId: string, operation: ((aggregate: StoryAggregate, prepared: P) => R) | ChapterOrderOperation<R>,
     skipPersistence?: (value: R) => boolean, assertLive?: () => void, options?: StoryTransactionOptions<P>): Promise<R> {
     const assertAvailable = () => {
       if (projectTransferBusy.value || cloudApplyBusy.value || appUpdateInstalling.value) throw new Error('项目正在恢复、同步或准备更新，请稍后再处理审校。')
@@ -784,7 +787,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
         before = JSON.parse(JSON.stringify(currentWorkspace(novelId, expected.workspace)))
         committed = JSON.parse(JSON.stringify(before))
         const aggregate = { novel, workspace: committed }
-        const reviewed = await withStoryReviewInvalidationAsync(aggregate, useKnowledgeStore().knowledgeBases, () => operation(aggregate, prepared))
+        const reviewed = await withStoryReviewInvalidationAsync(aggregate, useKnowledgeStore().knowledgeBases,
+          typeof operation === 'function' ? () => operation(aggregate, prepared) : operation)
         const value = reviewed.value
         if (skipPersistence?.(value)) return { value, persist: null }
         didCommit = true
@@ -802,8 +806,12 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
 
   /** 打开人物等表单时调用：后台先算好全书现在的审校依据，保存时只需再算改后的一遍 */
   async function prepareStoryReview(novelId: string) {
-    const { workspace } = await readStoryAggregate(novelId)
-    prepareStoryReviewIdentities({ novel: useNovelStore().getNovel(novelId)!, workspace: currentWorkspace(novelId, workspace) }, useKnowledgeStore().knowledgeBases)
+    warmStoryReview(novelId, await loadReconstructionWorkspace(novelId))
+  }
+
+  function warmStoryReview(novelId: string, workspace: ReconstructionWorkspaceSnapshot) {
+    const novel = useNovelStore().getNovel(novelId)
+    if (novel) prepareStoryReviewIdentities({ novel, workspace: currentWorkspace(novelId, workspace) }, useKnowledgeStore().knowledgeBases)
   }
 
   /**
@@ -812,11 +820,26 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
    */
   let warmedNovelId = ''
   let warmTimer: ReturnType<typeof setTimeout> | undefined
+  onScopeDispose(() => { warmedNovelId = ''; clearTimeout(warmTimer) })
   function prepareStoryReviewAfterOpen(novelId: string) {
     if (novelId === warmedNovelId) return
     warmedNovelId = novelId
     clearTimeout(warmTimer)
-    warmTimer = setTimeout(() => { if (warmedNovelId === novelId) void prepareStoryReview(novelId) }, 1500)
+    // 只延后打开作品时的推测性预热。等待工作区期间也可能换书或开始输入，
+    // 因此读取前和拼整书缓存键前都检查一次。事务使用的快照仍在调用时取得。
+    function defer() {
+      if (warmedNovelId !== novelId) return true
+      const delay = reviewWarmupDelay()
+      if (!delay) return false
+      warmTimer = setTimeout(start, delay)
+      return true
+    }
+    async function start() {
+      if (defer()) return
+      const workspace = await loadReconstructionWorkspace(novelId)
+      if (!defer()) warmStoryReview(novelId, workspace)
+    }
+    warmTimer = setTimeout(start, 1500)
   }
 
   async function prepareChapterAnalysis(novelId: string) {

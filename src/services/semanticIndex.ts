@@ -109,21 +109,36 @@ function hashToken(token: string): number {
 /**
  * embedText 和 lexicalRelevance 的正文侧结果只取决于文本本身。全书审校身份计算会把同一批章节、
  * 设定反复打分，按文本缓存，结果与逐次计算完全相同。超过上限整体清空，避免长期占用内存。
+ * 上限随一次检索实际要打分的记录数放大：570 万字的书一次要给八千多条记录打分，固定 4,000 条时
+ * 每次检索都会把缓存整体清空好几次，几乎从不命中。
  */
 const embeddings = new Map<string, number[]>()
-const textBigrams = new Map<string, Set<string>>()
+/** 正文的双字：两个 UTF-16 码元拼成一个 32 位整数，升序去重。比字符串集合省得多，求交集按归并。 */
+const textBigrams = new Map<string, Uint32Array>()
+const MIN_TEXT_CACHE = 4000
+let embeddingLimit = MIN_TEXT_CACHE, bigramLimit = MIN_TEXT_CACHE
+/** 一次检索要给 records 条记录打分：每条一个向量，正文和标题各一组双字；再留一倍给改动后的新文本。 */
+function fitTextCaches(records: number) {
+  embeddingLimit = Math.max(embeddingLimit, 2 * records + 1000)
+  bigramLimit = Math.max(bigramLimit, 4 * records + 1000)
+}
+/** 每个缓存的命中、未命中和整体清空次数（测量和测试用）。 */
+const cacheCounters = new Map<Map<string, unknown>, { hits: number; misses: number; clears: number }>()
 function remember<T>(cache: Map<string, T>, limit: number, text: string, build: () => T): T {
+  let counters = cacheCounters.get(cache)
+  if (!counters) cacheCounters.set(cache, counters = { hits: 0, misses: 0, clears: 0 })
   let value = cache.get(text)
   if (value === undefined) {
-    if (cache.size >= limit) cache.clear()
+    counters.misses++
+    if (cache.size >= limit) { cache.clear(); counters.clears++ }
     value = build()
     cache.set(text, value)
-  }
+  } else counters.hits++
   return value
 }
 
 function embedText(text: string): number[] {
-  return remember(embeddings, 4000, text, () => computeEmbedding(text))
+  return remember(embeddings, embeddingLimit, text, () => computeEmbedding(text))
 }
 
 function computeEmbedding(text: string): number[] {
@@ -149,32 +164,79 @@ function queryTerms(query: string): string[] {
   return remember(queryTermCache, 200, query, () => Array.from(new Set(tokenize(query))))
 }
 
+export function semanticCacheStats() {
+  const read = (cache: Map<string, unknown>) => ({ size: cache.size, ...(cacheCounters.get(cache) || { hits: 0, misses: 0, clears: 0 }) })
+  return { embeddings: read(embeddings), textBigrams: read(textBigrams), queryTerms: read(queryTermCache) }
+}
+export function resetSemanticCacheStats() { cacheCounters.clear() }
+/** 清空按文本的缓存并恢复默认上限（测试从冷缓存开始）。 */
+export function resetSemanticTextCaches() {
+  embeddings.clear(); textBigrams.clear(); queryTermCache.clear()
+  embeddingLimit = bigramLimit = MIN_TEXT_CACHE
+}
+
 /**
  * 查询词拆成双字词集合和其余词；同一组查询词会对上百条记录打分，只拆一次。
  * 其余词多是整句中文（没有空格可切），它在正文里出现，它的每个双字也必然出现；先查双字集合，排除大部分再做 includes。
  */
-const splitTerms = new WeakMap<string[], { pairs: Set<string>; others: Array<{ term: string; pairs: string[] }> }>()
+const splitTerms = new WeakMap<string[], { pairs: Uint32Array; others: Array<{ term: string; pairs: number[] }> }>()
 
-function lexicalRelevance(terms: string[], text: string): number {
+/** 两个 UTF-16 码元一一对应一个整数，所以按整数比较和按两个字符的字符串比较完全一样。 */
+function pairCode(text: string, at: number): number {
+  return text.charCodeAt(at) * 65536 + text.charCodeAt(at + 1)
+}
+/** 升序去重（就地排序后截取）。 */
+function uniqueSorted(codes: Uint32Array): Uint32Array {
+  codes.sort()
+  let unique = 0
+  for (let i = 0; i < codes.length; i++) if (i === 0 || codes[i] !== codes[i - 1]) codes[unique++] = codes[i]
+  return codes.slice(0, unique)
+}
+function bigramCodes(text: string): Uint32Array {
+  const codes = new Uint32Array(Math.max(0, text.length - 1))
+  for (let i = 0; i < codes.length; i++) codes[i] = pairCode(text, i)
+  return uniqueSorted(codes)
+}
+function hasCode(codes: Uint32Array, code: number): boolean {
+  let low = 0, high = codes.length - 1
+  while (low <= high) {
+    const middle = (low + high) >>> 1
+    if (codes[middle] === code) return true
+    if (codes[middle] < code) low = middle + 1
+    else high = middle - 1
+  }
+  return false
+}
+/** 两组升序去重整数的交集大小：一边远小于另一边时逐个二分查找，否则归并。 */
+function sharedCodes(a: Uint32Array, b: Uint32Array): number {
+  const [small, large] = a.length <= b.length ? [a, b] : [b, a]
+  let count = 0
+  if (small.length * 8 < large.length) {
+    for (let i = 0; i < small.length; i++) if (hasCode(large, small[i])) count++
+    return count
+  }
+  for (let i = 0, j = 0; i < small.length && j < large.length;) {
+    if (small[i] === large[j]) { count++; i++; j++ } else if (small[i] < large[j]) i++
+    else j++
+  }
+  return count
+}
+
+/** 导出只给测试：和旧的字符串集合写法逐字比对。 */
+export function lexicalRelevance(terms: string[], text: string): number {
   if (terms.length === 0) return 0
   const normalized = text.toLowerCase()
   // 两个字符的词（中文双字）查预先切好的双字集合，与 includes 等价；其余仍用 includes
-  // 每条记录要存正文和标题两份，长篇的记录数会超过几百条；上限太小会反复清空重算
-  const bigrams = remember(textBigrams, 4000, normalized, () => {
-    const set = new Set<string>()
-    for (let i = 0; i < normalized.length - 1; i++) set.add(normalized.slice(i, i + 2))
-    return set
-  })
+  const bigrams = remember(textBigrams, bigramLimit, normalized, () => bigramCodes(normalized))
   let split = splitTerms.get(terms)
   if (!split) {
-    split = { pairs: new Set(terms.filter(term => term.length === 2)), others: terms.filter(term => term.length !== 2).map(term => ({
-      term, pairs: Array.from({ length: term.length - 1 }, (_, i) => term.slice(i, i + 2)) })) }
+    split = { pairs: uniqueSorted(Uint32Array.from(terms.filter(term => term.length === 2).map(term => pairCode(term, 0)))),
+      others: terms.filter(term => term.length !== 2).map(term => ({ term, pairs: Array.from({ length: term.length - 1 }, (_, i) => pairCode(term, i)) })) }
     splitTerms.set(terms, split)
   }
-  // 查询词已去重，双字命中数就是两个集合的交集大小，从较小的一边数
-  const [small, large] = split.pairs.size <= bigrams.size ? [split.pairs, bigrams] : [bigrams, split.pairs]
-  let matched = split.others.filter(({ term, pairs }) => pairs.every(pair => bigrams.has(pair)) && normalized.includes(term)).length
-  for (const pair of small) if (large.has(pair)) matched++
+  // 查询词已去重，双字命中数就是两组的交集大小
+  let matched = split.others.filter(({ term, pairs }) => pairs.every(pair => hasCode(bigrams, pair)) && normalized.includes(term)).length
+  matched += sharedCodes(split.pairs, bigrams)
   return matched / terms.length
 }
 
@@ -666,6 +728,7 @@ export function retrieveSemanticEvidence(
   minScore = 0.08,
   options: { beforeChapterIndex?: number; sourceType?: SemanticSourceType } = {},
 ): SemanticEvidence[] {
+  fitTextCaches(records.length)
   const queryVector = embedText(query)
   const terms = queryTerms(query)
   const candidates = uniqueSemanticRecords(records)
@@ -1106,6 +1169,7 @@ export async function queryPersistedSemanticEvidence(
   // Re-read after network I/O. Deleted sources disappear and edited/new sources
   // are ranked locally until synchronization builds their vectors.
   const current = readAllCurrent()
+  fitTextCaches(current.length)
   const scored = current.filter(record => !sourceType || record.sourceType === sourceType)
     .map(record => {
       const row = byId.get(record.id)

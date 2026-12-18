@@ -128,6 +128,47 @@ describe('desktop project kernel integration', () => {
       .toEqual([`knowledge:${target.id}`, `novel:${backup.novels[0].id}`])
   })
 
+  it('切章只复制当前作品的工作区，不读取正文和修订，也不把缓存暴露给调用方', async () => {
+    const backup = await fixture()
+    const { client } = await existing(backup)
+    const { loadKernelWorkspace } = await import('./projectKernelRepository')
+    const select = vi.spyOn(client, 'readKernelSelection')
+    try {
+      const { novelId, ...expected } = backup.reconstructionWorkspaces[0]
+      const snapshot = await loadKernelWorkspace(novelId)
+      expect(snapshot).toEqual(expected)
+      const [pick] = select.mock.calls[0]
+      const guarded = new Proxy(backup, {
+        get(target, field) {
+          if (field !== 'reconstructionWorkspaces') throw new Error('不应读取 ' + String(field))
+          return target.reconstructionWorkspaces
+        },
+      })
+      expect(pick(guarded)).toEqual(backup.reconstructionWorkspaces[0])
+      snapshot.editorDrafts!.length = 1
+      expect(await loadKernelWorkspace(novelId)).toEqual(expected)
+      expect((await loadKernelWorkspace('missing')).editorDrafts).toEqual([])
+    } finally { select.mockRestore() }
+  })
+
+  it('reads sync state and conflicts on their own, as copies the caller cannot change', async () => {
+    const { emptySyncState } = await import('./cloudSyncModel')
+    const state = { ...emptySyncState(), enabled: true }
+    const conflict = { id: 'conflict', key: 'novel:one', title: '冲突', local: null, remote: null, remoteVersion: 2, remoteHash: null, createdAt: '2026-12-15T00:00:00.000Z' }
+    const kernel = await createProjectKernel({ root, validateBackup })
+    await kernel.commit({ baseRevision: null, backup: await fixture(), sync: { state, conflicts: [conflict] } })
+    const client = await import('./projectKernelClient')
+    await client.initializeProjectKernel()
+    const { readCloudState, readCloudConflicts } = await import('./db/cloudSync')
+    expect(await client.readKernelSync()).toEqual((await client.readProjectLibrary()).sync)
+    const read = await readCloudState()
+    expect(read).toEqual(state)
+    read.enabled = false
+    ;(await readCloudConflicts())[0].title = '改了'
+    expect(await readCloudState()).toEqual(state)
+    expect(await readCloudConflicts()).toEqual([conflict])
+  })
+
   it('restores review segments from the real kernel and rejects corrupted reports', async () => {
     const backup = await fixture(), novel = backup.novels[0], chapter = novel.chapters[0]
     chapter.content = '甲'.repeat(5000); chapter.wordCount = 5000
@@ -270,6 +311,43 @@ describe('desktop project kernel integration', () => {
     expect(oldWrite).not.toHaveBeenCalled()
   }, 20000)
 
+  it('captures a replacement before queueing, retains archived revisions and skips an identical retry', async () => {
+    const backup = await fixture()
+    const book = backup.novels[0]
+    backup.chapterRevisions = book.chapters.map((chapter, i) => ({
+      id: 'rev-' + i, novelId: book.id, chapterId: chapter.id, baseContent: chapter.content, proposedContent: '修订',
+      diff: '', reason: '校订', source: 'user', status: 'pending', createdAt: book.createdAt, updatedAt: book.updatedAt,
+    }))
+    const { client } = await existing(backup)
+    const { saveNovelToDb } = await import('./db/novels')
+    const { saveReconstructionWorkspace } = await import('./db/reconstruction')
+    const workspace = copy(backup.reconstructionWorkspaces[0])
+    workspace.creationDraft!.contract.title = '先排入队列的工作区'
+    const queued = saveReconstructionWorkspace(book.id, workspace)
+    const [, archived] = book.chapters
+    book.archivedChapters = [{ ...archived, archivedAt: book.updatedAt }]
+    book.chapters = [book.chapters[0]]
+    book.chapters[0].content += '第一次输入'
+    const expected = copy(book)
+    const writing = saveNovelToDb(book)
+    book.chapters[0].content += '保存期间的输入'
+    await Promise.all([queued, writing])
+    const saved = await client.readProjectLibrary()
+    expect(saved.backup?.novels[0]).toEqual(expected)
+    expect(saved.backup?.chapterRevisions).toEqual(backup.chapterRevisions.slice(0, 2))
+    expect(saved.backup?.reconstructionWorkspaces[0]).toMatchObject(workspace)
+    requests.length = 0
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      await saveNovelToDb(expected)
+      expect(stringify.mock.calls.some(([value]) => value?.novel?.id === book.id && value?.workspace)).toBe(false)
+    } finally { stringify.mockRestore() }
+    expect(requests).toHaveLength(0)
+    expect(await (await createProjectKernel({ root, validateBackup })).read()).toEqual(saved)
+    await saveNovelToDb(book)
+    expect((await client.readProjectLibrary(true)).backup?.novels[0]).toEqual(book)
+  })
+
   it('keeps failed author edits dirty and preserves the prior cache and disk until retry succeeds', async () => {
     const backup = await fixture()
     const { client, kernel } = await existing(backup)
@@ -326,7 +404,7 @@ describe('desktop project kernel integration', () => {
     const { client } = await existing(await fixture())
     delete window.electronAPI!.projectRequest
     const { saveNovelToDb } = await import('./db/novels')
-    await expect(saveNovelToDb({ ...(await client.readKernelBackup()).novels[0], title: '桥接消失后的修改' })).rejects.toMatchObject({ code: 'PROJECT_UNAVAILABLE' })
+    await expect(saveNovelToDb({ ...(await client.readProjectLibrary()).backup!.novels[0], title: '桥接消失后的修改' })).rejects.toMatchObject({ code: 'PROJECT_UNAVAILABLE' })
     expect(client.usesProjectKernel()).toBe(true)
     expect(oldWrite).not.toHaveBeenCalled()
   }, 20000)
@@ -395,25 +473,30 @@ describe('desktop project kernel integration', () => {
     expect(client.usesProjectKernel()).toBe(false)
     failure = false
     await client.initializeProjectKernel()
-    expect((await client.readKernelBackup()).novels).toEqual([])
+    expect((await client.readProjectLibrary()).backup!.novels).toEqual([])
     expect(oldRead).not.toHaveBeenCalled()
     expect(oldWrite).not.toHaveBeenCalled()
   })
 
   it('restores a deleted novel through the author-confirmed per-novel history flow', async () => {
     const backup = await fixture()
+    const book = backup.novels[0]
+    const archivedReferences = { nextChapterId: book.chapters[1].id, entries: [{ kind: 'character' as const, ids: [book.characters[0].id] }] }
+    book.characters[0].firstAppearChapter = 1
+    book.archivedChapters = [{ ...book.chapters[1], id: 'historical-chapter', archivedAt: book.updatedAt, archivedReferences }]
     const { client, kernel } = await existing(backup)
     const before = await client.readProjectLibrary()
     const { deleteNovelFromDb } = await import('./db/novels')
     await deleteNovelFromDb(backup.novels[0].id)
-    expect((await client.readKernelBackup()).novels).toEqual([])
+    expect((await client.readProjectLibrary()).backup!.novels).toEqual([])
     const snapshotsBeforeRestore = await client.listProjectSnapshots()
     const { previewProjectHistory, restoreProjectHistory } = await import('./projectHistory')
     const preview = await previewProjectHistory(before.revision!, backup.novels[0].id)
     await restoreProjectHistory(preview.token)
-    const restored = await client.readKernelBackup()
+    const restored = (await client.readProjectLibrary()).backup!
     expect(restored.novels).toHaveLength(1)
     expect(restored.novels[0]).toMatchObject({ id: backup.novels[0].id, title: backup.novels[0].title })
+    expect(restored.novels[0].archivedChapters![0].archivedReferences).toEqual(archivedReferences)
     expect(restored.reconstructionWorkspaces).toHaveLength(1)
     expect(restored.reconstructionWorkspaces[0]).toMatchObject({ novelId: backup.novels[0].id })
     expect((await kernel.read()).backup).toEqual(restored)

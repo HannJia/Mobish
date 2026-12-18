@@ -1,12 +1,32 @@
 import { queryAll, execute, initDb, runTransaction } from '../database'
-import type { Chapter, EventLogEntry, Novel, StoryArc } from '@/types/novel'
+import type { ArchivedChapter, Chapter, ChapterArchiveMetadata, EventLogEntry, Novel, StoryArc } from '@/types/novel'
+import { assertChapterArchiveMetadata } from '../projectBackupValidation'
 import { upsertRow } from './upsert'
 import { resolveChapterLengthPolicy } from '../chapterLength'
 import { normalizeStoredReviewCoverage } from '../chapterReviewAcceptance'
-import { usesProjectKernel, readKernelBackup } from '../projectKernelClient'
+import { usesProjectKernel, readKernelSelection } from '../projectKernelClient'
 import { saveKernelNovel, deleteKernelNovel } from '../projectKernelRepository'
 import { normalizeStoryClock, invalidateStoryTimeSources } from '../storyTime'
 import { assertCustomFieldValues, isAvatarImage } from '../characterFields'
+
+function checkedArchiveMetadata(metadata: unknown, chapterId: unknown): ChapterArchiveMetadata {
+  assertChapterArchiveMetadata(metadata)
+  if (metadata.archivedReferences && metadata.archivedReferences.nextChapterId === chapterId) throw new Error('归档章节不能指向自身')
+  return metadata
+}
+
+function readArchiveMetadata(row: Record<string, unknown>): ChapterArchiveMetadata {
+  if (row.archive_metadata == null) return {}
+  if (!row.archived_at || typeof row.archive_metadata !== 'string') throw new Error('章节归档标记无效')
+  return checkedArchiveMetadata(JSON.parse(row.archive_metadata), row.id)
+}
+
+function writeArchiveMetadata(chapter: Chapter | ArchivedChapter): string | null {
+  if (!('archivedAt' in chapter)) return null
+  const { archivedPlans, archivedDraftPlans, archivedReferences } = chapter
+  if (archivedPlans === undefined && archivedDraftPlans === undefined && archivedReferences === undefined) return null
+  return JSON.stringify(checkedArchiveMetadata({ archivedPlans, archivedDraftPlans, archivedReferences }, chapter.id))
+}
 
 function normalizeImportance(value: unknown): 1 | 2 | 3 | 4 | 5 {
   return Math.min(5, Math.max(1, Number(value) || 3)) as 1 | 2 | 3 | 4 | 5
@@ -112,7 +132,7 @@ function rowToNovel(row: NovelRow): Novel {
 
 // 加载所有小说及其关联数据
 export async function loadAllNovelsFromDb(): Promise<Novel[]> {
-  if (usesProjectKernel()) return (await readKernelBackup()).novels.map(normalizeLoadedStoryTime)
+  if (usesProjectKernel()) return (await readKernelSelection(backup => backup.novels)).map(normalizeLoadedStoryTime)
   await initDb()
   return readAllNovelRows()
 }
@@ -164,6 +184,7 @@ export function readAllNovelRows(): Novel[] {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       ...(r.archived_at ? { archivedAt: r.archived_at as string } : {}),
+      ...readArchiveMetadata(r),
     }))
     novel.chapters = chapters.filter(chapter => !chapter.archivedAt)
     const archived = chapters.filter(chapter => !!chapter.archivedAt) as NonNullable<Novel['archivedChapters']>
@@ -353,7 +374,7 @@ export function writeNovelRows(novel: Novel) {
 
     // 3. 章节：只写入有变化的行 + 删除已移除的
     const existingChapterIds = queryAll<{ id: string }>('SELECT id FROM chapters WHERE novel_id = ?', [novel.id]).map(r => r.id)
-    const allChapters: Array<Chapter & { archivedAt?: string }> = [...novel.chapters, ...(novel.archivedChapters || [])]
+    const allChapters: Array<Chapter | ArchivedChapter> = [...novel.chapters, ...(novel.archivedChapters || [])]
     const currentChapterIds = new Set(allChapters.map(c => c.id))
     const removedChapterIds = existingChapterIds.filter(id => !currentChapterIds.has(id))
     for (const id of removedChapterIds) {
@@ -361,7 +382,7 @@ export function writeNovelRows(novel: Novel) {
       execute('DELETE FROM chapters WHERE id = ?', [id])
     }
     for (const c of allChapters) {
-      upsertRow('chapters', 'id, novel_id, volume_index, chapter_index, title, content, summary, summary_source, banned_review, content_review, content_review_signature, content_review_coverage, review_rewrite_blocked_signature, scene_notes, versions, word_count, story_days_elapsed, story_day, status, created_at, updated_at, archived_at', [c.id, novel.id, c.volumeIndex, c.chapterIndex, c.title, c.content, c.summary, c.summarySource ? JSON.stringify(c.summarySource) : null, c.bannedReview || '', c.contentReview || '', c.contentReviewSignature || '', c.contentReviewCoverage ? JSON.stringify(c.contentReviewCoverage) : null, c.reviewRewriteBlockedSignature || '', JSON.stringify(c.sceneNotes || []), JSON.stringify(c.versions || []), c.wordCount, c.storyDaysElapsed || 0, c.storyDay ?? null, c.status, c.createdAt, c.updatedAt, c.archivedAt ?? null])
+      upsertRow('chapters', 'id, novel_id, volume_index, chapter_index, title, content, summary, summary_source, banned_review, content_review, content_review_signature, content_review_coverage, review_rewrite_blocked_signature, scene_notes, versions, word_count, story_days_elapsed, story_day, status, created_at, updated_at, archived_at, archive_metadata', [c.id, novel.id, c.volumeIndex, c.chapterIndex, c.title, c.content, c.summary, c.summarySource ? JSON.stringify(c.summarySource) : null, c.bannedReview || '', c.contentReview || '', c.contentReviewSignature || '', c.contentReviewCoverage ? JSON.stringify(c.contentReviewCoverage) : null, c.reviewRewriteBlockedSignature || '', JSON.stringify(c.sceneNotes || []), JSON.stringify(c.versions || []), c.wordCount, c.storyDaysElapsed || 0, c.storyDay ?? null, c.status, c.createdAt, c.updatedAt, 'archivedAt' in c ? c.archivedAt : null, writeArchiveMetadata(c)])
     }
 
     // 4. 角色：只写入有变化的行 + 删除已移除的

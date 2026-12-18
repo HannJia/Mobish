@@ -535,11 +535,17 @@ export interface ChapterRevision {
 
 export type ArchivedPlanStatus = { id: string; status: ChapterPlan['status'] }
 export type ArchivedDraftPlanStatus = { id: string; status: StructuredChapterPlan['status'] }
-export type ArchivedChapter = Chapter & {
-  archivedAt: string
+/** 只记删除时恰好命中该章的字段。嵌套对象按从外到内的稳定 ID 定位。 */
+export type ArchivedChapterReference =
+  | { kind: 'character' | 'eventRecord' | 'eventTarget' | 'eventProgress' | 'eventResolution'
+      | 'nodeTarget' | 'nodeActual' | 'panelMention' | 'pendingRule' | 'panelChange' | 'proposal'; ids: string[] }
+  | { kind: 'reveal'; ids: string[]; index: number; version: string }
+export interface ChapterArchiveMetadata {
   archivedPlans?: ArchivedPlanStatus[]
   archivedDraftPlans?: ArchivedDraftPlanStatus[]
+  archivedReferences?: { nextChapterId: string; entries: ArchivedChapterReference[] }
 }
+export type ArchivedChapter = Chapter & ChapterArchiveMetadata & { archivedAt: string }
 
 // 小说数据类型
 export interface Novel {

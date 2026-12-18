@@ -53,5 +53,7 @@ describe('密集作品契约页初始化', () => {
     console.log(`[contract-init] chapters=${fixture.novel.chapters.length} candidates=${fixture.candidates.length} reads=${reads}\n`
       + rows.map(([label, ms]) => `  ${label.padEnd(28)} ${ms.toFixed(0)} ms`).join('\n'))
     expect(workspace.getCreationDraft(fixture.novel.id)).toBeTruthy()
+    // 第一次打开只新建一份没确认的草稿，审校依据不变，不用把全书算两遍（以前约 2.5 秒）。
+    expect(first.ms).toBeLessThan(1000)
   }, 120_000)
 })

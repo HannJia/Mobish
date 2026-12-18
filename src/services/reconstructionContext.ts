@@ -41,6 +41,11 @@ function buildEvidence(chapters: Chapter[], chapterIndex: number, limitCount: nu
     }))
 }
 
+export function contextArcs(novel: Novel) {
+  const active = (novel.storyArcs || []).filter(arc => arc.status === 'active' || arc.status === 'paused')
+  return { active, planned: active.slice(0, 8) }
+}
+
 export function buildReconstructionContextPack(
   novel: Novel,
   chapter?: Chapter,
@@ -61,7 +66,7 @@ export function buildReconstructionContextPack(
     .filter(event => event.chapterIndex < chapterIndex && event.status !== 'abandoned')
     .sort((a, b) => (b.updatedAt || b.timestamp).localeCompare(a.updatedAt || a.timestamp))
     .slice(0, 10)
-  const activeArcs = (novel.storyArcs || []).filter(arc => arc.status === 'active' || arc.status === 'paused')
+  const { active: activeArcs, planned } = contextArcs(novel)
   const openForeshadowing = (novel.eventLog || [])
     .filter(event => event.type === '伏笔' && event.chapterIndex < chapterIndex && event.status !== 'resolved' && event.status !== 'abandoned' && event.status !== 'unverified')
   const hardRules = [
@@ -77,7 +82,7 @@ export function buildReconstructionContextPack(
     formatApprovedPlanning(options.creationDraft, chapterIndex, novel),
     currentVolume ? '当前卷：' + currentVolume.title + '；目标：' + (currentVolume.summary || '未填写') + '；转折：' + (currentVolume.keyTurningPoints || '未填写') : '',
     ...(!options.creationDraft ? currentPlans.map(plan => '章节计划：' + plan.title + '；目标：' + plan.objective + '；' + (plan.summary || '')) : []),
-    ...activeArcs.slice(0, 8).map(arc => '剧情线：' + arc.title + '（' + arc.status + '）' + (arc.description ? '；' + arc.description : '') + '；' + formatArcDesign(arc)
+    ...planned.map(arc => '剧情线：' + arc.title + '（' + arc.status + '）' + (arc.description ? '；' + arc.description : '') + '；' + formatArcDesign(arc)
       + [...arc.nodes].sort((left, right) => Math.abs(left.targetChapter - chapterIndex) - Math.abs(right.targetChapter - chapterIndex)).slice(0, 6)
         .map(node => '；里程碑「' + node.title + '」：' + node.status + '，预计第' + (node.targetChapter + 1) + '章'
         + (node.status === 'completed' && node.actualChapter !== undefined ? '，确认发生于第' + (node.actualChapter + 1) + '章' : '')

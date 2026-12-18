@@ -1,6 +1,10 @@
 import type { Chapter, Novel } from '@/types/novel'
 
-interface ReviewInvalidationScope { requests: string[][]; retainedStatuses: Map<string, { content: string; status: Chapter['status'] }> }
+interface ReviewInvalidationScope {
+  requests: string[][]
+  retainedStatuses: Map<string, { content: string; status: Chapter['status'] }>
+  originalBodies?: Map<string, string>
+}
 const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
 const scopes = new WeakMap<Novel, ReviewInvalidationScope>()
 
@@ -36,6 +40,12 @@ export function retainChapterStatus(novel: Novel, chapter: Chapter) {
   if (FINISHED_STATUSES.includes(chapter.status) && chapter.content.trim()) {
     scopes.get(novel)?.retainedStatuses.set(chapter.id, { content: chapter.content, status: chapter.status })
   }
+}
+
+/** Only for standalone replace/undo. Keep references to the original strings, not chapter snapshots. */
+export function captureReplacementBodies(novel: Novel) {
+  const scope = scopes.get(novel)
+  if (scope && !scope.originalBodies) scope.originalBodies = new Map(novel.chapters.map(row => [row.id, row.content]))
 }
 
 /** Open the private per-novel registration scope used by the transaction coordinator. */

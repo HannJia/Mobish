@@ -10,6 +10,7 @@ import { orderKnowledgeSources } from './knowledgeSelection'
 import { splitReviewChunks } from './chapterReviewCheckpoint'
 import { materializeReviewContexts } from './reviewContextPlan'
 import { createProjectionScope, getActiveProjectionScope, withProjectionScope } from './effectiveStory'
+import { reviewCreationDraft } from './reconstructionPlanning'
 
 export interface ChapterReviewSources {
   knowledge?: KnowledgeBase[]
@@ -22,8 +23,9 @@ export interface ChapterReviewSources {
 export function projectChapterReview(novel: Novel, chapter: Chapter, sources: ChapterReviewSources = {}) {
   return withProjectionScope(getActiveProjectionScope() ?? createProjectionScope(), () => {
     const knowledge = orderKnowledgeSources(sources.knowledge || [])
+    const creationDraft = reviewCreationDraft(sources.creationDraft)
     const build = (text: string) => buildReviewContext(novel, chapter, text, undefined, undefined,
-      sources.creationDraft, sources.canonMutations, sources.storyMemories, knowledge)
+      creationDraft, sources.canonMutations, sources.storyMemories, knowledge)
     const localBlock = buildLocalConsistencyReviewBlock(chapter.content)
     const alerts = scanContinuity(novel, chapter, chapter.content)
     // Empty/oversized chapters still need an editing baseline; no request is allowed for them.

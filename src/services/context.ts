@@ -6,7 +6,7 @@ import { formatStoryMemoryContext, storyMemorySignature } from './storyMemory'
 import { withCurrentStoryEntities, formatEntitySourceWarnings } from './effectiveStory'
 // 上下文窗口管理 — 组装 AI 生成时的上下文信息
 
-import type { Novel, Chapter, Character, EventLogEntry } from '@/types/novel'
+import type { Novel, Chapter, Character, EventLogEntry, StoryArc } from '@/types/novel'
 import type { EmbeddingConfig } from '@/stores/config'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { KnowledgeBase } from '@/types/knowledge'
@@ -20,7 +20,7 @@ import { buildBoundKnowledgeSignature } from '@/services/knowledgeContext'
 import { projectStoryTime, projectStoryTimeTimeline } from './storyTime'
 import { chapterLabel, chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { equipmentSnapshot, formatEquipmentTotals } from '@/services/dataPanelEquipment'
-import { buildReconstructionContextPack, formatReconstructionContextPack } from '@/services/reconstructionContext'
+import { buildReconstructionContextPack, contextArcs, formatReconstructionContextPack } from '@/services/reconstructionContext'
 import type { CanonMutationRecord, ContextPack, CreationDraft } from '@/types/reconstruction'
 import { formatApprovedPlanning, getApprovedPlanning } from './reconstructionPlanning'
 import { formatCharacterStateContext } from './reconstructionCharacterState'
@@ -213,10 +213,17 @@ function buildVolumeContext(novel: Novel, currentChapter: Chapter, budget: Conte
   return limitText(`\n\n【当前卷规划（预期走向，不能作为已发生事实）：${currentVolume.title}】\n主题：${currentVolume.theme}\n剧情概要：${currentVolume.summary}`, budget.volume)
 }
 
-function buildStoryArcContext(novel: Novel, currentChapter: Chapter, budget: ContextBudget): string {
-  const arcs = (novel.storyArcs || [])
-    .filter(arc => arc.status === 'active' || arc.status === 'paused')
+function orderedArcs(novel: Novel) {
+  return contextArcs(novel).active
     .sort((a, b) => b.importance - a.importance || a.createdAt.localeCompare(b.createdAt))
+}
+
+function arcIntroduction(arc: StoryArc) {
+  return `• [${arc.type}/${arc.status}/重要度${arc.importance}] ${arc.title}：${arc.description || '暂无描述'}；${formatArcDesign(arc)}`
+}
+
+function buildStoryArcContext(novel: Novel, currentChapter: Chapter, budget: ContextBudget): string {
+  const arcs = orderedArcs(novel)
   if (arcs.length === 0) return ''
 
   const lines = arcs.map(arc => {
@@ -229,9 +236,35 @@ function buildStoryArcContext(novel: Novel, currentChapter: Chapter, budget: Con
       : ''
     const paused = arc.status === 'paused' && arc.reactivateAt ? `；恢复条件：${arc.reactivateAt}` : ''
     const prerequisites = nextNode?.prerequisiteNodeIds?.length ? '；前置节点 ID：' + nextNode.prerequisiteNodeIds.join('、') : ''
-    return `• [${arc.type}/${arc.status}/重要度${arc.importance}] ${arc.title}：${arc.description || '暂无描述'}；${formatArcDesign(arc)}${next}${paused}${prerequisites}`
+    return arcIntroduction(arc) + next + paused + prerequisites
   })
   return limitText(`\n\n【当前故事弧线（按节奏推进，不要提前完成远期节点）】\n${lines.join('\n')}`, budget.storyArcs)
+}
+
+function upcomingEvents(novel: Novel) {
+  return (novel.eventLog || [])
+    .filter(event => !isActiveGlobalPlan(event) && event.status !== 'resolved' && event.status !== 'abandoned' && event.status !== 'unverified' && event.targetChapter !== undefined)
+    .sort((a, b) => (a.targetChapter || 0) - (b.targetChapter || 0) || (b.importance || 3) - (a.importance || 3))
+    .slice(0, 6)
+}
+
+/** Only for chapter-number remaps with unversioned entities. Even chapter one can
+ * see upcoming events, the context pack's milestones and high-priority arcs. */
+export function reviewLookaheadChanged(before: Novel, after: Novel, movedArcs: ReadonlySet<string>) {
+  const old = upcomingEvents(before), next = upcomingEvents(after)
+  if (old.length !== next.length || old.some((event, i) => event.id !== next[i].id
+    || event.chapterIndex !== next[i].chapterIndex || event.targetChapter !== next[i].targetChapter)) return true
+  if (!movedArcs.size) return false
+  if (contextArcs(before).planned.some(arc => movedArcs.has(arc.id))) return true
+  // Introductions alone are a lower bound: chapter-specific node text can
+  // only push the remaining lines further beyond limitText's cut-off.
+  let remaining = getContextBudget().storyArcs
+  for (const arc of orderedArcs(before)) {
+    if (movedArcs.has(arc.id)) return true
+    remaining -= arcIntroduction(arc).length
+    if (remaining <= 0) break
+  }
+  return false
 }
 
 function buildTimelineContext(novel: Novel, currentChapter: Chapter, budget: ContextBudget): string {
@@ -240,10 +273,7 @@ function buildTimelineContext(novel: Novel, currentChapter: Chapter, budget: Con
     .filter(event => event.chapterIndex < chapterIndex && !isActiveGlobalPlan(event))
     .sort((a, b) => b.chapterIndex - a.chapterIndex)
     .slice(0, 5)
-  const upcoming = (novel.eventLog || [])
-    .filter(event => !isActiveGlobalPlan(event) && event.status !== 'resolved' && event.status !== 'abandoned' && event.status !== 'unverified' && event.targetChapter !== undefined)
-    .sort((a, b) => (a.targetChapter || 0) - (b.targetChapter || 0) || (b.importance || 3) - (a.importance || 3))
-    .slice(0, 6)
+  const upcoming = upcomingEvents(novel)
   const entries = [...recent, ...upcoming.filter(item => !recent.some(event => event.id === item.id))]
   if (entries.length === 0) return ''
 
@@ -300,7 +330,8 @@ export function buildWritingContext(
   const cacheKey = JSON.stringify([novel.id, currentChapter.id, contextWindow || 8000, rawTitle])
   const sourceSignature = buildContextSignature(novel, currentChapter, storyMemories, canonMutations, knowledge)
   const approved = getApprovedPlanning(creationDraft, currentChapter.chapterIndex, novel)
-  const signature = sourceSignature + JSON.stringify(approved) + characterState + sourceWarnings
+  // Whether a draft is passed changes the chapter guidance and plan lines even when nothing is approved yet.
+  const signature = sourceSignature + JSON.stringify(approved) + (creationDraft ? '|draft' : '') + characterState + sourceWarnings
   const cached = contextCache.get(cacheKey)
   if (cached?.signature === signature) return cached.context
 

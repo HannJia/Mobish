@@ -47,6 +47,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  compositionstart: []
+  compositionend: []
   selection: [info: SelectionInfo]
   scroll: []
   markClick: [id: string]
@@ -117,6 +119,9 @@ function insertPlain(view: EditorView, text: string): boolean {
 
 let pendingMarks: EditorMark[] | null = null
 let lastEmitted = props.modelValue
+let compositionActive = false
+let compositionTimer: ReturnType<typeof setTimeout> | undefined
+let blurCompositionTimer: ReturnType<typeof setTimeout> | undefined
 let documentReady = false
 let lastSelectionOffsets = { start: 0, end: 0 }
 let caretAnchorFrame = 0
@@ -156,7 +161,31 @@ const editor = useEditor({
       return false
     },
     handleDOMEvents: {
-      compositionend: () => { setTimeout(flushMarks); return false },
+      compositionstart: view => {
+        clearTimeout(blurCompositionTimer)
+        blurCompositionTimer = undefined
+        // A new composition may begin before ProseMirror's delayed
+        // endComposition timer from the previous one runs. Finish the previous
+        // confirmed DOM first so the two IME buffers cannot be mixed.
+        if (compositionActive) {
+          if (view.composing) return false
+          finishComposition(view)
+        }
+        compositionActive = true
+        emit('compositionstart')
+        return false
+      },
+      compositionend: view => {
+        if (!compositionActive) return false
+        clearCompositionTimers()
+        // ProseMirror flushes the DOM observer in a microtask and runs its
+        // delayed endComposition after 20ms. Read the final document after both.
+        compositionTimer = setTimeout(() => {
+          compositionTimer = undefined
+          finishComposition(view)
+        }, 25)
+        return false
+      },
     },
   },
   onCreate({ editor: ed }) {
@@ -165,20 +194,42 @@ const editor = useEditor({
     emit('ready')
   },
   onUpdate({ editor: ed }) {
-    const text = docToPlainText(ed.state.doc)
-    if (text === lastEmitted) return
-    lastEmitted = text
-    emit('update:modelValue', text)
-    emit('layout')
-    keepCaretAtReadingLine()
+    if (compositionActive || ed.view.composing) return
+    emitCurrentText(ed.view)
   },
   onSelectionUpdate() { emitSelection() },
-  onBlur() { emit('blur') },
+  onBlur() {
+    const view = editor.value?.view
+    if (view && compositionActive) {
+      if (!view.composing) {
+        finishComposition(view)
+      } else {
+        // Some IMEs deliver compositionend after blur.
+        clearTimeout(blurCompositionTimer)
+        blurCompositionTimer = setTimeout(() => {
+          blurCompositionTimer = undefined
+          if (!compositionActive || view.hasFocus()) return
+          endCompositionInternally(view)
+          restoreConfirmedText(view)
+          compositionActive = false
+          emit('compositionend')
+          flushMarks()
+        }, 50)
+      }
+    }
+    emit('blur')
+  },
 })
 
 /** 整体替换文档并清空撤销栈（切章、接受候选、恢复版本）。 */
 function replaceDocument(text: string, view = editor.value?.view) {
   if (!view) return
+  clearCompositionTimers()
+  endCompositionInternally(view)
+  if (compositionActive) {
+    compositionActive = false
+    emit('compositionend')
+  }
   const doc = plainTextToDoc(view.state.schema, text)
   const state = EditorState.create({ doc, plugins: view.state.plugins })
   view.updateState(state)
@@ -191,13 +242,77 @@ function replaceDocument(text: string, view = editor.value?.view) {
 function replaceText(text: string) {
   const view = editor.value?.view
   if (!view) return
+  if (compositionActive) {
+    clearCompositionTimers()
+    const wasComposing = view.composing
+    endCompositionInternally(view)
+    if (wasComposing) restoreConfirmedText(view)
+    compositionActive = false
+    emit('compositionend')
+  }
   view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, plainTextToDoc(view.state.schema, text).content))
+  flushMarks()
+}
+
+function emitCurrentText(view: EditorView) {
+  const text = docToPlainText(view.state.doc)
+  if (text === lastEmitted) return
+  lastEmitted = text
+  emit('update:modelValue', text)
+  emit('layout')
+  keepCaretAtReadingLine()
+}
+
+type InternalCompositionView = EditorView & {
+  domObserver?: { forceFlush?: () => void }
+  input?: { composing?: boolean; compositionEndedAt?: number; compositionNodes?: Array<{ markParentsDirty?: () => void }> }
+}
+
+function endCompositionInternally(view: EditorView) {
+  const internal = view as InternalCompositionView
+  try { internal.domObserver?.forceFlush?.() } catch { /* Ignore a DOM observer turn that is already being flushed. */ }
+  if (internal.composing && internal.input) {
+    internal.input.composing = false
+    internal.input.compositionEndedAt = Date.now()
+    while (internal.input.compositionNodes?.length) internal.input.compositionNodes.pop()?.markParentsDirty?.()
+  }
+}
+
+function clearCompositionTimers() {
+  clearTimeout(compositionTimer)
+  clearTimeout(blurCompositionTimer)
+  compositionTimer = undefined
+  blurCompositionTimer = undefined
+}
+
+function restoreConfirmedText(view: EditorView) {
+  const { doc, schema, tr } = view.state
+  if (docToPlainText(doc) === lastEmitted) return
+  const confirmed = plainTextToDoc(schema, lastEmitted)
+  // Keep undo steps for unchanged text mappable. A whole-document replacement
+  // can drop those steps even with addToHistory disabled.
+  const start = doc.content.findDiffStart(confirmed.content)!
+  const end = doc.content.findDiffEnd(confirmed.content)!
+  const overlap = Math.max(0, start - Math.min(end.a, end.b))
+  view.dispatch(tr.replace(start, end.a + overlap, confirmed.slice(start, end.b + overlap)).setMeta('addToHistory', false))
+}
+
+function finishComposition(view: EditorView) {
+  if (!compositionActive || view.composing) return
+  clearCompositionTimers()
+  // Force the DOM observer and ProseMirror's delayed composition cleanup before
+  // reading the final confirmed document.
+  endCompositionInternally(view)
+  emitCurrentText(view)
+  compositionActive = false
+  emit('compositionend')
+  flushMarks()
 }
 
 function flushMarks() {
   const view = editor.value?.view
   if (!view || !pendingMarks) return
-  if (view.composing) return
+  if (compositionActive || view.composing) return
   const marks = pendingMarks
   pendingMarks = null
   view.dispatch(view.state.tr.setMeta(markKey, marks).setMeta('addToHistory', false))
@@ -252,7 +367,7 @@ function emitSelection() {
 /** Keep programmatic or native DOM selections in sync with ProseMirror. */
 function syncDomSelection() {
   const view = editor.value?.view, selection = window.getSelection()
-  if (!view || !selection?.rangeCount || !selection.anchorNode || !selection.focusNode
+  if (!view || compositionActive || view.composing || !selection?.rangeCount || !selection.anchorNode || !selection.focusNode
     || !view.dom.contains(selection.anchorNode) || !view.dom.contains(selection.focusNode)) return
   try {
     const anchor = view.posAtDOM(selection.anchorNode, selection.anchorOffset)
@@ -330,6 +445,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('selectionchange', syncDomSelection)
   cancelAnimationFrame(caretAnchorFrame)
+  clearCompositionTimers()
+  compositionActive = false
   viewportObserver?.disconnect()
   editor.value?.destroy()
 })

@@ -102,6 +102,92 @@ describe('chapter restore domain boundary', () => {
     expect(novel.currentWordCount).toBe(original.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0))
   })
 
+  it('distinguishes references to the removed chapter from the following chapter, field by field', () => {
+    const aggregate = fixture(), { novel, workspace } = aggregate
+    const removed = novel.chapters[1].id
+    novel.characters[0].firstAppearChapter = 1
+    novel.characters[1].firstAppearChapter = 2
+    novel.eventLog = [{ id: 'same', title: '来信', description: '', characters: [], type: '主线', timestamp: now,
+      chapterIndex: 1, targetChapter: 2, lastProgressChapterIndex: 1, resolvedChapterIndex: 1 }]
+    novel.storyArcs = [{ id: 'arc', title: '赴港', description: '', type: 'main', importance: 1, status: 'active', reactivateAt: '', characterIds: [],
+      nodes: [{ id: 'same', title: '到港', description: '', targetChapter: 1, actualChapter: 2, status: 'completed', createdAt: now, updatedAt: now }],
+      createdAt: now, updatedAt: now }]
+    novel.chapterPlans = [planFor(1), planFor(2), planFor(3)]
+    novel.chapterPlans[0].outline!.withheldReveals = [{ content: '钥匙', untilChapterNumber: 2 }, { content: '钥匙', untilChapterNumber: 3 }]
+    const before = copy(novel)
+    remove(aggregate, removed)
+    expect(novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 1])
+    expect(novel.chapterPlans[0].outline!.withheldReveals.map(row => row.untilChapterNumber)).toEqual([2, 2])
+    const archived = copy(aggregate)
+    previewChapterRestore(novel, workspace, removed)
+    expect(aggregate).toEqual(archived)
+    expect(restore(aggregate, removed)).toBe(true)
+    for (const key of ['characters', 'eventLog', 'storyArcs', 'chapterPlans'] as const) expect(novel[key]).toEqual(before[key])
+    expect(novel.chapters[1]).not.toHaveProperty('archivedReferences')
+  })
+
+  it('does not claim new, edited or replaced references after deletion', () => {
+    const aggregate = fixture(), { novel } = aggregate
+    const removed = novel.chapters[1].id
+    novel.characters.forEach(row => { row.firstAppearChapter = 1 })
+    novel.chapterPlans = [planFor(1)]
+    novel.chapterPlans[0].outline!.withheldReveals = [{ content: '钥匙', untilChapterNumber: 2 }]
+    remove(aggregate, removed)
+    novel.characters[0].firstAppearChapter = 2
+    novel.characters.reverse()
+    novel.characters.push({ ...novel.characters[0], id: 'new' })
+    novel.chapterPlans[0].outline!.withheldReveals = [{ content: '新的线索', untilChapterNumber: 2 }]
+    restore(aggregate, removed)
+    expect(novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 3, 2])
+    expect(novel.chapterPlans[0].outline!.withheldReveals).toEqual([{ content: '新的线索', untilChapterNumber: 3 }])
+  })
+
+  it('restores decision and pending positions but never resurrects evaluation cursors', () => {
+    const aggregate = fixture(), { novel } = aggregate
+    const removed = novel.chapters[1].id
+    novel.storyClock = { currentDay: 3, label: '第 4 天', lastChapterIndex: 1, updatedAt: now }
+    novel.dataPanels = [{ id: 'panel', name: '资源', category: '资源', fields: [{ id: 'field', name: '数量', value: '1', unit: '', note: '',
+      automationRules: [{ id: 'rule', trigger: 'per_chapter', amount: 1, interval: 1, enabled: true, pendingChapterIndex: 1, lastEvaluatedChapterIndex: 1 }],
+    }], relatedKeywords: [], lastMentionChapterIndex: 1, createdAt: now, updatedAt: now }]
+    novel.dataPanelChanges = [{ id: 'same', itemId: 'panel', fieldId: 'field', itemName: '资源', fieldName: '数量', oldValue: '0', newValue: '1',
+      reason: '合成依据', chapterIndex: 1, status: 'accepted', createdAt: now }]
+    novel.storyStateProposals = [{ id: 'same', targetId: 'plan', targetTitle: '计划', targetType: 'chapter_plan', field: 'status', oldValue: 'active',
+      newValue: 'completed', reason: '', evidence: '', chapterIndex: 1, status: 'pending', source: 'ai', createdAt: now, updatedAt: now }]
+    remove(aggregate, removed)
+    restore(aggregate, removed)
+    expect(novel.dataPanels[0].lastMentionChapterIndex).toBe(1)
+    expect(novel.dataPanels[0].fields[0].automationRules![0]).toMatchObject({ pendingChapterIndex: 1, lastEvaluatedChapterIndex: 0 })
+    expect(novel.storyClock.lastChapterIndex).toBe(0)
+    expect(novel.dataPanelChanges[0].chapterIndex).toBe(1)
+    expect(novel.storyStateProposals[0].chapterIndex).toBe(1)
+  })
+
+  it('falls back to ordinary insertion for legacy archives and changed neighbours', () => {
+    for (const legacy of [true, false]) {
+      const aggregate = fixture(), { novel } = aggregate
+      const [, b, c] = novel.chapters
+      novel.characters[0].firstAppearChapter = 1
+      remove(aggregate, b.id)
+      if (legacy) delete novel.archivedChapters![0].archivedReferences
+      else remove(aggregate, c.id)
+      if (!legacy) expect(previewChapterRestore(novel, aggregate.workspace, b.id).reviewItems).toContainEqual(expect.stringContaining('请核对'))
+      restore(aggregate, b.id)
+      expect(novel.characters[0].firstAppearChapter).toBe(2)
+    }
+  })
+
+  it('unwinds adjacent deletions in reverse order without losing the original references', () => {
+    const aggregate = fixture(), { novel } = aggregate
+    const [, b, c] = novel.chapters
+    novel.characters[0].firstAppearChapter = 1
+    novel.characters[1].firstAppearChapter = 2
+    remove(aggregate, b.id)
+    remove(aggregate, c.id)
+    restore(aggregate, c.id)
+    restore(aggregate, b.id)
+    expect(novel.characters.map(row => row.firstAppearChapter)).toEqual([1, 2])
+  })
+
   it('restores a tail chapter against its untouched outline', () => {
     const aggregate = fixture(), { novel, workspace } = aggregate
     const tail = novel.chapters[3]

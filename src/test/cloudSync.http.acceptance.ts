@@ -119,7 +119,11 @@ function installLoopbackFetch(): void {
     const requestHeaders = new Headers(input instanceof Request ? input.headers : init.headers)
     const headers: Record<string, string> = {}
     requestHeaders.forEach((value, key) => { headers[key] = value })
-    const body = typeof init.body === 'string' ? init.body : undefined
+    // Knowledge uploads send raw bytes. Dropping the ArrayBuffer sends an empty PUT.
+    const body = init.body instanceof ArrayBuffer ? new Uint8Array(init.body) : init.body ?? undefined
+    if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array)) {
+      throw new Error('unsupported loopback request body')
+    }
     return new Promise((resolve, reject) => {
       const request = httpsRequest(requestUrl, {
         method: init.method || (body === undefined ? 'GET' : 'POST'),
@@ -260,9 +264,15 @@ async function createClient(id: string, project: ProjectBackup): Promise<Client>
     await sync.initialize()
     sync.endpoint = endpoint
     await sync.authenticate('login', account.username, account.password)
-    await sync.setEnabled(true)
-    if (sync.pendingUploads.length) await sync.approveUploads(sync.pendingUploads.map(item => item.key))
-    sync.dispose()
+    try {
+      await sync.setEnabled(true)
+      if (sync.pendingUploads.length) await sync.approveUploads(sync.pendingUploads.map(item => item.key))
+      // The first sync can enqueue a library. Don't dispose the queue until its follow-up sync finishes.
+      if (sync.restoringLibraries.length) await vi.waitFor(() => {
+        expect(sync.restoringLibraries).toHaveLength(0)
+        expect(sync.busy).toBe(false)
+      }, { timeout: 10_000 })
+    } finally { sync.dispose() }
     return { id, pinia, sync }
   })
 }
