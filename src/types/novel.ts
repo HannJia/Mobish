@@ -7,6 +7,7 @@ import type { EntityProvenance } from './entityProvenance'
 import type { StoryTimeOrigin, StoryTimeRecord, StoryTimePointSource } from './storyTime'
 import type { StructuredChapterPlan } from './reconstruction'
 import type { KnowledgeVisibility } from './knowledge'
+import type { CoverTextLayout } from './image'
 
 // 小说分类类型
 export interface Genre {
@@ -563,6 +564,8 @@ export interface Novel {
   writingMode?: 'manual' | 'ai'
   /** 作者手动选择的内置封面；缺省按作品类型自动匹配。只影响界面显示。 */
   coverId?: string
+  coverAssetId?: string
+  coverLayout?: CoverTextLayout
   chapterLengthPolicy?: ChapterLengthPolicy // 缺省沿用默认篇幅，不更改既有字数统计
   settings: NovelSettings
   outline: string           // 总大纲内容（Markdown）

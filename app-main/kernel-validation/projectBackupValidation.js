@@ -336,7 +336,9 @@ const book = object({
                 || binding.ownExamples?.some(example => example.length > 300))
                 throw new Error('文风档案绑定内容超出范围。');
         }) }),
-    writingMode: optional(oneOf('manual', 'ai')), coverId: optional(text), chatWebSearchEnabled: optional(boolean), storyClock: optional(object({
+    writingMode: optional(oneOf('manual', 'ai')), coverId: optional(text), coverAssetId: optional(id),
+    coverLayout: optional(object({ authorText: optional(text), font: oneOf('serif', 'sans', 'kai'), position: oneOf('top', 'center', 'bottom'), align: oneOf('left', 'center', 'right'), titleScale: optional((value, path) => { number(value, path); if (value < 0.1 || value > 10)
+            fail(path); }) })), chatWebSearchEnabled: optional(boolean), storyClock: optional(object({
         currentDay: number, label: text, lastChapterIndex: optional(number), updatedAt: date,
         origin: optional(storyTimeOrigin), pendingOriginLabel: optional(text), history: optional(list(storyTimeRecord, 100000)), confirmationSequence: optional(integer),
     })), settings,

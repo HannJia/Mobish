@@ -3,6 +3,7 @@
 import type { Novel } from '@/types/novel'
 import { docxBlocks } from './exportDocx'
 import { cleanNovelForExport } from './invisibleChars'
+import { isSafeCoverDataUrl, resolveBookCoverForExport } from './coverCanvas'
 
 const escapeHtml = (text: string) => text.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]!)
 
@@ -18,13 +19,15 @@ h1.cover { margin-top: 28%; }
 h2 { margin: 0 0 18pt; font-size: 16pt; text-align: center; break-after: avoid; }
 h2:not(.page) { margin-top: 24pt; }
 h3 { margin: 12pt 0 6pt; font-size: 13pt; break-after: avoid; }
-.page { break-before: page; }`
+.page { break-before: page; }
+.cover-page { height: 94vh; max-height: 245mm; box-sizing: border-box; display: flex; align-items: center; justify-content: center; break-after: page; }
+.cover-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }`
 
 /**
  * 排好版的完整 HTML 文档；书名进 h1，简介、总纲和各章进 h2，总纲里的小标题进 h3，PDF 书签按这三级生成。
  * 含总纲时书名单独成页；只导出正文时书名紧接第一章。
  */
-export function pdfHtml(novel: Novel, options: { bodyOnly?: boolean } = {}): string {
+export function pdfHtml(novel: Novel, options: { bodyOnly?: boolean; coverDataUrl?: string } = {}): string {
   let firstSection = !options.bodyOnly
   const body = docxBlocks(novel, options).map(block => {
     const text = escapeHtml(block.text)
@@ -36,7 +39,10 @@ export function pdfHtml(novel: Novel, options: { bodyOnly?: boolean } = {}): str
     if (block.style === 'Heading2') return `<h3>${text}</h3>`
     return `<p>${text}</p>`
   }).join('\n')
-  return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(novel.title)}</title><style>${STYLE}</style></head><body>\n${body}\n</body></html>`
+  const cover = !options.bodyOnly && options.coverDataUrl && isSafeCoverDataUrl(options.coverDataUrl)
+    ? `<section class="cover-page"><img class="cover-img" src="${options.coverDataUrl}" alt="作品封面" /></section>\n`
+    : ''
+  return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(novel.title)}</title><style>${STYLE}</style></head><body>\n${cover}${body}\n</body></html>`
 }
 
 async function printInBrowser(html: string) {
@@ -54,7 +60,11 @@ async function printInBrowser(html: string) {
 /** 返回清理掉的隐形字符数，以及是否改走了打印窗口。 */
 export async function exportToPdf(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): Promise<{ removed: number; viaPrint: boolean }> {
   const { novel, removed } = cleanNovelForExport(sourceNovel)
-  const html = pdfHtml(novel, options)
+  let coverDataUrl: string | undefined
+  if (!options.bodyOnly) {
+    try { coverDataUrl = (await resolveBookCoverForExport(novel, 'image/jpeg'))?.dataUrl } catch { coverDataUrl = undefined }
+  }
+  const html = pdfHtml(novel, { ...options, coverDataUrl })
   const render = window.electronAPI?.exportPdf
   if (!render) { await printInBrowser(html); return { removed, viaPrint: true } }
   const bytes = await render(html)

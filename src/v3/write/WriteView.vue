@@ -385,7 +385,7 @@
       <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button>
       <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen">按技能改写</button><i />
       <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionDirections()">接下来怎么写</button>
-      <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button>
+      <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button><button type="button" @click="imageStudioOpen = true">生成配图</button>
       <GuideBeacon :visible="writeBeacons.includes('write.selection')" beacon-id="write.selection" />
     </template>
     <button type="button" @click="openSampleStyle">提炼写法</button>
@@ -430,6 +430,7 @@
   </div>
   <div v-if="sealVisible" class="seal-overlay" role="status" aria-live="polite"><div class="chapter-seal">定稿</div><span>本章已通过定稿检查</span></div>
   <div v-if="session.saveError.value || ai.error.value" class="write-toast" role="alert">{{ [session.saveError.value, ai.error.value].filter(Boolean).join('；') }}<button type="button" class="m-btn xs" @click="clearErrors">知道了</button></div>
+  <ImageStudioModal v-if="session.novel.value && session.chapter.value" v-model:show="imageStudioOpen" :novel-id="novelId" target-kind="scene" :target-id="`${chapterId}-${selection.start}-${selection.end}`" :chapter-id="chapterId" :source-label="session.chapter.value.title" :excerpt="selectedText" :draft-context="{ targetKind: 'scene', novel: session.novel.value, chapter: session.chapter.value, selectedText }" />
 </template>
 
 <script setup lang="ts">
@@ -438,6 +439,7 @@ import { errorText } from '@/services/userFacingError'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Icon from '../components/V3Icon.vue'
+import ImageStudioModal from '../components/ImageStudioModal.vue'
 import GuideBeacon from '../components/GuideBeacon.vue'
 import { useOnboardingStore } from '@/stores/onboarding'
 import type { GuideBeaconId } from '@/services/onboardingGuide'
@@ -514,6 +516,7 @@ const styleSample = ref<{ novelId: string; text: string; previousRules: string }
 watch([novelId, chapterId], () => { styleSample.value = undefined })
 const paper = ref<HTMLElement>(), editorHost = ref<HTMLElement>()
 const sideOpen = ref(window.innerWidth > 800), deskOpen = ref(window.innerWidth > 1120), focused = ref(false)
+const imageStudioOpen = ref(false)
 const closedGroups = ref(new Set<string>()), selectedSceneId = ref(''), modeInfoOpen = ref(false)
 type TypographySetting = 'fontSize' | 'paragraphSpacing' | 'letterSpacing'
 const typographyKey = 'mojian-v3-writing-typography'

@@ -2,11 +2,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNovelStore } from '@/stores/novel'
-import { exportToTXT, exportToWordHtml, exportToEpub, exportInspirationArchive } from './export'
+import { buildEpub, exportToTXT, exportToWordHtml, exportToEpub, exportInspirationArchive } from './export'
+import type { ExportCoverImage } from './coverCanvas'
 import JSZip from 'jszip'
 
 afterEach(() => vi.restoreAllMocks())
+const epubCoverNovel = { title: '封面书', synopsis: '', outline: '', chapters: [{ chapterIndex: 0, title: '开篇', content: '正文' }] } as any
 describe('reader-facing exports', () => {
+  it('puts an optional cover on the first EPUB spine page', async () => {
+    const cover: ExportCoverImage = { bytes: new Uint8Array([1, 2, 3]), mime: 'image/png', width: 600, height: 900, dataUrl: 'data:image/png;base64,AQID' }
+    const result = await buildEpub(epubCoverNovel, { cover })
+    const zip = await JSZip.loadAsync(await result.blob.arrayBuffer())
+    expect(zip.file('OEBPS/images/cover.png')).not.toBeNull()
+    expect(zip.file('OEBPS/cover.xhtml')).not.toBeNull()
+    const opf = await zip.file('OEBPS/content.opf')!.async('text')
+    expect(opf).toContain('<meta name="cover" content="cover-image"/>')
+    expect(opf).toContain('properties="cover-image"')
+    expect(opf).toContain('<itemref idref="cover"/>')
+  })
+
   it('exports the complete inspiration archive and source URLs without assistant chat or manuscript', async () => {
     setActivePinia(createPinia())
     const store = useNovelStore()

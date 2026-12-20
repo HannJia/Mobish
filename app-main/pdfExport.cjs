@@ -13,12 +13,19 @@ function isExportFile(url, file) {
   try { return path.resolve(fileURLToPath(url)) === path.resolve(file) } catch { return false }
 }
 
+const SAFE_COVER_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
+
+/** 只放行临时书稿 HTML 和安全的内嵌封面图片。 */
+function isAllowedPdfRequest(url, file) {
+  return typeof url === 'string' && (isExportFile(url, file) || SAFE_COVER_DATA_URL.test(url))
+}
+
 function createPdfRenderer({ BrowserWindow, session, fs, tempDir }) {
   return async function renderPdf(html) {
     if (typeof html !== 'string' || !html.startsWith('<!DOCTYPE html>') || Buffer.byteLength(html) > MAX_HTML_BYTES) throw new Error('无效的导出内容')
     const file = path.join(tempDir, `mobish-pdf-${crypto.randomUUID()}.html`)
     const partition = `pdf-export-${crypto.randomUUID()}`
-    session.fromPartition(partition).webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isExportFile(details.url, file) }))
+    session.fromPartition(partition).webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedPdfRequest(details.url, file) }))
     await fs.promises.writeFile(file, html, 'utf8')
     const win = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, partition } })
     try {
@@ -37,4 +44,4 @@ function createPdfRenderer({ BrowserWindow, session, fs, tempDir }) {
   }
 }
 
-module.exports = { createPdfRenderer, isExportFile }
+module.exports = { createPdfRenderer, isExportFile, isAllowedPdfRequest }

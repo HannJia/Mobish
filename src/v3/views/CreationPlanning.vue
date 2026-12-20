@@ -1,5 +1,6 @@
 <template>
   <section v-if="novel" class="creation-planning">
+    <CreationUpstreamReminder :novel-id="novel.id" stage="volume-outline" @navigate="navigateUpstream" />
     <template v-if="!ready || editing">
       <div class="planning-main">
         <VolumeOutline ref="volumePlannerRef" compact :chapter-plan-confirmed="ready"
@@ -149,6 +150,8 @@ import VolumeOutline, { type VolumePlannerSummaryState } from '@/v3/planning/Vol
 import V3Icon from '../components/V3Icon.vue'
 import type { Chapter } from '@/types/novel'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
+import CreationUpstreamReminder from '@/v3/create/CreationUpstreamReminder.vue'
+import type { CreationUpstreamKey } from '@/services/creationUpstreamChecks'
 
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
 const novel = computed(() => novels.getNovel(String(route.params.novelId)))
@@ -175,6 +178,14 @@ const creationDraft = computed(() => novel.value ? workspace.getCreationDraft(no
 const openingSeeds = computed(() => novel.value && creationDraft.value ? buildOpeningCanonSeedPreview(novel.value, creationDraft.value) : [])
 const selectableSeedCount = computed(() => openingSeeds.value.filter(item => !item.alreadyExists).length)
 const selectedSeedIds = ref<string[]>([])
+
+function navigateUpstream(key: CreationUpstreamKey) {
+  if (key === 'outline') {
+    void router.push({ path: '/generate/' + novel.value?.id, query: { edit: 'direction', upstream: 'outline' } })
+  } else {
+    void router.push({ path: '/generate/' + novel.value?.id, query: { edit: 'direction', upstream: key } })
+  }
+}
 
 const CN_DIGITS = '零一二三四五六七八九'
 function cnNum(n: number): string {

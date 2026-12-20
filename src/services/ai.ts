@@ -364,7 +364,7 @@ export async function listAvailableModels(
   const request = mergeSignals(signal, 30_000)
   try {
     request.signal.throwIfAborted()
-    const protocol = model.kind === 'embedding' ? 'chat-completions' : resolveAiProtocol(model)
+    const protocol = model.kind === 'embedding' || model.kind === 'image' ? 'chat-completions' : resolveAiProtocol(model)
     const headers = aiHeaders(protocol, model.apiKey.trim())
     delete headers['Content-Type']
     const response = await fetch(`${baseUrl}/models`, {

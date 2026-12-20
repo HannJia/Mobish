@@ -17,6 +17,8 @@ const { createProjectKernelHandler, validateBackup } = require('./projectKernelR
 const { approveWindowUnload } = require('./windowClose.cjs')
 const { createClipboardWriter } = require('./clipboard.cjs')
 const { createWebSearchProxy } = require('./webSearchProxy.cjs')
+const { createImageFetcher } = require('./imageFetch.cjs')
+const { createImageAssets } = require('./imageAssets.cjs')
 const { createPdfRenderer } = require('./pdfExport.cjs')
 const { macMenuTemplate } = require('./macMenu.cjs')
 const { createMcpService, loadMcpSdk } = require('./mcpService.cjs')
@@ -1138,6 +1140,7 @@ ipcMain.handle('config:decrypt', async (event, value) => {
 })
 
 const webSearchProxy = createWebSearchProxy((url, init) => net.fetch(url, init))
+const imageFetcher = createImageFetcher({ fetchImpl: (url, init) => net.fetch(url, init) })
 const webSearchRequests = new Map()
 ipcMain.handle('web-search:request', async (event, request, requestId) => {
   assertMainWindowSender(event)
@@ -1155,6 +1158,16 @@ ipcMain.on('web-search:cancel', (event, requestId) => {
     || !isTrustedRendererUrl(event.senderFrame?.url) || typeof requestId !== 'string' || requestId.length !== 36) return
   webSearchRequests.get(`${event.sender.id}:${requestId}`)?.abort()
 })
+
+ipcMain.handle('image:fetch', async (event, rawUrl) => {
+  assertMainWindowSender(event)
+  if (typeof rawUrl !== 'string' || rawUrl.length > 4096) throw new TypeError('图片地址无效')
+  return imageFetcher(rawUrl)
+})
+const imageAssets = createImageAssets({ root: path.join(app.getPath('userData'), 'projects-v3', 'image-assets') })
+for (const [name, method] of Object.entries({ readManifest: 'readManifest', writeManifest: 'writeManifest', deleteManifest: 'deleteManifest', listManifestNovelIds: 'listManifestNovelIds', putBlob: 'putBlob', getBlob: 'getBlob', pruneOrphans: 'pruneOrphans' })) {
+  ipcMain.handle(`image-assets:${name}`, (event, ...args) => { assertMainWindowSender(event); return imageAssets[method](...args) })
+}
 
 ipcMain.handle('config:security-status', async (event) => {
   assertMainWindowSender(event)

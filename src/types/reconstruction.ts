@@ -13,6 +13,15 @@ export type CreationMode = 'author' | 'collaborative' | 'autonomous'
 export type CreationStage = 'contract' | 'skeleton' | 'volume-outline' | 'chapter-outline' | 'scene-outline' | 'ready'
 export type ApprovalState = 'draft' | 'awaiting_approval' | 'approved' | 'rejected'
 
+/** Upstream versions remembered by the creation flow only. This is deliberately separate from review identities. */
+export type CreationUpstreamStage = 'skeleton' | 'outline' | 'volume-outline'
+export interface CreationUpstreamCheck {
+  contract?: string
+  skeleton?: string
+  outline?: string
+  checkedAt: IsoDateTime
+}
+
 export type PlotlineType = 'main' | 'subplot' | 'character' | 'relationship' | 'mystery' | 'world'
 export type PlotlineStatus = 'planned' | 'active' | 'paused' | 'completed' | 'abandoned'
 export type ForeshadowingStatus = 'planted' | 'hinted' | 'advanced' | 'paid_off' | 'abandoned'
@@ -509,6 +518,8 @@ export interface CreationDraft {
     updatedAt: IsoDateTime
   }
   acceptedOutline?: { contentSignature: string; directionSignature: string; confirmedAt: IsoDateTime }
+  /** Optional creation-flow reminders. Never used by manuscript review. */
+  upstreamChecks?: Partial<Record<CreationUpstreamStage, CreationUpstreamCheck>>
   volumes: VolumeOutline[]
   chapterPlans: StructuredChapterPlan[]
   scenePlans: ScenePlan[]

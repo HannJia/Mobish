@@ -70,14 +70,15 @@ export function validatePublicSettings(value: unknown): PublicSettings {
       model.chatSearchProtocol = m.chatSearchProtocol
     }
     if (m.kind !== undefined) {
-      if (!['chat', 'embedding'].includes(m.kind)) throw invalid()
+      if (!['chat', 'embedding', 'image'].includes(m.kind)) throw invalid()
       model.kind = m.kind
     }
     return model
   })
   const embeddingIds = new Set(models.filter(m => m.kind === 'embedding').map(m => m.id))
+  const imageIds = new Set(models.filter(m => m.kind === 'image').map(m => m.id))
   const chatIds = new Set(models.filter(m => (m.kind || 'chat') === 'chat').map(m => m.id))
-  const assignment = object(data.assignments, ['outline', 'writing', 'review', 'chat', 'embedding'])
+  const assignment = object(data.assignments, ['outline', 'writing', 'review', 'chat', 'embedding', 'image'])
   const assignments = {} as ModelAssignments
   for (const task of ['outline', 'writing', 'review', 'chat'] as const) {
     const id = text(assignment[task], 200)
@@ -88,6 +89,11 @@ export function validatePublicSettings(value: unknown): PublicSettings {
     const embId = text(assignment.embedding, 200)
     if (embId && !embeddingIds.has(embId)) throw invalid()
     assignments.embedding = embId
+  }
+  if (assignment.image !== undefined) {
+    const imageId = text(assignment.image, 200)
+    if (imageId && !imageIds.has(imageId)) throw invalid()
+    assignments.image = imageId
   }
   const e = object(data.embedding, ['enabled', 'baseUrl', 'modelName', 'batchSize'])
   const embedding = { enabled: bool(e.enabled), baseUrl: url(e.baseUrl), modelName: text(e.modelName, 200), batchSize: number(e.batchSize, 1, 2048) }
@@ -114,6 +120,7 @@ export function splitConfig(config: PortableConfig, theme: PublicSettings['theme
   })
   const assignments = { ...config.assignments }
   if (!assignments.embedding) delete assignments.embedding
+  if (!assignments.image) delete assignments.image
   const { apiKey: _embeddingSecret, ...embedding } = config.embedding || {}
   const settings = validatePublicSettings({ schema: 1, models, assignments, embedding,
     // 技能的「按需」标记只存在本机，云端沿用旧格式，旧版本才能读。

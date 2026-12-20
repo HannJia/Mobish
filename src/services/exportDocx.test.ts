@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import type { Novel } from '@/types/novel'
 import { buildDocx, docxBlocks, exportToDocx } from './exportDocx'
+import type { ExportCoverImage } from './coverCanvas'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -15,6 +16,18 @@ const novel = {
 } as unknown as Novel
 
 describe('docx export', () => {
+  it('embeds an optional cover image and page break before the manuscript', async () => {
+    const cover: ExportCoverImage = { bytes: new Uint8Array([1, 2, 3]), mime: 'image/jpeg', width: 600, height: 900, dataUrl: 'data:image/jpeg;base64,AQID' }
+    const zip = await JSZip.loadAsync(await (await buildDocx(novel, { cover })).arrayBuffer())
+    expect(zip.file('word/media/cover.jpg')).not.toBeNull()
+    const rels = await zip.file('word/_rels/document.xml.rels')!.async('string')
+    expect(rels).toContain('rId2')
+    const document = await zip.file('word/document.xml')!.async('string')
+    expect(document).toContain('xmlns:pic=')
+    expect(document).toContain('r:embed="rId2"')
+    expect(document).toContain('<w:br w:type="page"/>')
+  })
+
   it('lays out title, outline and chapters without duplicating the chapter number', () => {
     const blocks = docxBlocks(novel)
     expect(blocks.map(block => block.text)).toEqual(['《驿路<春>》', '历史 · 架空', '内容简介', '一个驿卒的故事。', '总大纲', '第一卷', '· 起：入驿',

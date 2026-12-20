@@ -5,6 +5,8 @@
   <div v-else-if="error" class="plan-state error">{{ error }}</div>
   <div v-else-if="!novel" class="plan-state error">作品不存在。</div>
   <div v-else class="plan-page" :class="{ 'is-overview': fullView, 'is-outlines': activeTab === 'outlines' }">
+    <CreationUpstreamReminder v-if="activeTab === 'outline' || activeTab === 'volumes'" :novel-id="novel.id"
+      :stage="activeTab === 'outline' ? 'outline' : 'volume-outline'" @navigate="navigateUpstream" />
     <header v-if="!fullView" class="plan-head"><div><div class="eyebrow">结构 · {{ novel.title }}</div><h1>结构与规划</h1><p>完整规划工作台保留编辑、版本、多方案与草稿恢复。</p></div></header>
     <nav v-if="!fullView" class="plan-tabs" aria-label="规划视图"><button v-for="item in tabs" :key="item.id" type="button" :class="{ on: activeTab === item.id }" :aria-current="activeTab === item.id ? 'page' : undefined" @click="selectTab(item.id)">{{ item.label }}<b v-if="item.count">{{ item.count }}</b></button></nav>
 
@@ -92,7 +94,7 @@
           <details v-if="selectedRow?.chapter?.sceneNotes?.length" class="scene-notes"><summary>场景笔记 · {{ selectedRow.chapter.sceneNotes.length }}（非场景方案）</summary><p v-for="note in selectedRow.chapter.sceneNotes" :key="note.id"><strong>{{ note.title }}</strong><br />{{ note.content }}</p></details>
           <div v-if="selectedRangePlans.length" class="detail-ranges"><h3>覆盖本章的跨章规划</h3><button v-for="plan in selectedRangePlans" :key="plan.id" type="button" @click="openPlanner('plans', plan.id)">第 {{ plan.targetChapterStart + 1 }}–{{ plan.targetChapterEnd + 1 }} 章 · {{ plan.title }}</button></div>
           <div class="detail-principle"><h3><V3Icon name="alert" size="s" />修改规划时</h3><p>保存后会分析对已写章节的影响，结果在工作台查看。</p><button type="button" @click="openPlanner('impacts')">查看影响记录</button></div>
-          <div class="detail-actions"><router-link v-if="selectedRow?.chapter" class="m-btn zhu" :to="'/write/' + novel.id + '/' + selectedRow.chapter.id">打开正文</router-link><button class="m-btn" type="button" @click="editScenes">章纲与场景</button><button v-if="selectedAuthorPlan" class="m-link" type="button" @click="openPlanner('plans', selectedAuthorPlan.id)">编辑章节计划</button></div>
+          <div class="detail-actions"><router-link v-if="selectedRow?.chapter" class="m-btn zhu" :to="'/write/' + novel.id + '/' + selectedRow.chapter.id">打开正文</router-link><button v-if="selectedScene" class="m-btn" type="button" @click="imageStudioOpen = true">生成配图</button><button class="m-btn" type="button" @click="editScenes">章纲与场景</button><button v-if="selectedAuthorPlan" class="m-link" type="button" @click="openPlanner('plans', selectedAuthorPlan.id)">编辑章节计划</button></div>
         </template>
       </aside>
     </section>
@@ -113,6 +115,7 @@
 
     <section v-else-if="activeTab === 'events'" class="event-columns"><article class="m-panel event-panel"><div class="panel-head"><div><h2>事件与伏笔</h2><p>伏笔使用埋设、最近推进、计划回收和实际回收四个节点。</p></div><button class="m-link" type="button" @click="openPlanner('timeline')">编辑事件</button></div><article v-for="event in events" :key="event.id" class="event-row"><div class="event-marker" :class="event.type === '伏笔' ? 'zhu' : ''" /><div><span class="card-kicker">{{ event.type }} · {{ eventStatusLabel(event.status) }}</span><h3>{{ event.title }}</h3><p>{{ event.description }}</p><div class="event-meta"><small>{{ event.chapterIndex < 0 ? '全书规划' : `第${event.chapterIndex + 1}章` }}<span v-if="event.targetChapter !== undefined"> · 计划第{{ event.targetChapter + 1 }}章推进</span></small><button class="m-link" type="button" @click="openPlanner('timeline', event.id)">编辑事件</button></div></div></article><div v-if="!events.length" class="empty"><p>还没有事件记录。</p><button class="m-btn zhu" type="button" @click="openPlanner('timeline')">添加事件</button></div></article><article class="m-panel event-panel"><div class="panel-head"><div><h2>伏笔追踪</h2><p>按真实事件字段显示推进和回收状态。</p></div></div><article v-for="event in foreshadowings" :key="event.id" class="foreshadow-row"><strong>{{ event.title }}</strong><div class="four-points"><span :class="{ on: event.chapterIndex >= 0 && event.status !== 'unverified' }">埋设</span><span :class="{ on: event.lastProgressChapterIndex !== undefined && event.status !== 'unverified' }">最近推进</span><span :class="{ on: event.targetChapter !== undefined }">计划推进/回收</span><span :class="{ on: event.status === 'resolved' && event.resolvedChapterIndex !== undefined }">实际回收</span></div><small>{{ event.hintCount || 0 }} 次提及</small></article><div v-if="!foreshadowings.length" class="empty">还没有伏笔。</div></article></section>
     <section v-else class="planner-workbench"><StoryPlanner :initial-tab="plannerTab" :initial-selection="plannerSelection" @tab-change="onPlannerTabChange" @navigate="target => openPlanner(target.tab, target.selection)" /></section>
+    <ImageStudioModal v-if="selectedScene" v-model:show="imageStudioOpen" :novel-id="novel.id" target-kind="scene" :target-id="selectedScene.id" :chapter-id="selectedRow?.chapter?.id" :source-label="selectedRow?.title" :excerpt="selectedScene.purpose" :draft-context="{ targetKind: 'scene', novel, chapter: selectedRow?.chapter, selectedText: selectedScene.purpose }" />
   </div>
 </template>
 
@@ -129,11 +132,14 @@ import { getApprovedPlanning } from '@/services/reconstructionPlanning'
 import StoryPlanner from '@/v3/planning/PlanningWorkbench.vue'
 import ChapterOutlineBoard from '@/v3/outline/ChapterOutlineBoard.vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
+import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
 import GuideBeacon from '@/v3/components/GuideBeacon.vue'
 import SecretSettingsPanel from '@/v3/planning/SecretSettingsPanel.vue'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import type { Chapter, ChapterPlanHorizon, ChapterPlanStatus, StoryArcType, StoryArcStatus, EventLogEntry } from '@/types/novel'
+import CreationUpstreamReminder from '@/v3/create/CreationUpstreamReminder.vue'
+import type { CreationUpstreamKey } from '@/services/creationUpstreamChecks'
 
 defineOptions({ name: 'V3PlanView' })
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
@@ -150,8 +156,13 @@ const rememberedView = (): BoardView => localStorage.getItem(BOARD_VIEW_KEY) ===
 const loading = ref(true), error = ref(''), activeTab = ref<PlanTab>('overview'), plannerTab = ref('scenes'), plannerSelection = ref('')
 const editingOutline = ref(false), outlineDraft = ref(''), outlineSaving = ref(false), outlineError = ref('')
 const selectionKind = ref<'book' | 'volume' | 'chapter'>('chapter'), selectedIndex = ref(0), selectedVolumeIndex = ref(-1), selectedSceneId = ref('')
+const imageStudioOpen = ref(false)
 const collapsedVolumes = ref<number[]>([]), timelineScope = ref<'volume' | 'book'>('volume'), detailElement = ref<HTMLElement>()
 const currentPageView = computed<PageView>(() => activeTab.value === 'outlines' || activeTab.value === 'overview' || activeTab.value === 'outline' ? activeTab.value : 'workbench')
+function navigateUpstream(key: CreationUpstreamKey) {
+  if (key === 'outline') { selectTab('outline'); return }
+  void router.push({ path: '/generate/' + novelId.value, query: { edit: 'direction', upstream: key } })
+}
 function openPageView(view: PageView) {
   if (view === 'workbench') openPlanner(activeTab.value === 'workbench' ? plannerTab.value : 'scenes')
   else selectTab(view)
@@ -208,6 +219,7 @@ const treeGroups = computed(() => {
   return groups
 })
 const selectedRow = computed(() => chapterRows.value.find(row => row.index === selectedIndex.value))
+const selectedScene = computed(() => selectedRow.value?.scenes.find(scene => scene.id === selectedSceneId.value))
 const selectedGroup = computed(() => selectionKind.value === 'book' ? undefined : treeGroups.value.find(group => selectionKind.value === 'volume'
   ? group.index === selectedVolumeIndex.value : group.chapters.some(row => row.index === selectedIndex.value)))
 const selectedVolume = computed(() => novel.value?.volumes.find(volume => volume.volumeIndex === selectedGroup.value?.index))

@@ -1,10 +1,11 @@
 import { chapterBackgroundQueue } from './aiTaskQueue'
 import { replaceProjectInDb } from './db/project'
-import { parseProjectBackup, type ProjectBackup } from './projectBackup'
+import { parseProjectBackup, parseProjectBackupFile, type ProjectBackup } from './projectBackup'
 import { appUpdateInstalling, cloudApplyBusy, projectTransferBusy, activeAutonomousRunCount, activeMemoryRunCount } from './appLifecycle'
 import { activeAiCount } from './aiActivity'
 import { adoptProjectSnapshot, captureProjectSnapshot, flushProjectState } from './projectSnapshot'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { deleteImageProject, listImageManifestNovelIds, pruneImageOrphans, putRawImageBlob, writeImageManifest } from './imageAssetStore'
 
 export { projectTransferBusy } from './appLifecycle'
 
@@ -41,5 +42,25 @@ export async function importProject(backup: ProjectBackup): Promise<void> {
     adoptProjectSnapshot(checked)
     try { await useOnboardingStore().handleProjectImported() }
     catch { /* Onboarding must not affect the committed import. */ }
+  } finally { projectTransferBusy.value = false }
+}
+
+export async function importProjectFile(fileOrParsed: Blob | import('./projectBackup').ParsedImageBackup): Promise<void> {
+  assertProjectIdle()
+  const parsed = fileOrParsed instanceof Blob ? await parseProjectBackupFile(fileOrParsed) : fileOrParsed
+  projectTransferBusy.value = true
+  try {
+    await flushProjectState()
+    const before = await captureProjectSnapshot()
+    const { retainProjectRestorePoint } = await import('./database')
+    await retainProjectRestorePoint(JSON.stringify(before))
+    for (const blob of parsed.blobs) await putRawImageBlob(blob.bytes)
+    await replaceProjectInDb(parsed.backup)
+    adoptProjectSnapshot(parsed.backup)
+    for (const manifest of parsed.manifests) await writeImageManifest(manifest.novelId, manifest)
+    const kept = new Set(parsed.manifests.map(manifest => manifest.novelId))
+    for (const novelId of await listImageManifestNovelIds()) if (!kept.has(novelId)) await deleteImageProject(novelId)
+    await pruneImageOrphans()
+    try { await useOnboardingStore().handleProjectImported() } catch { /* Import already committed. */ }
   } finally { projectTransferBusy.value = false }
 }

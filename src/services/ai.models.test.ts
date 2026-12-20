@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { listAvailableModels, openAiV1BaseUrl } from './ai'
+import type { ModelConfig } from '@/stores/config'
+import { callAI, listAvailableModels, openAiV1BaseUrl, testConnection } from './ai'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -43,6 +44,54 @@ describe('OpenAI 兼容模型发现', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('invalid key', { status: 401 })))
     await expect(listAvailableModels({ baseUrl: 'https://api.example.test', apiKey: 'sk-test' }))
       .rejects.toThrow('获取模型失败（401）')
+  })
+
+  it.each([
+    { label: '留空 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: '' },
+    { label: '手动填写 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: 'strata-key' },
+    { label: '修改端口', baseUrl: 'http://127.0.0.1:47832/v1', apiKey: '' },
+  ])('Strata $label 时获取模型与测试连接均使用本机 OpenAI 兼容请求', async ({ baseUrl, apiKey }) => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'GET') return new Response(JSON.stringify({ data: [{ id: 'strata-model' }] }), { status: 200 })
+      return new Response(JSON.stringify({ choices: [{ message: { content: '连接成功' }, finish_reason: 'stop' }] }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { baseUrl, apiKey, apiProtocol: undefined, kind: 'chat' as const }
+    await expect(listAvailableModels(config)).resolves.toEqual([{ id: 'strata-model' }])
+    const result = await testConnection({ id: 'strata-test', name: 'Strata', modelName: 'strata-model', maxTokens: 64,
+      temperature: 0.7, topP: 0.9, ...config })
+    expect(result.ok).toBe(true)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${baseUrl}/models`, `${baseUrl}/chat/completions`,
+    ])
+    const listHeaders = fetchMock.mock.calls[0][1]?.headers as Record<string, string>
+    const testHeaders = fetchMock.mock.calls[1][1]?.headers as Record<string, string>
+    if (apiKey) {
+      expect(listHeaders.Authorization).toBe(`Bearer ${apiKey}`)
+      expect(testHeaders.Authorization).toBe(`Bearer ${apiKey}`)
+    } else {
+      expect(listHeaders.Authorization).toBeUndefined()
+      expect(testHeaders.Authorization).toBeUndefined()
+      expect(JSON.stringify(listHeaders)).not.toContain('Bearer ')
+      expect(JSON.stringify(testHeaders)).not.toContain('Bearer ')
+    }
+  })
+
+  it.each([
+    { label: '留空 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: '' },
+    { label: '手动填写 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: 'strata-key' },
+    { label: '修改端口', baseUrl: 'http://127.0.0.1:47832/v1', apiKey: '' },
+  ])('Strata $label 时 callAI 不发送畸形密钥头', async ({ baseUrl, apiKey }) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '回答' }, finish_reason: 'stop' }],
+    })))
+    vi.stubGlobal('fetch', fetchMock)
+    const model: ModelConfig = { id: 'strata-call', name: 'Strata', modelName: 'strata-model', baseUrl, apiKey,
+      maxTokens: 64, temperature: 0.7, topP: 0.9 }
+    await expect(callAI({ model, messages: [{ role: 'user', content: '测试' }], noAutomaticRetry: true })).resolves.toMatchObject({ content: '回答' })
+    const headers = fetchMock.mock.calls[0][1]?.headers as Record<string, string>
+    if (apiKey) expect(headers.Authorization).toBe(`Bearer ${apiKey}`)
+    else expect(headers.Authorization).toBeUndefined()
   })
 })
 

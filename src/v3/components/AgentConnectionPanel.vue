@@ -61,18 +61,23 @@
         <h3>接入配置</h3>
         <ol class="agent-steps">
           <li>打开上面的开关，勾选要给 Agent 用的作品。</li>
-          <li>按你用的 Agent 复制下面的配置（已经带上访问令牌）。</li>
-          <li>在 Agent 里说：「用墨笔生花列出我的作品」，能列出来就接好了。</li>
+          <li>点「复制给 Agent 一键配置」，直接发给你在用的 Agent，让它自己改好配置（不用手动找配置文件）。</li>
+          <li>配好后在 Agent 里说：「用墨笔生花列出我的作品」，能列出来就接好了。</li>
         </ol>
         <div class="agent-clients" role="tablist" aria-label="选择 Agent">
           <button v-for="item in clientConfigs" :key="item.id" type="button" role="tab" class="m-btn sm"
             :class="{ ghost: selectedClient !== item.id }" :aria-selected="selectedClient === item.id" @click="selectedClient = item.id">{{ item.label }}</button>
         </div>
-        <p class="agent-hint">{{ currentClient.where }}</p>
+        <div class="agent-config-actions">
+          <button type="button" class="m-btn sm zhu" :disabled="!state.token" @click="copy(currentClient.prompt(state.token || ''), `已复制 ${currentClient.label} 的一键配置指令，直接发给它即可`)">
+            <V3Icon name="copy" size="s" />复制给 Agent 一键配置
+          </button>
+          <button type="button" class="m-btn sm" :disabled="!state.token" @click="copy(currentClient.text(state.token || ''), `已复制 ${currentClient.label} 的手动配置`)">
+            <V3Icon name="copy" size="s" />仅复制配置
+          </button>
+        </div>
+        <p class="agent-hint">不想手动改文件时，点上面的「复制给 Agent 一键配置」直接发给它即可；手动配置可参考下方（{{ currentClient.where }}）：</p>
         <pre class="agent-code" :aria-label="currentClient.label + ' 接入配置'">{{ showToken ? currentClient.text(state.token || '访问令牌') : currentClient.text('••••••••') }}</pre>
-        <button type="button" class="m-btn sm" :disabled="!state.token" @click="copy(currentClient.text(state.token || ''), `已复制 ${currentClient.label} 的接入配置`)">
-          <V3Icon name="copy" size="s" />复制配置
-        </button>
       </div>
 
       <div class="agent-block">
@@ -115,7 +120,7 @@ const state = ref<AgentConnectionState>({ available: Boolean(api?.mcpGetState) }
 const busy = ref(false)
 const showToken = ref(false)
 const portDraft = ref<number | null>(null)
-const selectedClient = ref<'claude' | 'codex' | 'qwen'>('claude')
+const selectedClient = ref<'claude' | 'codex' | 'qwen' | 'other'>('claude')
 
 const works = computed(() => novelStore.novels.filter(novel => novel.status !== 'trash'))
 const portChanged = computed(() => portDraft.value !== null && portDraft.value !== state.value.port)
@@ -128,12 +133,77 @@ const statusText = computed(() => {
 })
 
 const clientConfigs = computed(() => [
-  { id: 'claude' as const, label: 'Claude Code', where: '在终端里运行这一行命令：',
-    text: (token: string) => `claude mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"` },
-  { id: 'codex' as const, label: 'Codex', where: '把这几行加到 ~/.codex/config.toml 末尾：',
-    text: (token: string) => `[mcp_servers.mobish]\nurl = "${url.value}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }` },
-  { id: 'qwen' as const, label: 'Qwen Code', where: '在终端里运行这一行命令：',
-    text: (token: string) => `qwen mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"` },
+  {
+    id: 'claude' as const,
+    label: 'Claude Code',
+    where: '在终端里运行这一行命令',
+    text: (token: string) => `claude mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"`,
+    prompt: (token: string) => [
+      '请帮我把「墨笔生花」本机 MCP 服务配置到 Claude Code 中（名称固定为 mobish；如果之前已经配置过 mobish，请更新为下面的最新地址和访问令牌，不要改动其他配置）：',
+      '',
+      `- 传输方式：Streamable HTTP`,
+      `- 服务地址：${url.value}`,
+      `- 请求头：Authorization: Bearer ${token}`,
+      `- 参考命令：claude mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"`,
+      '',
+      '配置完成后请告诉我是否需要重启会话，并试着调用墨笔生花列出我已授权的作品。',
+    ].join('\n'),
+  },
+  {
+    id: 'codex' as const,
+    label: 'Codex',
+    where: '添加到 ~/.codex/config.toml 末尾',
+    text: (token: string) => `[mcp_servers.mobish]\nurl = "${url.value}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`,
+    prompt: (token: string) => [
+      '请帮我把「墨笔生花」本机 MCP 服务写入 ~/.codex/config.toml（如果已有 [mcp_servers.mobish] 段请直接更新，保留文件中其他配置不要改动）：',
+      '',
+      '```toml',
+      '[mcp_servers.mobish]',
+      `url = "${url.value}"`,
+      `http_headers = { "Authorization" = "Bearer ${token}" }`,
+      '```',
+      '',
+      '改好后请告诉我是否需要重启 Codex 会话，并试着调用墨笔生花列出我已授权的作品。',
+    ].join('\n'),
+  },
+  {
+    id: 'qwen' as const,
+    label: 'Qwen Code',
+    where: '在终端里运行这一行命令',
+    text: (token: string) => `qwen mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"`,
+    prompt: (token: string) => [
+      '请帮我把「墨笔生花」本机 MCP 服务配置到 Qwen Code 中（名称固定为 mobish；如果之前已经配置过 mobish，请更新为下面的最新地址和访问令牌，不要改动其他配置）：',
+      '',
+      `- 传输方式：Streamable HTTP`,
+      `- 服务地址：${url.value}`,
+      `- 请求头：Authorization: Bearer ${token}`,
+      `- 参考命令：qwen mcp add --transport http mobish ${url.value} --header "Authorization: Bearer ${token}"`,
+      '',
+      '配置完成后请告诉我是否需要重启会话，并试着调用墨笔生花列出我已授权的作品。',
+    ].join('\n'),
+  },
+  {
+    id: 'other' as const,
+    label: '其他 Agent',
+    where: '通用 HTTP MCP JSON 配置',
+    text: (token: string) => JSON.stringify({
+      mcpServers: {
+        mobish: {
+          url: url.value,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    }, null, 2),
+    prompt: (token: string) => [
+      '请帮我把「墨笔生花」本机 MCP 服务配置到当前 Agent 的 MCP 配置里（名称固定为 mobish；如果已存在 mobish 请更新，保留其他 MCP 配置不变）：',
+      '',
+      `- 传输方式：HTTP（Streamable HTTP）`,
+      `- 服务地址：${url.value}`,
+      `- 请求头：Authorization: Bearer ${token}`,
+      '',
+      '配好后请告诉我是否需要重启或重新加载 MCP，并试着调用墨笔生花列出我已授权的作品。',
+    ].join('\n'),
+  },
 ])
 const currentClient = computed(() => clientConfigs.value.find(item => item.id === selectedClient.value)!)
 
@@ -225,7 +295,8 @@ async function copy(value: string, done: string) {
 .agent-work-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--f-serif); color: var(--ink); }
 .agent-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
 .agent-steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.8; color: var(--ink-2); }
-.agent-clients { display: flex; gap: 6px; }
+.agent-clients { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-config-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .agent-code { margin: 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--desk); color: var(--ink-2); font-family: var(--f-num); font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-all; }
 .agent-block > .m-btn { justify-self: start; }
 .agent-log-head { display: flex; align-items: center; justify-content: space-between; }

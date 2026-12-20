@@ -28,6 +28,7 @@
         <p v-if="pendingKnowledgeCount" class="pending-notice">{{ pendingKnowledgeCount }} 条知情候选尚未明确处理；请到来源章案头逐条核对。</p>
       </section>
 
+      <BookImageGallery v-else-if="activeTab === 'images' && novel" :novel-id="novel.id" :refresh-key="galleryRefreshKey" @generate="openImageStudio()" @regenerate="openImageRegenerate" />
       <section v-else-if="activeTab === 'characters'" class="codex-grid" aria-label="人物状态">
         <article v-for="character in characters" :key="character.id" class="character-card m-panel" :class="{ selected: selectedCharacter?.id === character.id }"><button class="character-select" type="button" :aria-pressed="selectedCharacter?.id === character.id" @click="selectCharacter(character.id)"><div class="character-card-head"><CharacterAvatar v-if="showAvatars && avatars.get(character.id)?.avatar" :character="character" :avatar="avatars.get(character.id)?.avatar" :size="66" /><div><h2>{{ character.name }}</h2><p v-if="visible('identity')">{{ character.identity || '身份未记录' }}</p><div class="tags"><span>{{ character.status || '状态未记录' }}</span><span v-if="visible('faction') && character.faction">{{ character.faction }}</span></div></div></div><p v-if="visible('description')" class="character-description">{{ character.description || '暂无人物简介。' }}</p></button><div v-if="characterTurningPoints(character.id).length" class="turning-points"><div class="turning-points-label">实际转折</div><div v-for="point in characterTurningPoints(character.id)" :key="point.arc.id + ':' + point.event.id" class="turning-point"><strong>{{ point.event.title }}</strong><span>第 {{ point.event.chapterIndex + 1 }} 章 · {{ point.arc.title }}</span><p v-if="point.event.description">{{ point.event.description }}</p></div></div><p v-else class="character-arc-empty">尚未记录实际转折。</p><router-link class="m-link" :to="characterLocation(character.id)">编辑人物</router-link></article>
         <div v-if="!characters.length" class="empty m-panel">截至所选章节还没有人物资料。</div>
@@ -66,6 +67,20 @@
       </template>
       <div v-else class="detail-empty">选择人物或矩阵单元格后，查看人物与认知来源。</div>
     </aside>
+    <ImageStudioModal
+      v-if="novel"
+      v-model:show="imageStudioOpen"
+      :novel-id="novel.id"
+      :target-kind="imageStudioTarget.targetKind"
+      :target-id="imageStudioTarget.targetId"
+      :initial-prompt="imageStudioTarget.initialPrompt"
+      :source-label="imageStudioTarget.sourceLabel"
+      :chapter-id="imageStudioTarget.chapterId"
+      :excerpt="imageStudioTarget.excerpt"
+      :draft-context="{ targetKind: imageStudioTarget.targetKind, novel, selectedText: imageStudioTarget.excerpt }"
+      @generated="galleryRefreshKey++"
+      @confirmed="galleryRefreshKey++"
+    />
   </div>
 </template>
 
@@ -96,9 +111,12 @@ import type { GuideBeaconId } from '@/services/onboardingGuide'
 import type { EventLogEntry, StoryArc } from '@/types/novel'
 import type { CanonMutationRecord, EvidenceRef, KnowledgeState } from '@/types/reconstruction'
 import type { MemoryKnowledgeEdge } from '@/types/characterMemory'
+import type { ImageGenerationRecord, ImagePlacement } from '@/types/image'
+import BookImageGallery from '@/v3/codex/BookImageGallery.vue'
+import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
 
 defineOptions({ name: 'V3CodexView' })
-type CodexTab = 'knowledge' | 'characters' | 'appearances' | 'relations' | 'timeline' | 'resources'
+type CodexTab = 'knowledge' | 'characters' | 'appearances' | 'relations' | 'timeline' | 'resources' | 'images'
 type KnowledgeCell = { states: MemoryKnowledgeEdge[]; issues: Array<{ record: CanonMutationRecord; issue: string }>; label: string; tone: string; symbol: string; since?: number }
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
 const novelId = computed(() => typeof route.params.novelId === 'string' ? route.params.novelId : '')
@@ -118,9 +136,27 @@ const sourceLinks: Array<{ path: string; label: string; hint: string; icon: Icon
   { path: '/data/', label: '数据面板', hint: '物品、数值等随章节变化的状态', icon: 'grid' },
   { path: '/knowledge/', label: '知识库', hint: '挂到本书的设定与参考资料', icon: 'book' },
 ]
-const loading = ref(true), error = ref(''), activeTab = ref<CodexTab>('knowledge'), detailOpen = ref(false)
+const loading = ref(true), error = ref(''), activeTab = ref<CodexTab>('knowledge'), detailOpen = ref(false), imageStudioOpen = ref(false), galleryRefreshKey = ref(0)
+const imageStudioTarget = ref<{ targetKind: 'cover' | 'character' | 'scene' | 'custom'; targetId?: string; initialPrompt?: string; sourceLabel?: string; chapterId?: string; excerpt?: string }>({ targetKind: 'custom' })
+function openImageStudio() {
+  imageStudioTarget.value = { targetKind: 'custom' }
+  imageStudioOpen.value = true
+}
+function openImageRegenerate(payload: { placement?: ImagePlacement; record?: ImageGenerationRecord }) {
+  const placed = payload.placement
+  const record = payload.record
+  imageStudioTarget.value = {
+    targetKind: placed?.targetKind || record?.targetKind || 'custom',
+    targetId: placed?.targetId || record?.targetId,
+    initialPrompt: record?.prompt || '',
+    sourceLabel: placed?.sourceLabel,
+    chapterId: placed?.chapterId,
+    excerpt: placed?.excerpt,
+  }
+  imageStudioOpen.value = true
+}
 const selectedCharacterId = ref(''), selectedFactId = ref(''), projectionIndex = ref<number>()
-const tabs: Array<{ id: CodexTab; label: string }> = [{ id: 'knowledge', label: '知情矩阵' }, { id: 'characters', label: '人物状态' }, { id: 'appearances', label: '出场对照' }, { id: 'relations', label: '关系网' }, { id: 'timeline', label: '时间线' }, { id: 'resources', label: '资料与回顾' }]
+const tabs: Array<{ id: CodexTab; label: string }> = [{ id: 'knowledge', label: '知情矩阵' }, { id: 'characters', label: '人物状态' }, { id: 'appearances', label: '出场对照' }, { id: 'relations', label: '关系网' }, { id: 'timeline', label: '时间线' }, { id: 'resources', label: '资料与回顾' }, { id: 'images', label: '图片' }]
 const knowledgeStates: KnowledgeState[] = ['knows', 'suspects', 'does_not_know', 'false_belief']
 const stateSymbols: Record<KnowledgeState, string> = { knows: '●', suspects: '◐', does_not_know: '○', false_belief: '×' }
 const chapters = computed(() => [...(novel.value?.chapters || [])].sort((a, b) => a.chapterIndex - b.chapterIndex))

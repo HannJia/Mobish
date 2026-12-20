@@ -29,5 +29,8 @@ describe('模型连接配置指纹', () => {
     await expect(modelConnectionFingerprint({ ...model, modelName: 'other-model' })).resolves.not.toBe(fingerprint)
     await expect(modelConnectionFingerprint({ ...model, apiKey: 'other-key' })).resolves.not.toBe(fingerprint)
     await expect(modelConnectionFingerprint({ ...model, kind: 'embedding' })).resolves.not.toBe(fingerprint)
+    const imageResponses = await modelConnectionFingerprint({ ...model, kind: 'image', apiProtocol: 'responses' })
+    const imageChatCompletions = await modelConnectionFingerprint({ ...model, kind: 'image', apiProtocol: 'chat-completions' })
+    expect(imageResponses).toBe(imageChatCompletions)
   })
 })

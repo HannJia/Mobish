@@ -3,8 +3,10 @@ import type { Novel } from '@/types/novel'
 import { escapeHtml, renderMd } from '@/utils/markdown'
 import { formatChatReply, chatSourceTitle } from '@/utils/chatPresentation'
 import { safeSourceUrl } from '@/services/chatSearch'
-import { cleanNovelForExport } from './invisibleChars'
+import { cleanInvisibleChars, cleanNovelForExport } from './invisibleChars'
 import { mobilePublishText } from './proseBlankLines'
+import type { ExportCoverImage } from './coverCanvas'
+import { resolveBookCoverForExport } from './coverCanvas'
 
 // Export only the creative discussion archive, never assistant chat, credentials,
 // manuscript or current settings that could be mistaken for the original proposal.
@@ -158,9 +160,10 @@ export function downloadFile(filename: string, content: string, mimeType: string
   downloadBlob(filename, new Blob(['﻿' + content], { type: mimeType }))
 }
 
-// 导出为 EPUB（纯前端，使用 JSZip）
-export async function exportToEpub(sourceNovel: Novel): Promise<number> {
+// 生成 EPUB（纯前端，使用 JSZip）。封面只放在封面页，不会把场景配图插入正文。
+export async function buildEpub(sourceNovel: Novel, options: { cover?: ExportCoverImage | null } = {}): Promise<{ blob: Blob; removed: number }> {
   const { novel, removed } = cleanNovelForExport(sourceNovel)
+  const cover = options.cover || null
   // 动态加载 JSZip
   const JSZip = (await import('jszip')).default
   const zip = new JSZip()
@@ -210,9 +213,22 @@ ${paragraphs}
   const manifestItems = chapterFiles.map((f, i) =>
     `    <item id="ch${i + 1}" href="${f}" media-type="application/xhtml+xml"/>`
   ).join('\n')
+  const coverExtension = cover?.mime === 'image/png' ? 'png' : 'jpg'
+  const coverManifest = cover ? `    <item id="cover-image" href="images/cover.${coverExtension}" media-type="${cover.mime}" properties="cover-image"/>\n    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>\n` : ''
   const spineItems = chapterFiles.map((_, i) =>
     `    <itemref idref="ch${i + 1}"/>`
   ).join('\n')
+  const coverSpine = cover ? '    <itemref idref="cover"/>\n' : ''
+
+  if (cover) {
+    zip.file(`OEBPS/images/cover.${coverExtension}`, cover.bytes)
+    zip.file('OEBPS/cover.xhtml', `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN">
+<head><meta charset="UTF-8"/><title>${escapeXml(novel.title)}</title>
+<style>html,body { margin: 0; padding: 0; height: 100%; } body { display: flex; align-items: center; justify-content: center; } img { max-width: 100%; max-height: 100%; object-fit: contain; }</style></head>
+<body><img src="images/cover.${coverExtension}" alt="作品封面"/></body></html>`)
+  }
 
   zip.file('OEBPS/content.opf', `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
@@ -221,14 +237,15 @@ ${paragraphs}
     <dc:title>${escapeXml(novel.title)}</dc:title>
     <dc:language>zh-CN</dc:language>
     <dc:creator>AI 小说写作</dc:creator>
+${cover ? '    <meta name="cover" content="cover-image"/>\n' : ''}
     <meta property="dcterms:modified">${new Date().toISOString().split('.')[0]}Z</meta>
   </metadata>
   <manifest>
     <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-${manifestItems}
+${coverManifest}${manifestItems}
   </manifest>
   <spine>
-${spineItems}
+${coverSpine}${spineItems}
   </spine>
 </package>`)
 
@@ -256,8 +273,17 @@ ${tocItems}
 
   // 生成并下载
   const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/epub+zip' })
-  downloadBlob(`${novel.title}.epub`, blob)
-  return removed
+  return { blob, removed }
+}
+
+// 导出为 EPUB。封面读取失败时仍然生成不带封面的书稿。
+export async function exportToEpub(sourceNovel: Novel): Promise<number> {
+  const cleanTitle = cleanInvisibleChars(sourceNovel.title).text
+  let cover: ExportCoverImage | null = null
+  try { cover = await resolveBookCoverForExport({ ...sourceNovel, title: cleanTitle }, 'image/jpeg') } catch { cover = null }
+  const result = await buildEpub(sourceNovel, { cover })
+  downloadBlob(`${cleanTitle}.epub`, result.blob)
+  return result.removed
 }
 
 // XML 转义

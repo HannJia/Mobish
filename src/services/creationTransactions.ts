@@ -13,6 +13,8 @@ import { appendStoryImpactReport, captureStoryContextBaseline, editDefinitionsWi
   editVolumeCollectionWithImpact, invalidateWrittenChapterReviews } from './storyImpactTransactions'
 import { buildPlotSkeletonFromOutline, buildConfirmedSkeletonConstraint, confirmCreationSkeleton, confirmStoryContract, createCreationDraftFromNovel,
   reviseCreationSkeleton, reviseStoryContract, syncCreationDraftFromOutline, syncCreationDraftPlanning } from './reconstructionCreation'
+import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
+import type { CreationUpstreamStage } from '@/types/reconstruction'
 
 export type CreationEdit =
   | { action: 'initialize' }
@@ -28,6 +30,7 @@ export type CreationEdit =
   | { action: 'skeleton-candidates'; candidates: PlotSkeleton[]; attemptId?: string }
   | { action: 'outline-candidate'; content: string; source: 'author' | 'model'; importSkeleton?: boolean; complete?: boolean }
   | { action: 'accept-outline'; content: string }
+  | { action: 'acknowledge-upstream'; stage: CreationUpstreamStage }
 
 function semantic(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(semantic)
@@ -115,7 +118,12 @@ export function applyCreationEdit(aggregate: StoryAggregate, edit: CreationEdit,
   let fields: string[] = []
   let bindImportedOutline = false
 
-  if (edit.action === 'initialize') {
+  if (edit.action === 'acknowledge-upstream') {
+    const next = recordCreationUpstreamCheck(draft, novel, edit.stage, now)
+    if (JSON.stringify(next.upstreamChecks) === JSON.stringify(draft.upstreamChecks)) return false
+    draft = next
+    fields = ['creationDraft.upstreamChecks']
+  } else if (edit.action === 'initialize') {
     if (!initialDraft && novel.outline.trim()) draft = syncCreationDraftFromOutline(draft, novel, novel.outline, now)
     draft = captureSkeletonBaselines(draft, now, id)
     fields = ['creationDraft']
@@ -207,6 +215,7 @@ export function applyCreationEdit(aggregate: StoryAggregate, edit: CreationEdit,
     if (imported.volumes.length) editVolumeCollectionWithImpact(aggregate, imported.volumes, JSON.stringify(novel.volumes), now, id)
     draft = syncCreationDraftPlanning(workspace.creationDraft!, novel, now)
     draft.acceptedOutline = { contentSignature: buildAnalysisSourceVersionId(content), directionSignature: creationDirectionSignature(draft), confirmedAt: now }
+    draft = recordCreationUpstreamCheck(draft, novel, 'outline', now)
     draft.lastSurface = 'volumes'
     delete draft.outlineCandidate
     if (novel.status !== 'writing') { novel.status = 'writing'; fields.push('status') }

@@ -33,6 +33,15 @@ export interface EmbeddingProviderPreset {
   signupNote?: string
 }
 
+export interface ImageProviderPreset {
+  id: string
+  label: string
+  region: 'domestic' | 'overseas' | 'local'
+  baseUrl: string
+  modelHint: string
+  consoleUrl: string
+}
+
 /** 推荐的向量模型（获取模型列表时高亮）。 */
 export const RECOMMENDED_EMBEDDING_MODELS = ['BAAI/bge-m3', 'text-embedding-v4', 'embedding-3', 'text-embedding-3-small']
 
@@ -55,6 +64,13 @@ export const EMBEDDING_PROVIDER_PRESETS: EmbeddingProviderPreset[] = [
   { id: 'qwen', label: '通义（阿里云百炼）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelHint: '如：text-embedding-v4', consoleUrl: 'https://bailian.console.aliyun.com/' },
   { id: 'zhipu', label: '智谱', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', modelHint: '如：embedding-3', consoleUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', modelHint: '如：text-embedding-3-small', consoleUrl: 'https://platform.openai.com/api-keys' },
+]
+
+/** 仅列出明确支持 OpenAI 兼容图片接口的服务商，聊天服务商不会自动出现在这里。 */
+export const IMAGE_PROVIDER_PRESETS: ImageProviderPreset[] = [
+  { id: 'openai-images', label: 'OpenAI 图片生成', region: 'overseas', baseUrl: 'https://api.openai.com/v1', modelHint: '例如：gpt-image-1', consoleUrl: 'https://platform.openai.com/api-keys' },
+  { id: 'siliconflow-images', label: '硅基流动图片生成', region: 'domestic', baseUrl: 'https://api.siliconflow.cn/v1', modelHint: '例如：Kwai-Kolors/Kolors', consoleUrl: 'https://cloud.siliconflow.cn/account/ak' },
+  { id: 'custom-openai-images', label: '自定义 OpenAI 兼容', region: 'overseas', baseUrl: '', modelHint: '例如：gpt-image-1 或 provider/image-model', consoleUrl: '' },
 ]
 
 export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
@@ -100,6 +116,10 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
   { id: 'lmstudio', label: 'LM Studio（本机）', region: 'local', baseUrl: 'http://127.0.0.1:1234/v1',
     modelHint: '先在 LM Studio 启动本地服务，再点“获取模型”', searchNote: '本机运行，不需要 API 密钥，密钥可以留空；联网时使用你配置的搜索服务。', needsSearchService: true,
     consoleUrl: 'https://lmstudio.ai/' },
+  { id: 'strata', label: 'Strata（本机）', region: 'local', baseUrl: 'http://127.0.0.1:47831/v1',
+    modelHint: '先启动 Strata 本地服务再点“获取模型”；若端口变化请按 Strata 界面地址修改',
+    searchNote: '本机 OpenAI 兼容接口（默认端口 47831，端口或路径可手动修改）；API 密钥可留空，如 Strata 启用了鉴权可手动填写；联网时使用你配置的搜索服务。',
+    needsSearchService: true, consoleUrl: '' },
 ]
 
 function hostname(baseUrl: string): string {
@@ -120,7 +140,7 @@ export function detectModelProvider(baseUrl: string): ModelProviderPreset | null
   ]
   if (host === '127.0.0.1' || host === 'localhost') {
     const port = (() => { try { return new URL(baseUrl).port } catch { return '' } })()
-    const local = port === '11434' ? 'ollama' : port === '1234' ? 'lmstudio' : ''
+    const local = port === '11434' ? 'ollama' : port === '1234' ? 'lmstudio' : port === '47831' ? 'strata' : ''
     return local ? MODEL_PROVIDER_PRESETS.find(preset => preset.id === local) || null : null
   }
   const match = byHost.find(([domain]) => onHost(host, domain))

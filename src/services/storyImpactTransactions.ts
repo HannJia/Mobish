@@ -12,6 +12,7 @@ import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRe
 import { projectStoryTimeTimeline, projectStoryTimeOrigin } from './storyTime'
 import { remapStagesForVolumes } from './volumeStages'
 import { characterFieldSettings } from './characterFields'
+import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
 const key = (kind: StoryImpactRef['kind'], id: string) => JSON.stringify([kind, id])
 const fieldsFor = (edit: EntityDefinitionEdit): string[] => edit.action !== 'update' ? ['$exists']
@@ -138,6 +139,9 @@ export function editVolumeWithImpact(aggregate: StoryAggregate, volumeId: string
   } else Object.assign(current, next)
   aggregate.novel.updatedAt = now
   invalidateVolumePlanning(aggregate, [volumeId], now)
+  if (aggregate.workspace.creationDraft) {
+    aggregate.workspace.creationDraft = recordCreationUpstreamCheck(aggregate.workspace.creationDraft, aggregate.novel, 'volume-outline', now)
+  }
   const after = captureStoryImpact(aggregate.novel, aggregate.workspace)
   const target = after.refs.get(key('volume', volumeId)) || before.refs.get(key('volume', volumeId))
   if (!target) throw new Error('找不到分卷影响对象，未保存。')
@@ -189,6 +193,9 @@ export function editVolumeCollectionWithImpact(aggregate: StoryAggregate, volume
   }
   aggregate.novel.updatedAt = now
   invalidateVolumePlanning(aggregate, changes.map(change => change.target.id), now)
+  if (aggregate.workspace.creationDraft) {
+    aggregate.workspace.creationDraft = recordCreationUpstreamCheck(aggregate.workspace.creationDraft, aggregate.novel, 'volume-outline', now)
+  }
   const after = captureStoryImpact(aggregate.novel, aggregate.workspace)
   appendStoryImpactReport(aggregate, before, changes, invalidateWrittenChapterReviews(aggregate), now, id, after)
   return true

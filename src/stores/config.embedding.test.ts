@@ -4,9 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useConfigStore, type ModelConfig } from './config'
 import { joinConfig, splitConfig, validatePublicSettings } from '@/services/configSync'
 
-const makeModel = (kind: 'chat' | 'embedding' = 'chat'): Omit<ModelConfig, 'id'> => ({
-  name: kind === 'embedding' ? '资料检索' : '日常写作', kind,
-  baseUrl: 'https://example.test/v1', modelName: kind === 'embedding' ? 'synthetic-vector' : 'synthetic-chat',
+const makeModel = (kind: 'chat' | 'embedding' | 'image' = 'chat'): Omit<ModelConfig, 'id'> => ({
+  name: kind === 'embedding' ? '资料检索' : kind === 'image' ? '图片生成' : '日常写作', kind,
+  baseUrl: 'https://example.test/v1', modelName: kind === 'embedding' ? 'synthetic-vector' : kind === 'image' ? 'synthetic-image' : 'synthetic-chat',
   apiKey: 'synthetic-session-secret', maxTokens: 4096, temperature: 0.7, topP: 0.9,
 })
 
@@ -20,6 +20,29 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('统一模型的向量用途', () => {
+  it('isolates image assignments from every chat and embedding task without fallback', async () => {
+    const store = useConfigStore()
+    const image = store.addModel(makeModel('image'))
+    expect(store.assignments.image).toBeUndefined()
+    expect(store.getModelForTask('image')).toBeNull()
+    store.setAssignment('image', image.id)
+    expect(store.getModelForTask('image')?.id).toBe(image.id)
+    expect(store.getModelForTask('outline')).toBeNull()
+    expect(store.getModelForTask('writing')).toBeNull()
+    expect(store.getModelForTask('review')).toBeNull()
+    expect(store.getModelForTask('chat')).toBeNull()
+    store.setAssignment('writing', image.id)
+    store.setAssignment('embedding', image.id)
+    expect(store.assignments.writing).toBe('')
+    expect(store.assignments.embedding).toBe('')
+    await store.saveConfig()
+    setActivePinia(createPinia())
+    const restored = useConfigStore()
+    await restored.loadConfig()
+    expect(restored.assignments.image).toBe(image.id)
+    expect(restored.getModelForTask('image')?.id).toBe(image.id)
+  })
+
   it('does not offer an embedding-only configuration to writing tasks', async () => {
     const store = useConfigStore()
     const vector = store.addModel(makeModel('embedding'))
@@ -117,6 +140,17 @@ describe('统一模型的向量用途', () => {
     expect(() => validatePublicSettings({ ...parts.settings, assignments: { ...parts.settings.assignments, writing: vector.id } })).toThrow()
     expect(() => validatePublicSettings({ ...parts.settings, assignments: { ...parts.settings.assignments, embedding: store.models[0].id } })).toThrow()
     await store.saveConfig()
+  })
+
+  it('round-trips image model kind and validates the image assignment separately', () => {
+    const store = useConfigStore()
+    const image = store.addModel(makeModel('image'))
+    store.setAssignment('image', image.id)
+    const parts = splitConfig(store.exportConfig(), 'fanqie')
+    expect(parts.settings.models.find(model => model.id === image.id)?.kind).toBe('image')
+    expect(parts.settings.assignments.image).toBe(image.id)
+    expect(validatePublicSettings(parts.settings).assignments.image).toBe(image.id)
+    expect(() => validatePublicSettings({ ...parts.settings, assignments: { ...parts.settings.assignments, image: 'chat-model' } })).toThrow()
   })
 
   it('云同步带上仓库导入技能的来源，来源字段不全时拒绝', () => {

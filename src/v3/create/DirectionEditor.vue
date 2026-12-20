@@ -37,6 +37,7 @@
 
     <!-- 2. 故事骨架阶段（含空白起步/手动大纲或方案对照/泳道/方案台） -->
     <template v-else-if="showSkeleton">
+      <CreationUpstreamReminder :novel-id="novelId" stage="skeleton" @navigate="navigateUpstream" />
       <!-- 点「按已确认方向生成大纲」后、首段内容到达前：方案对照区中央的等待提示。首段到达后切到大纲页，由那里的停止按钮接管。 -->
       <div v-if="generationBusy && !skeletonGeneration" class="outline-wait" role="dialog" aria-modal="false" aria-labelledby="outline-wait-title">
         <div class="outline-wait-card">
@@ -82,6 +83,7 @@
 
     <!-- 3. 大纲候选单独成页（顶部红框正式方向条 + 三栏：8项目录 / 大纲正文 / 书名候选 + 底部常驻栏） -->
     <div v-else class="outline-stage">
+      <CreationUpstreamReminder :novel-id="novelId" stage="outline" @navigate="navigateUpstream" />
       <section v-if="skeletonConfirmed && selectedSkeleton" class="dir-bar" aria-label="已确认故事骨架">
         <span class="dir-seal" aria-hidden="true">正</span>
         <div class="dir-info">
@@ -256,6 +258,8 @@ import StorySkeletonHistory from '@/components/StorySkeletonHistory.vue'
 import StoryContractEditor from '@/components/StoryContractEditor.vue'
 import { contractExplorationPersisters, contractExplorationRuns } from '@/components/contractExplorationRuns'
 import CreationEntrySource from '@/components/CreationEntrySource.vue'
+import CreationUpstreamReminder from './CreationUpstreamReminder.vue'
+import type { CreationUpstreamKey } from '@/services/creationUpstreamChecks'
 import type { PlotSkeleton, StoryContract, ContractExploration, CreationEditorDraft, SkeletonGenerationAttempt, SkeletonSourceSelection } from '@/types/reconstruction'
 
 const route = useRoute()
@@ -375,6 +379,10 @@ function reopenSkeleton() {
   editingContract.value = false
   viewingSkeleton.value = true
   checkpointSurface('skeleton')
+}
+function navigateUpstream(key: CreationUpstreamKey) {
+  if (key === 'contract') reopenContract()
+  else if (key === 'skeleton') reopenSkeleton()
 }
 defineExpose({ reopenContract, reopenSkeleton })
 
@@ -1043,6 +1051,12 @@ onMounted(async () => {
     // An imported outline only pre-fills the author's manual path; saving it is still an explicit candidate action.
     const imported = creationDraft.value?.initialInput?.outline?.text
     if (imported && !text && !manualOutline.value) manualOutline.value = imported
+    const upstream = route.query.upstream
+    if (upstream === 'contract') editingContract.value = contractConfirmed.value
+    else if (upstream === 'skeleton') { editingContract.value = false; viewingSkeleton.value = true; checkpointSurface('skeleton') }
+    else if (upstream === 'outline' && contractConfirmed.value && skeletonConfirmed.value) {
+      editingContract.value = false; viewingSkeleton.value = false; isDone.value = true; checkpointSurface('outline')
+    }
     editorReady = true
   } catch (error) { message.warning('创作草稿读取失败：' + safeAiErrorMessage(error, configStore.models.map(model => model.apiKey))) }
   finally { initializing.value = false }

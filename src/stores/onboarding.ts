@@ -94,7 +94,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     readyModelIds.value = new Set()
     const ready = await Promise.all(config.models.map(async model => {
       const test = model.connectionTest
-      if (model.kind === 'embedding' || test?.status !== 'ok') return null
+      if ((model.kind || 'chat') !== 'chat' || test?.status !== 'ok') return null
       // The connection-test store already persists desktop results as 'electron'.
       const connectionTest = { ...test, environment: test.environment === 'electron' ? 'desktop' as const : test.environment }
       if (connectionTest.environment !== environment) return null

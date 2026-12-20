@@ -7,7 +7,7 @@ import type { AgentConnectionPatch, AgentConnectionState } from '@/types/agent'
 
 const message = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn() }))
 const dialog = vi.hoisted(() => ({ warning: vi.fn() }))
-const copyText = vi.hoisted(() => vi.fn(async () => 'system'))
+const copyText = vi.hoisted(() => vi.fn(async (_text: string) => 'system'))
 vi.mock('@/v3/feedback', async original => ({ ...await original<object>(), useMessage: () => message, useDialog: () => dialog }))
 vi.mock('@/utils/clipboard', () => ({ copyText }))
 
@@ -68,14 +68,32 @@ describe('Agent 连接设置', () => {
     expect(wrapper.get('[aria-label="允许读取《雾港》"]').attributes('aria-checked')).toBe('true')
 
     expect(wrapper.get('pre').text()).toContain('Bearer ••••••••')
-    const copyConfig = wrapper.findAll('button').find(button => button.text().includes('复制配置'))!
+    const copyPrompt = wrapper.findAll('button').find(button => button.text().includes('复制给 Agent 一键配置'))!
+    const copyConfig = wrapper.findAll('button').find(button => button.text().includes('仅复制配置'))!
+    const lastCopied = () => copyText.mock.calls[copyText.mock.calls.length - 1]?.[0] || ''
+    await copyPrompt.trigger('click')
+    await flushPromises()
+    expect(lastCopied()).toContain('请帮我把「墨笔生花」本机 MCP 服务配置到 Claude Code')
+    expect(lastCopied()).toContain(`Authorization: Bearer ${TOKEN}`)
+
     await copyConfig.trigger('click')
     await flushPromises()
     expect(copyText).toHaveBeenLastCalledWith(`claude mcp add --transport http mobish http://127.0.0.1:39260/mcp --header "Authorization: Bearer ${TOKEN}"`)
+
     await wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Codex')!.trigger('click')
+    await copyPrompt.trigger('click')
+    await flushPromises()
+    expect(lastCopied()).toContain('~/.codex/config.toml')
+    expect(lastCopied()).toContain(`"Authorization" = "Bearer ${TOKEN}"`)
     await copyConfig.trigger('click')
     await flushPromises()
     expect(copyText).toHaveBeenLastCalledWith(`[mcp_servers.mobish]\nurl = "http://127.0.0.1:39260/mcp"\nhttp_headers = { "Authorization" = "Bearer ${TOKEN}" }`)
+
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '其他 Agent')!.trigger('click')
+    await copyPrompt.trigger('click')
+    await flushPromises()
+    expect(lastCopied()).toContain('http://127.0.0.1:39260/mcp')
+    expect(lastCopied()).toContain(`Authorization: Bearer ${TOKEN}`)
   })
 
   it('asks before replacing the token and reports a busy port', async () => {

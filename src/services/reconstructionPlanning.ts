@@ -22,7 +22,9 @@ export function requireConfirmedStory(draft: CreationDraft): void {
 export function reviewCreationDraft(draft: CreationDraft | undefined): CreationDraft | undefined {
   if (!draft) return undefined
   try { requireConfirmedStory(draft) } catch { return undefined }
-  return draft
+  // Creation-flow reminders are UI bookkeeping and must never affect review identities or prompts.
+  const { upstreamChecks: _upstreamChecks, ...reviewDraft } = draft
+  return reviewDraft
 }
 
 export function confirmChapterPlan(draft: CreationDraft, planId: string, now: string): CreationDraft {

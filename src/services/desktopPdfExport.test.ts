@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
-const { createPdfRenderer, isExportFile } = require('../../app-main/pdfExport.cjs')
+const { createPdfRenderer, isExportFile, isAllowedPdfRequest } = require('../../app-main/pdfExport.cjs')
 
 function fakes(print: () => Promise<Uint8Array>) {
   const files = new Map<string, string>()
@@ -54,5 +54,14 @@ describe('desktop pdf export', () => {
     expect(isExportFile(pathToFileURL(file).href, file)).toBe(true)
     expect(isExportFile('file://remote-host/share/a.html', file)).toBe(false)
     expect(isExportFile('data:text/html,x', file)).toBe(false)
+  })
+
+  it('allows only safe image data URLs in addition to the temporary HTML', () => {
+    const file = path.resolve('tmp-test/a.html')
+    expect(isAllowedPdfRequest('data:image/png;base64,AA==', file)).toBe(true)
+    expect(isAllowedPdfRequest('data:image/webp;base64,AA==', file)).toBe(true)
+    expect(isAllowedPdfRequest('data:text/html;base64,AA==', file)).toBe(false)
+    expect(isAllowedPdfRequest('data:image/svg+xml;base64,AA==', file)).toBe(false)
+    expect(isAllowedPdfRequest('file:///other.html', file)).toBe(false)
   })
 })

@@ -14,7 +14,7 @@
           <button type="button" class="m-btn" title="灵感速记：随手记下想法" @click="quickNotesOpen = true"><V3Icon name="bulb" size="s" />速记</button>
           <router-link to="/import" class="m-btn"><V3Icon name="file" size="s" />导入作品</router-link>
           <router-link to="/create" class="m-btn zhu"><V3Icon name="plus" size="s" />新建作品</router-link>
-          <input ref="importInput" type="file" accept=".json,application/json" hidden @change="onImportFile">
+          <input ref="importInput" type="file" accept=".json,.zip,application/json,application/zip" hidden @change="onImportFile">
         </div>
       </div>
 
@@ -74,7 +74,7 @@
           </div>
           <div v-if="visible.length || tab === 'all'" class="books">
             <article v-for="book in visible" :key="book.id" class="book">
-              <button type="button" class="cover" :style="{ backgroundImage: `url(${coverUrl(book)})` }" :aria-label="`打开《${book.title}》`" @click="openBook(book)">
+              <button type="button" class="cover" :style="{ backgroundImage: `url(${displayCoverUrl(book)})` }" :aria-label="`打开《${book.title}》`" @click="openBook(book)">
                 <span class="tiqian">{{ shortTitle(book.title) }}</span>
                 <span class="badges"><span v-for="b in badgesOf(book)" :key="b">{{ b }}</span></span>
               </button>
@@ -92,6 +92,9 @@
                   <template v-else>
                     <button type="button" role="menuitem" @click="act('rename', book)"><V3Icon name="edit" size="s" />修改书名</button>
                     <button type="button" role="menuitem" @click="act('cover', book)"><V3Icon name="image" size="s" />更换封面</button>
+                    <button type="button" role="menuitem" @click="openImageStudio(book)"><V3Icon name="image" size="s" />{{ book.coverAssetId ? '重新生成封面' : 'AI 生成封面' }}</button>
+                    <button v-if="book.coverAssetId" type="button" role="menuitem" @click="openCoverLayout(book)"><V3Icon name="edit" size="s" />封面排版与导出</button>
+                    <button v-if="book.coverAssetId" type="button" role="menuitem" @click="removeCover(book)"><V3Icon name="refresh" size="s" />移除自定义封面</button>
                     <button v-if="book.status === 'archived'" type="button" role="menuitem" @click="act('unarchive', book)"><V3Icon name="archive" size="s" />取消归档</button>
                     <button v-else type="button" role="menuitem" @click="act('archive', book)"><V3Icon name="archive" size="s" />归档</button>
                     <button type="button" role="menuitem" class="danger" @click="act('trash', book)"><V3Icon name="trash" size="s" />移入回收站</button>
@@ -160,9 +163,11 @@
     </div>
   </div>
   <QuickNotesDialog v-model:show="quickNotesOpen" />
+  <ImageStudioModal v-if="imageStudioBook" v-model:show="imageStudioOpen" :novel-id="imageStudioBook.id" target-kind="cover" :draft-context="{ targetKind: 'cover', novel: imageStudioBook }" @confirmed="loadCoverAssets" />
+  <CoverLayoutModal v-if="coverLayoutBook" v-model:show="coverLayoutOpen" :novel="coverLayoutBook" />
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import V3Icon from '../components/V3Icon.vue'
 import WritingHeatmap from '../components/WritingHeatmap.vue'
@@ -174,8 +179,8 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
-import { downloadProjectBackup, MAX_PROJECT_BACKUP_BYTES, parseProjectBackup } from '@/services/projectBackup'
-import { exportProjectSnapshot, importProject } from '@/services/projectTransfer'
+import { createProjectBackupFile, MAX_PROJECT_BACKUP_BYTES, parseProjectBackupFile } from '@/services/projectBackup'
+import { exportProjectSnapshot, importProjectFile } from '@/services/projectTransfer'
 import { COVER_CHOICES, coverIdOf, coverUrl, coverUrlById } from '../covers'
 import { greeting, openBlockers, pendingItems, relativeTime, resumeTarget, shelfBookPath } from '../selectors/shelf'
 import { areaPath, toast, toastError } from '../shell'
@@ -189,6 +194,10 @@ import emptyShelfArt from '@/assets/v3/empty/shelf.webp'
 import clearArt from '@/assets/v3/empty/review-clear.webp'
 import emptyArt from '@/assets/v3/empty/library.webp'
 import QuickNotesDialog from '../components/QuickNotesDialog.vue'
+import ImageStudioModal from '../components/ImageStudioModal.vue'
+import CoverLayoutModal from '../components/CoverLayoutModal.vue'
+import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
+import { removeCoverImage } from '@/services/imageGenerationFlow'
 import { IS_WEB_BUILD } from '@/services/features'
 import { backupReminder, isIosSafariTab, requestPersistentStorage } from '@/services/browserStorageHealth'
 
@@ -199,10 +208,48 @@ const BACKUP_KEY = 'mojian-last-backup'
 
 const hello = ref(greeting())
 const quickNotesOpen = ref(false)
+const imageStudioBook = ref<Novel | null>(null)
+const imageStudioOpen = ref(false)
+const coverLayoutBook = ref<Novel | null>(null)
+const coverLayoutOpen = ref(false)
+const coverAssetUrls = ref(new Map<string, string>())
 const calendarMonth = ref(new Date().getMonth() + 1)
 const HERO = { dawn, noon, dusk, night }
 const heroArt = computed(() => HERO[hello.value.period])
 const resume = computed(() => resumeTarget(novels.activeNovels))
+function displayCoverUrl(book: Pick<Novel, 'id' | 'coverAssetId' | 'coverId' | 'genre'>) { return coverAssetUrls.value.get(book.id) || coverUrl(book) }
+async function loadCoverAssets() {
+  const prev = coverAssetUrls.value
+  const next = new Map<string, string>()
+  for (const book of novels.novels) {
+    if (!book.coverAssetId) continue
+    try {
+      const manifest = await readImageManifest(book.id)
+      const asset = manifest.assets.find(item => item.assetId === book.coverAssetId)
+      const bytes = asset ? await getImageBlob(asset.sha256) : null
+      if (!asset || !bytes) continue
+      next.set(book.id, URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: asset.mime })))
+    } catch { /* 封面读取失败时自动回退内置封面 */ }
+  }
+  coverAssetUrls.value = next
+  prev.forEach(url => URL.revokeObjectURL(url))
+}
+const coverAssetKey = computed(() => novels.novels.map(book => `${book.id}:${book.coverAssetId || ''}`).join('|'))
+watch(coverAssetKey, () => void loadCoverAssets())
+function openImageStudio(book: Novel) { imageStudioBook.value = book; imageStudioOpen.value = true; menuFor.value = null }
+function openCoverLayout(book: Novel) { coverLayoutBook.value = book; coverLayoutOpen.value = true; menuFor.value = null }
+async function removeCover(book: Novel) {
+  menuFor.value = null
+  try {
+    await removeCoverImage(book.id)
+    const url = coverAssetUrls.value.get(book.id)
+    if (url) URL.revokeObjectURL(url)
+    coverAssetUrls.value.delete(book.id)
+    toast('已恢复默认封面')
+  } catch (error) {
+    toastError(error, '移除自定义封面失败')
+  }
+}
 const resumeBlockers = computed(() => resume.value ? openBlockers(resume.value.novel, workspace.getReviewFindings(resume.value.novel.id)).length : 0)
 const pending = computed(() => pendingItems(novels.activeNovels, {
   findings: id => workspace.getReviewFindings(id), runs: id => workspace.getAiRuns(id), candidates: id => workspace.getCandidates(id),
@@ -320,16 +367,19 @@ async function onImportFile(event: Event) {
   if (!file) return
   try {
     if (file.size > MAX_PROJECT_BACKUP_BYTES) throw new Error(`备份文件超过 ${Math.round(MAX_PROJECT_BACKUP_BYTES / 1048576)} MB 安全上限`)
-    const backup = parseProjectBackup(await file.text())
-    ask({ title: '覆盖本地项目', body: `备份包含 ${backup.novels.length} 本小说和 ${backup.knowledgeBases.length} 个资料库。导入会覆盖当前全部本地数据，建议先备份。`,
-      ok: '覆盖并导入', danger: true, run: async () => { await importProject(backup); toast('项目导入成功') } })
+    const parsed = await parseProjectBackupFile(file)
+    const imageHint = parsed.blobs.length ? `和 ${parsed.blobs.length} 张作品图片` : ''
+    ask({ title: '覆盖本地项目', body: `备份包含 ${parsed.backup.novels.length} 本小说、${parsed.backup.knowledgeBases.length} 个资料库${imageHint}。导入会覆盖当前全部本地数据，建议先备份。`,
+      ok: '覆盖并导入', danger: true, run: async () => { await importProjectFile(parsed); toast('项目导入成功') } })
   } catch (e) { toastError(e, '无法读取备份文件') }
 }
 async function exportProject() {
   busy.value = true
   try {
     const backup = await exportProjectSnapshot()
-    downloadProjectBackup(backup, `mobish-backup-${new Date().toISOString().slice(0, 10)}.json`)
+    const exported = await createProjectBackupFile(backup)
+    const url = URL.createObjectURL(exported.blob)
+    const link = document.createElement('a'); link.href = url; link.download = `mobish-backup-${new Date().toISOString().slice(0, 10)}.${exported.filename.endsWith('.zip') ? 'zip' : 'json'}`; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url)
     lastBackup.value = new Date().toISOString()
     try { localStorage.setItem(BACKUP_KEY, lastBackup.value) } catch { /* 仅用于显示 */ }
     if (IS_WEB_BUILD) void requestPersistentStorage()
@@ -372,6 +422,7 @@ function closeStarPrompt() {
 }
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
+  await loadCoverAssets()
   starPrompt.value = shouldShowStarPrompt(totalChapters.value)
   document.addEventListener('click', closeMenu)
   window.addEventListener('keydown', onKey)
@@ -385,7 +436,7 @@ onMounted(async () => {
     try { await workspace.hydrateFromPersistence(n.id) } catch { /* 提示只是便利，读取失败不影响书架 */ }
   }
 })
-onBeforeUnmount(() => { document.removeEventListener('click', closeMenu); window.removeEventListener('keydown', onKey); clearInterval(timer) })
+onBeforeUnmount(() => { document.removeEventListener('click', closeMenu); window.removeEventListener('keydown', onKey); clearInterval(timer); coverAssetUrls.value.forEach(url => URL.revokeObjectURL(url)) })
 </script>
 
 <style scoped>

@@ -199,7 +199,7 @@ type GuideModel = Pick<ModelConfig, 'kind'> & {
 }
 
 export function isModelReadyForOnboarding(model: GuideModel, currentEnvironment: GuideEnvironment, currentFingerprint: string): boolean {
-  return model.kind !== 'embedding' && model.connectionTest?.status === 'ok'
+  return (model.kind || 'chat') === 'chat' && model.connectionTest?.status === 'ok'
     && model.connectionTest.environment === currentEnvironment && model.connectionTest.fingerprint === currentFingerprint
 }
 
@@ -225,7 +225,7 @@ export function deriveOnboardingChecklist({ state, novels, models, readyModelIds
   const { path, achieved } = state
   const relevantNovels = novels.filter(novel => novel.status !== 'trash')
   const activeNovel = resumeTarget(relevantNovels.filter(novel => novel.status !== 'archived'))?.novel
-  const chatModels = models.filter(model => model.kind !== 'embedding')
+  const chatModels = models.filter(model => (model.kind || 'chat') === 'chat')
   const firstBook = achieved.includes('first_book_created') || relevantNovels.length > 0
   const chapterAchievement = achieved.includes('first_chapter_saved')
   const firstChapter = relevantNovels.some(novel => novel.chapters.some(chapter =>

@@ -44,7 +44,7 @@ export function collectDiagnostics(input: DiagnosticsInput, env: { userAgent?: s
     data: { novels: input.novels.length, chapters, writtenChapters: written,
       knowledgeBases: input.knowledgeBases.length, knowledgeEntries: input.knowledgeBases.reduce((sum, kb) => sum + kb.entries.length, 0) },
     models: input.models.map(model => ({
-      kind: model.kind === 'embedding' ? '向量模型' : '写作／对话', provider: providerLabel(model.baseUrl), model: model.modelName,
+      kind: model.kind === 'embedding' ? '向量模型' : model.kind === 'image' ? '图片模型' : '写作／对话', provider: providerLabel(model.baseUrl), model: model.modelName,
       hasKey: !!model.apiKey?.trim(), maxTokens: model.maxTokens,
       tasks: Object.entries(input.assignments).filter(([, id]) => id === model.id).map(([task]) => task),
     })),

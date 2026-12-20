@@ -4,6 +4,7 @@ import { storyDecisionSourceVersion } from '@/services/storyDecisions'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
 import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock, StorySecretSetting } from '@/types/novel'
+import type { CoverTextLayout } from '@/types/image'
 import { genres } from '@/data/genres'
 import { loadAllNovelsFromDb, saveNovelToDb, deleteNovelFromDb } from '@/services/db/novels'
 import { createRevisionPersistence, type PreparedPersistence } from './revisionPersistence'
@@ -48,6 +49,8 @@ import { remapStagesForVolumes, saveVolumeStages as commitVolumeStages } from '@
 import { deleteImportJobsForNovel } from '@/services/manuscriptImportStorage'
 import { deleteFullImportJobsForNovel } from '@/services/manuscriptFullImportStorage'
 import { useManuscriptImportStore } from './manuscriptImport'
+import { deleteImageProject } from '@/services/imageAssetStore'
+import { normalizeCoverLayout } from '@/services/coverCanvas'
 
 // 生成唯一 ID
 function generateId(): string {
@@ -338,6 +341,27 @@ export const useNovelStore = defineStore('novel', () => {
     if ((novel.coverId || '') === coverId) return
     if (coverId) novel.coverId = coverId
     else delete novel.coverId
+    touchNovel(novel, new Date().toISOString())
+  }
+
+  /** Set or clear a generated cover while retaining the author's built-in cover choice for fallback. */
+  function setCoverAsset(id: string, assetId: string | undefined) {
+    const novel = getNovel(id)
+    if (!novel) throw new Error('作品不存在，请重新打开书架。')
+    if (assetId) novel.coverAssetId = assetId
+    else delete novel.coverAssetId
+    delete novel.coverLayout
+    touchNovel(novel, new Date().toISOString())
+  }
+
+  function setCoverLayout(id: string, layout: CoverTextLayout | undefined) {
+    const novel = getNovel(id)
+    if (!novel) throw new Error('作品不存在，请重新打开书架。')
+    if (layout) {
+      // 与导出服务共用同一套边界校验，避免书架状态保存出无法读取的排版配置。
+      const normalized = normalizeCoverLayout(layout)
+      novel.coverLayout = normalized
+    } else delete novel.coverLayout
     touchNovel(novel, new Date().toISOString())
   }
 
@@ -696,6 +720,7 @@ export const useNovelStore = defineStore('novel', () => {
       await flushPendingSaves()
       useManuscriptImportStore().cancelForNovel(id)
       await deleteNovelFromDb(id)
+      await deleteImageProject(id)
       novels.value = novels.value.filter(novel => novel.id !== id)
       persistence.forget(id)
       deleteImportJobsForNovel(id)
@@ -1554,6 +1579,8 @@ export const useNovelStore = defineStore('novel', () => {
     updateStyleBinding,
     setWritingMode,
     setCover,
+    setCoverAsset,
+    setCoverLayout,
     setCharacterFields,
     setChapterLengthPolicy,
     saveChapterLengthPolicy,

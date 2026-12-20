@@ -15,6 +15,7 @@ import {
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { saveSkeletonRevision, skeletonCompletionIssues, skeletonContentSignature } from './creationDraft'
 import { volumeChapterRanges, volumeForChapterPlan } from './volumeParsing'
+import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
 function splitRules(value: string): string[] {
   return value.split(/[\n；;。]+/).map(item => item.trim()).filter(Boolean).slice(0, 20)
@@ -212,11 +213,13 @@ export function confirmCreationSkeleton(draft: CreationDraft, now: string): Crea
   const selected = draft.skeletons.find(item => item.id === selectedSkeletonId)!
   const issues = skeletonCompletionIssues(selected)
   if (issues.length) throw new Error(issues.join('；'))
-  if (draft.selectedSkeletonId === selectedSkeletonId && draft.approval.skeleton === 'approved' && selected.approval === 'approved') return draft
+  if (draft.selectedSkeletonId === selectedSkeletonId && draft.approval.skeleton === 'approved' && selected.approval === 'approved') {
+    return recordCreationUpstreamCheck(draft, undefined, 'skeleton', now)
+  }
   const previous = draft.skeletons.find(item => item.id === draft.selectedSkeletonId && item.approval === 'approved')
   const directionChanged = !previous || skeletonContentSignature(previous) !== skeletonContentSignature(selected)
   const skeletons = draft.skeletons.map(item => item.id === selectedSkeletonId ? { ...item, approval: 'approved' as const, updatedAt: now } : item)
-  return {
+  const next: CreationDraft = {
     ...draft,
     skeletons,
     selectedSkeletonId,
@@ -227,6 +230,7 @@ export function confirmCreationSkeleton(draft: CreationDraft, now: string): Crea
     scenePlans: directionChanged ? invalidateSceneApprovals(draft.scenePlans) : draft.scenePlans,
     updatedAt: now,
   }
+  return recordCreationUpstreamCheck(next, undefined, 'skeleton', now)
 }
 
 export function reviseCreationSkeleton(draft: CreationDraft, selectedId: string, skeleton: PlotSkeleton | undefined, now: string, id: () => string = () => crypto.randomUUID()): CreationDraft {

@@ -230,7 +230,7 @@ watch([materialMode, () => materials.value.length], ([mode, count], [previous]) 
   if (mode === '本人作品') source.value = 'own'
   else if (mode === '拆书原文' || previous === '本人作品') source.value = 'reference'
 })
-const modelOptions = computed(() => config.models.filter(model => model.kind !== 'embedding')
+const modelOptions = computed(() => config.models.filter(model => (model.kind || 'chat') === 'chat')
   .map(model => ({ value: model.id, label: model.name || model.modelName })))
 const model = computed(() => config.models.find(model => model.id === modelId.value) || config.getModelForTask('outline'))
 const stats = computed(() => measureStyle(materials.value.map(item => ({ ...item, text: item.countWhole ? (item.fullText ?? item.text) : item.text }))))

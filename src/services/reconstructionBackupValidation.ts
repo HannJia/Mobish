@@ -297,12 +297,14 @@ const scene = object({ id, chapterPlanId: id, order: integer, ...strings('title 
 const initialInput: Check = (value, path) => {
   try { assertCreationEntryInput(value, path) } catch { fail(path) }
 }
+const upstreamCheck = object({ contract: optional(text), skeleton: optional(text), outline: optional(text), checkedAt: date })
 const draft = object({ id, entry: oneOf('idea', 'import', 'blank'), initialInput: optional(initialInput), mode: oneOf('author', 'collaborative', 'autonomous'), stage: oneOf(...stages), contract,
   skeletons: list(skeleton), selectedSkeletonId: optional(id), volumes: list(volume), chapterPlans: list(chapterPlan), scenePlans: list(scene),
   editingSkeletonId: optional(id), skeletonHistory: optional(list(skeletonRevision)), skeletonAttempts: optional(list(skeletonAttempt)), editorDrafts: optional(list(creationEditor)),
   sceneRecovery: optional(assertScenePlanningRecovery), lastSurface: optional(oneOf('contract', 'skeleton', 'outline', 'volumes', 'ready')),
   outlineCandidate: optional(object({ content: text, source: oneOf('author', 'model'), complete: optional(boolean), skeletonId: optional(id), contextBaseline: text, directionSignature: text, updatedAt: date })),
   acceptedOutline: optional(object({ contentSignature: id, directionSignature: text, confirmedAt: date })),
+  upstreamChecks: optional(object({ skeleton: optional(upstreamCheck), outline: optional(upstreamCheck), 'volume-outline': optional(upstreamCheck) })),
   approval: (value, path) => {
     object({})(value, path)
     for (const [key, item] of Object.entries(value as object)) {

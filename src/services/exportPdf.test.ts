@@ -31,6 +31,13 @@ describe('pdf export', () => {
     expect(html).toContain('<h1>《驿路&lt;春&gt;》</h1>\n<h2>第1章 入驿</h2>')
   })
 
+  it('adds a validated standalone cover page to the complete PDF HTML', () => {
+    const html = pdfHtml(novel, { coverDataUrl: 'data:image/jpeg;base64,AA==' })
+    expect(html).toContain('<section class="cover-page"><img class="cover-img" src="data:image/jpeg;base64,AA==" alt="作品封面" /></section>')
+    expect(pdfHtml(novel, { coverDataUrl: 'data:text/html;base64,AA==' })).not.toContain('<section class="cover-page">')
+    expect(pdfHtml(novel, { bodyOnly: true, coverDataUrl: 'data:image/jpeg;base64,AA==' })).not.toContain('<section class="cover-page">')
+  })
+
   it('has the desktop app print the cleaned manuscript and downloads the result', async () => {
     const exportPdf = vi.fn().mockResolvedValue(new Uint8Array([37, 80, 68, 70]))
     ;(window as { electronAPI?: unknown }).electronAPI = { exportPdf }

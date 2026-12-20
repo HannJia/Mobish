@@ -197,6 +197,8 @@
 
             <div class="detail-actions">
               <button type="button" class="m-btn sm" @click="editChar(selectedChar)">编辑</button>
+              <button type="button" class="m-btn sm zhu" @click="imageStudioOpen = true">AI 生成形象</button>
+              <button v-if="selectedChar.avatarImage" type="button" class="m-btn sm ghost" @click="confirmRemoveCharacterImage(selectedChar)">移除形象</button>
               <button type="button" class="m-btn sm ghost danger" :aria-busy="deletingCharacter" :disabled="deletingCharacter" @click="confirmRemoveChar(selectedChar.id)">删除</button>
             </div>
           </div>
@@ -354,6 +356,8 @@
         <button v-else type="button" class="m-btn zhu" :aria-busy="relationshipScanning" :disabled="relationshipScanning || !relationshipChapter?.content.trim() || characterHistoryLoading || !!characterHistoryError" @click="aiScanRelationships">分析所选章节</button>
       </template>
     </V3Modal>
+    <ImageStudioModal v-if="novel && selectedChar" v-model:show="imageStudioOpen" :novel-id="novel.id" target-kind="character" :target-id="selectedChar.id"
+      :draft-context="{ targetKind: 'character', novel, character: selectedChar }" />
   </div>
   </BookPage>
 </template>
@@ -373,6 +377,7 @@ import V3Modal from '@/v3/components/V3Modal.vue'
 import V3Field from '@/v3/components/form/V3Field.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
 import V3Select from '@/v3/components/form/V3Select.vue'
+import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
 import { useNovelStore } from '@/stores/novel'
 import { useConfigStore } from '@/stores/config'
 import { useThemeStore } from '@/stores/theme'
@@ -399,6 +404,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { characterAvatars, genericAvatars, matchBookAvatars, novelAvatarEra, type AvatarMatch } from '@/data/characterAvatars'
 import type { CharacterAvatarEra, CharacterAvatarGender } from '@/data/characterAvatars'
 import charactersArt from '@/assets/v3/empty/characters.webp'
+import { removeCharacterImage } from '@/services/imageGenerationFlow'
 
 const route = useRoute()
 const router = useRouter()
@@ -443,6 +449,23 @@ const statusFilter = ref<string | null>(null)
 const selectedId = ref('')
 const showDetail = ref(false)
 const showAddModal = ref(false)
+const imageStudioOpen = ref(false)
+function confirmRemoveCharacterImage(char: Character) {
+  dialog.warning({
+    title: '移除人物形象？',
+    content: `移除后将清除「${char.name}」的自定义头像，恢复默认头像。`,
+    positiveText: '移除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await removeCharacterImage(novelId.value, char.id)
+        msg.success('已移除人物形象')
+      } catch (error) {
+        msg.error((error as Error).message || '移除人物形象失败，请重试。')
+      }
+    },
+  })
+}
 const savingEdit = ref(false)
 const saveError = ref('')
 const scanning = ref(false)

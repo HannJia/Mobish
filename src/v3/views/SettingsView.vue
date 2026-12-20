@@ -74,7 +74,7 @@
               <div class="model-detail model-key">{{ maskKey(model.apiKey) }}</div>
               <!-- 类型只作文字说明；标签只列实际会用到这个模型的任务（含未分配时的默认和对话跟随大纲）。 -->
               <div class="model-badges">
-                <span class="model-kind-text">{{ model.kind === 'embedding' ? '向量模型' : '写作／对话模型' }} ·</span>
+                <span class="model-kind-text">{{ model.kind === 'embedding' ? '向量模型' : model.kind === 'image' ? '图像模型' : '写作／对话模型' }} ·</span>
                 <template v-if="modelTasks(model).length">
                   <span v-for="task in modelTasks(model)" :key="task.key" class="badge" :class="task.className" :title="task.title">{{ task.label }}</span>
                 </template>
@@ -82,7 +82,7 @@
               </div>
             </div>
             <div class="model-actions">
-              <button v-if="model.kind === 'embedding'" type="button" class="m-btn xs ghost" :aria-busy="testingId === model.id" @click="testModel(model)">
+              <button v-if="model.kind === 'embedding' || model.kind === 'image'" type="button" class="m-btn xs ghost" :title="model.kind === 'image' ? '只检查接口连通性，不生成图片、不产生生图费用' : undefined" :aria-busy="testingId === model.id" @click="testModel(model)">
                 {{ testingId === model.id ? '测试中...' : '测试' }}
               </button>
               <span v-else :data-guide="firstChatModelId === model.id ? 'settings.test' : undefined" @click="onboarding.markSeen('settings.test')">
@@ -102,7 +102,7 @@
       </div>
       <div class="model-form">
         <div class="model-kind-field">
-          <div class="model-kind-switch" role="radiogroup" aria-label="模型类型">
+          <div class="model-kind-switch m-seg" role="radiogroup" aria-label="模型类型">
             <button v-for="option in modelKindOptions" :key="option.value" type="button" role="radio" class="model-kind-option"
               :class="{ on: modelForm.kind === option.value }" :aria-checked="modelForm.kind === option.value"
               :disabled="Boolean(editingModel) && modelForm.kind !== option.value" @click="modelForm.kind = option.value">
@@ -124,7 +124,14 @@
             <a v-if="activeEmbeddingProvider" :href="activeEmbeddingProvider.consoleUrl" target="_blank" rel="noopener noreferrer">获取 API 密钥</a></p>
           <p v-if="activeEmbeddingProvider?.signupUrl" class="model-discovery-hint">还没有账号？<a :href="activeEmbeddingProvider.signupUrl" target="_blank" rel="noopener noreferrer">注册{{ activeEmbeddingProvider.label.replace(/（.*$/, '') }}</a>。{{ activeEmbeddingProvider.signupNote }}</p>
         </V3Field>
-        <V3Field v-if="!editingModel && modelForm.kind !== 'embedding'" label="常用服务商（选填）">
+        <V3Field v-if="!editingModel && modelForm.kind === 'image'" label="图片服务商（选填）">
+          <div class="provider-presets" role="group" aria-label="图片生成服务商">
+            <button v-for="preset in IMAGE_PROVIDER_PRESETS" :key="preset.id" type="button" class="m-btn xs" :class="{ pri: activeImageProvider?.id === preset.id }"
+              :aria-pressed="activeImageProvider?.id === preset.id" @click="applyImagePreset(preset)">{{ preset.label }}</button>
+          </div>
+          <p class="model-discovery-hint">仅列出明确支持 OpenAI 兼容 /images/generations 的服务商。也可以填写其他兼容服务的接口地址。</p>
+        </V3Field>
+        <V3Field v-if="!editingModel && modelForm.kind === 'chat'" label="常用服务商（选填）">
           <div class="provider-presets" role="group" aria-label="常用服务商">
             <div v-for="group in providerPresetGroups" :key="group.label" class="provider-row">
               <span class="provider-group">{{ group.label }}</span>
@@ -137,15 +144,15 @@
         <V3Field label="接口地址">
           <V3Input
             v-model:value="modelForm.baseUrl"
-            :placeholder="modelForm.kind === 'embedding' ? '如：https://api.siliconflow.cn/v1；本地服务如 http://127.0.0.1:11434/v1' : '如：https://api.deepseek.com'"
+            :placeholder="modelForm.kind === 'embedding' ? '如：https://api.siliconflow.cn/v1；本地服务如 http://127.0.0.1:11434/v1' : modelForm.kind === 'image' ? '如：https://api.openai.com/v1' : '如：https://api.deepseek.com'"
             @update:value="handleModelSourceChange"
           />
         </V3Field>
         <p v-if="activeProvider" class="model-discovery-hint provider-note">
           {{ activeProvider.label }}：{{ activeProvider.searchNote }}
-          <a :href="activeProvider.consoleUrl" target="_blank" rel="noopener noreferrer">{{ activeProvider.region === 'local' ? '前往官网下载' : '申请 API 密钥' }}</a>
+          <a v-if="activeProvider.consoleUrl" :href="activeProvider.consoleUrl" target="_blank" rel="noopener noreferrer">{{ activeProvider.region === 'local' ? '前往官网下载' : '申请 API 密钥' }}</a>
         </p>
-        <p v-if="modelForm.kind !== 'embedding' && webChatBlocked(modelForm.baseUrl)" class="model-discovery-hint provider-web-note" role="note">{{ WEB_CHAT_BLOCKED }}</p>
+        <p v-if="modelForm.kind === 'chat' && webChatBlocked(modelForm.baseUrl)" class="model-discovery-hint provider-web-note" role="note">{{ WEB_CHAT_BLOCKED }}</p>
         <p v-if="activeProvider?.signupUrl" class="model-discovery-hint">
           还没有账号？<a :href="activeProvider.signupUrl" target="_blank" rel="noopener noreferrer">注册{{ activeProvider.label.replace(/（.*$/, '') }}</a>。{{ activeProvider.signupNote }}
         </p>
@@ -155,7 +162,7 @@
               v-model:value="modelForm.apiKey"
               type="password"
               autocomplete="off"
-              :placeholder="editingModel ? '留空则保留当前 API 密钥' : '填写服务商提供的 API 密钥'"
+              :placeholder="editingModel ? '留空则保留当前 API 密钥' : isLocalModelUrl(modelForm.baseUrl) ? '可留空；若本机服务要求密钥请手动填写' : '填写服务商提供的 API 密钥'"
               @update:value="handleModelSourceChange"
             />
             <a
@@ -172,7 +179,7 @@
         <V3Field label="模型名称（原始 ID）">
           <V3Input
             v-model:value="modelForm.modelName"
-            :placeholder="modelForm.kind === 'embedding' ? (activeEmbeddingProvider?.modelHint || '如：text-embedding-v4 / bge-m3') : activeProvider ? activeProvider.modelHint : '如：deepseek-chat / gpt-4o / qwen-max'"
+            :placeholder="modelForm.kind === 'embedding' ? (activeEmbeddingProvider?.modelHint || '如：text-embedding-v4 / bge-m3') : modelForm.kind === 'image' ? (activeImageProvider?.modelHint || '如：gpt-image-1') : activeProvider ? activeProvider.modelHint : '如：deepseek-chat / gpt-4o / qwen-max'"
             @update:value="handleManualModelNameChange"
           />
           <div class="model-discovery-row">
@@ -215,7 +222,7 @@
           </p>
           <p v-if="modelDiscoveryError" class="model-discovery-error">{{ modelDiscoveryError }}</p>
         </V3Field>
-        <details v-if="modelForm.kind !== 'embedding'" class="model-advanced">
+        <details v-if="modelForm.kind === 'chat'" class="model-advanced">
           <summary>高级参数与联网测试</summary>
           <V3Field label="对话接口格式">
             <V3Select v-model:value="modelForm.apiProtocol" :options="aiProtocolOptions" aria-label="对话接口格式" />
@@ -314,6 +321,11 @@
             <V3Select :value="configStore.assignments.embedding || ''" :options="embeddingModelOptions" aria-label="语义检索模型" placeholder="选择向量模型" @update:value="(v: string) => configStore.setAssignment('embedding', v)" />
             <p class="assignment-recommend">推荐：支持中文的向量模型。例如 bge-m3、通义 text-embedding-v4、OpenAI text-embedding-3 系列。</p>
             <p class="assignment-hint">使用支持 Embedding 的向量模型。</p>
+          </V3Field>
+          <V3Field class="assignment-item image-assignment" label="图片生成">
+            <V3Select :value="configStore.assignments.image || ''" :options="imageModelOptions" aria-label="图片生成模型" placeholder="选择图片模型" @update:value="(v: string) => configStore.setAssignment('image', v)" />
+            <p class="assignment-recommend">选择明确支持图片生成接口的模型，例如 gpt-image-1 或兼容服务的图片模型。</p>
+            <p class="assignment-hint">仅列出已配置的图片模型。未配置时请先添加图像模型，图片任务不会回退到对话模型。</p>
           </V3Field>
         </div>
       </section>
@@ -617,7 +629,7 @@ import { AI_PROTOCOL_LABELS, type AiProtocol } from '@/services/aiProtocols'
 import { testEmbeddingConnection } from '@/services/embeddings'
 import { modelConnectionFingerprint } from '@/services/modelConnectionTest'
 import { chatSearchModeOptions, splitSearchMode } from '@/services/chatSearch'
-import { detectModelProvider, WEB_CHAT_BLOCKED, webChatBlocked, EMBEDDING_PROVIDER_PRESETS, isEmbeddingModelName, isLocalModelUrl, MODEL_PROVIDER_PRESETS, RECOMMENDED_EMBEDDING_MODELS, type ChatSearchAdapter, type EmbeddingProviderPreset, type ModelProviderPreset } from '@/services/modelProviders'
+import { detectModelProvider, WEB_CHAT_BLOCKED, webChatBlocked, EMBEDDING_PROVIDER_PRESETS, IMAGE_PROVIDER_PRESETS, isEmbeddingModelName, isLocalModelUrl, MODEL_PROVIDER_PRESETS, RECOMMENDED_EMBEDDING_MODELS, type ChatSearchAdapter, type EmbeddingProviderPreset, type ImageProviderPreset, type ModelProviderPreset } from '@/services/modelProviders'
 import { fetchStarCount, GITHUB_REPO_URL } from '@/services/githubStar'
 import { useNovelStore } from '@/stores/novel'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -832,13 +844,18 @@ const editingSkill = ref<string | null>(null)
 const embeddingForm = reactive({ batchSize: configStore.embedding.batchSize })
 const assignedEmbeddingModel = computed(() => configStore.getModelForTask('embedding'))
 watch(() => configStore.embedding.batchSize, value => { embeddingForm.batchSize = value })
-const modelKindOptions: Array<{ label: string; value: 'chat' | 'embedding'; icon: IconName; note: string }> = [
+const modelKindOptions: Array<{ label: string; value: 'chat' | 'embedding' | 'image'; icon: IconName; note: string }> = [
   { label: '写作／对话', value: 'chat', icon: 'pen', note: '用于大纲、正文、审查和对话。' },
   { label: '向量模型（Embedding）', value: 'embedding', icon: 'layers', note: '只用于语义检索，按含义查找资料，不能用来写作或对话。' },
+  { label: '图像模型', value: 'image', icon: 'image', note: '只用于图片生成，不能用于大纲、写作、审查、对话或语义检索。' },
 ]
 const embeddingModelOptions = computed(() => [
   { label: '暂不分配', value: '' },
   ...configStore.models.filter(model => model.kind === 'embedding').map(model => ({ label: model.name || model.modelName, value: model.id })),
+])
+const imageModelOptions = computed(() => [
+  { label: '尚未分配', value: '' },
+  ...configStore.models.filter(model => model.kind === 'image').map(model => ({ label: model.name || model.modelName, value: model.id })),
 ])
 const skillTaskOptions = [
   { label: '全部 AI 任务', value: 'all' },
@@ -891,7 +908,7 @@ function importPastedSkill() {
 // 模型表单
 const aiProtocolOptions = [{ value: 'auto', label: '自动识别' }, ...Object.entries(AI_PROTOCOL_LABELS).map(([value, label]) => ({ value, label }))]
 const modelForm = reactive({
-  kind: 'chat' as 'chat' | 'embedding',
+  kind: 'chat' as 'chat' | 'embedding' | 'image',
   name: '',
   baseUrl: '',
   apiKey: '',
@@ -909,7 +926,12 @@ const providerPresetGroups = [
   { label: '海外', items: MODEL_PROVIDER_PRESETS.filter(item => item.region === 'overseas') },
   { label: '本机', items: MODEL_PROVIDER_PRESETS.filter(item => item.region === 'local') },
 ]
-const activeProvider = computed(() => modelForm.kind === 'embedding' ? null : detectModelProvider(modelForm.baseUrl))
+const activeProvider = computed(() => modelForm.kind === 'chat' ? detectModelProvider(modelForm.baseUrl) : null)
+const activeImageProvider = computed(() => {
+  if (modelForm.kind !== 'image') return null
+  const base = modelForm.baseUrl.trim().replace(/\/+$/, '').toLowerCase()
+  return IMAGE_PROVIDER_PRESETS.find(preset => preset.baseUrl && preset.baseUrl.toLowerCase() === base) ?? null
+})
 const activeEmbeddingProvider = computed(() => {
   if (modelForm.kind !== 'embedding') return null
   const base = modelForm.baseUrl.trim().replace(/\/+$/, '').toLowerCase()
@@ -928,6 +950,10 @@ function applyProviderPreset(preset: ModelProviderPreset) {
   modelForm.baseUrl = preset.baseUrl
   modelForm.chatSearchProtocol = 'auto'
   modelForm.apiProtocol = 'auto'
+  handleModelSourceChange()
+}
+function applyImagePreset(preset: ImageProviderPreset) {
+  modelForm.baseUrl = preset.baseUrl
   handleModelSourceChange()
 }
 type ModelDraft = {
@@ -1011,7 +1037,7 @@ const searchTestModel = computed<ModelConfig>(() => ({
 const modelOptions = computed(() => {
   const counts = new Map<string, number>()
   for (const model of configStore.models) counts.set(model.modelName, (counts.get(model.modelName) || 0) + 1)
-  return configStore.models.filter(model => model.kind !== 'embedding').map(model => ({
+  return configStore.models.filter(model => (model.kind || 'chat') === 'chat').map(model => ({
     label: counts.get(model.modelName)! > 1 && model.name && model.name !== model.modelName
       ? `${model.modelName}（备注：${model.name}）`
       : model.modelName,
@@ -1181,7 +1207,8 @@ function handleSaveModel() {
     : null
   const apiKey = modelForm.apiKey.trim() || existingModel?.apiKey || ''
   if (!apiKey && modelForm.kind !== 'embedding' && !isLocalModelUrl(modelForm.baseUrl)) return
-  const config = { ...modelForm, ...splitSearchMode(modelForm.chatSearchProtocol), apiKey, name: modelForm.name.trim() || modelName, modelName,
+  const searchConfig = modelForm.kind === 'chat' ? splitSearchMode(modelForm.chatSearchProtocol) : { chatSearchProtocol: undefined, searchAdapter: undefined }
+  const config = { ...modelForm, ...searchConfig, apiKey, name: modelForm.name.trim() || modelName, modelName,
     apiProtocol: modelForm.kind === 'chat' && modelForm.apiProtocol !== 'auto' ? modelForm.apiProtocol : undefined,
     contextWindow: modelForm.contextWindow && modelForm.contextWindow > 0 ? Math.round(modelForm.contextWindow) : undefined }
   if (editingModel.value) {
@@ -1229,7 +1256,7 @@ function handleBatchSaveModels() {
       maxTokens: modelForm.maxTokens,
       apiProtocol: modelForm.kind === 'chat' && modelForm.apiProtocol !== 'auto' ? modelForm.apiProtocol : undefined,
       ...(modelForm.contextWindow && modelForm.contextWindow > 0 ? { contextWindow: Math.round(modelForm.contextWindow) } : {}),
-      ...splitSearchMode(modelForm.chatSearchProtocol),
+       ...(modelForm.kind === 'chat' ? splitSearchMode(modelForm.chatSearchProtocol) : { chatSearchProtocol: undefined, searchAdapter: undefined }),
     })
     existing.add(key)
     added += 1
@@ -1305,6 +1332,10 @@ async function runModelConnectionTest(model: ModelConfig, quiet = false): Promis
         const result = await testEmbeddingConnection({ enabled: true, baseUrl: snapshot.baseUrl, apiKey: snapshot.apiKey, modelName: snapshot.modelName, batchSize: 1 })
         status = 'ok'
         successMessage = `连接成功：${result.dimensions} 维，${result.latency} ms`
+      } else if (snapshot.kind === 'image') {
+        await listAvailableModels({ baseUrl: snapshot.baseUrl, apiKey: snapshot.apiKey, kind: 'image' }, undefined)
+        status = 'ok'
+        successMessage = '接口连通性正常，只检查接口连通性，不生成图片、不产生生图费用'
       } else {
         const result = await testConnection(snapshot)
         status = result.ok ? 'ok' : 'fail'
@@ -1352,12 +1383,13 @@ const TASK_BADGES = [
   { key: 'review', label: '审查', className: 'badge-review' },
   { key: 'chat', label: '对话', className: 'badge-outline' },
   { key: 'embedding', label: '语义检索', className: 'badge-vector' },
+  { key: 'image', label: '图片生成', className: 'badge-image' },
 ] as const
 /** 实际会用到这个模型的任务：按任务分配解析，包括未分配时的默认模型和对话跟随大纲。 */
 function modelTasks(model: ModelConfig) {
   return TASK_BADGES.filter(task => configStore.getModelForTask(task.key)?.id === model.id).map(task => ({
     ...task,
-    title: task.key === 'chat' && !configStore.models.some(item => item.id === configStore.assignments.chat && item.kind !== 'embedding') ? '对话跟随大纲模型' : '',
+    title: task.key === 'chat' && !configStore.models.some(item => item.id === configStore.assignments.chat && (item.kind || 'chat') === 'chat') ? '对话跟随大纲模型' : '',
   }))
 }
 
@@ -1443,7 +1475,7 @@ function openSkillModal(skill?: WritingSkill) {
 }
 const starCount = ref<number | null>(null)
 const onboarding = useOnboardingStore()
-const firstChatModelId = computed(() => configStore.models.find(model => model.kind !== 'embedding')?.id ?? null)
+const firstChatModelId = computed(() => configStore.models.find(model => (model.kind || 'chat') === 'chat')?.id ?? null)
 async function replayOnboarding() {
   onboarding.replay()
   message.success('已重新开启新手引导，正在返回书架')
@@ -1457,6 +1489,10 @@ const apiKeyConsoleLink = computed(() => {
   if (modelForm.kind === 'embedding') {
     const provider = activeEmbeddingProvider.value
     return provider ? { url: provider.consoleUrl, label: provider.label.replace(/（.*$/, '') } : null
+  }
+  if (modelForm.kind === 'image') {
+    const provider = activeImageProvider.value
+    return provider?.consoleUrl ? { url: provider.consoleUrl, label: provider.label } : null
   }
   const provider = activeProvider.value
   if (!provider || provider.region === 'local') return null
@@ -1814,6 +1850,11 @@ function handleDeleteSkill(id: string) {
   color: var(--jin);
 }
 
+.badge-image {
+  background: var(--zi-soft);
+  color: var(--zi);
+}
+
 .model-actions {
   display: flex;
   gap: 4px;
@@ -1886,7 +1927,7 @@ function handleDeleteSkill(id: string) {
 /* 设置页表单的字段标题比全局默认的 12px 大一号，颜色更深。 */
 .settings-v3 :deep(.m-field-l) { color: var(--ink); font-size: 13px; }
 .model-kind-field { grid-column: 1 / -1; display: grid; gap: 6px; margin-bottom: 14px; }
-.model-kind-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-width: 460px; }
+.model-kind-switch { display: flex; flex-wrap: wrap; gap: 8px; max-width: 560px; }
 .model-kind-option { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; white-space: nowrap; }
 .model-kind-option:hover:not(:disabled) { border-color: var(--line-2); color: var(--ink); }
 .model-kind-option.on { border-color: var(--zhu); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 3px var(--zhu-soft); }

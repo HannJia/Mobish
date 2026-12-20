@@ -49,6 +49,14 @@ interface ElectronAPI {
   configSecurityStatus: () => Promise<{ encryptionAvailable: boolean }>
   webSearchRequest?: (request: import('./services/webSearchService').WebSearchHttpRequest, requestId?: string) => Promise<{ ok: boolean; status: number; text: string }>
   webSearchCancel?: (requestId: string) => void
+  imageFetch?: (url: string) => Promise<{ bytes: Uint8Array; mime: string }>
+  imageAssetReadManifest?: (novelId: string) => Promise<import('./types/image').ImageProjectManifest | null>
+  imageAssetWriteManifest?: (novelId: string, manifest: import('./types/image').ImageProjectManifest) => Promise<void>
+  imageAssetDeleteManifest?: (novelId: string) => Promise<void>
+  imageAssetListManifestNovelIds?: () => Promise<string[]>
+  imageAssetPutBlob?: (bytes: Uint8Array) => Promise<{ sha256: string; mime: string; byteLength: number }>
+  imageAssetGetBlob?: (sha256: string) => Promise<Uint8Array | null>
+  imageAssetPruneOrphans?: () => Promise<number>
   /** 桌面版把排好的书稿 HTML 印成 PDF。 */
   exportPdf?: (html: string) => Promise<Uint8Array>
   onBeforeClose: (callback: () => void | Promise<void>, decide?: () => Promise<import('./services/windowClose').WindowCloseDecision>) => () => void

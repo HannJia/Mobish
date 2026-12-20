@@ -11,6 +11,7 @@ import { createCreationDraftFromNovel, syncCreationDraftPlanning } from './recon
 import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
 import { confirmChapterPlan, requireConfirmedStory } from './reconstructionPlanning'
 import { volumeChapterRanges } from './volumeParsing'
+import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
 export type ChapterPlanInput = Omit<ChapterPlan, 'id' | 'createdAt' | 'updatedAt'>
 export type ChapterPlanEdit =
@@ -133,6 +134,7 @@ export function applyChapterPlanEdit(aggregate: StoryAggregate, edit: ChapterPla
     for (const plan of draft.chapterPlans.filter(plan => plan.status !== 'archived')) draft = confirmChapterPlan(draft, plan.id, now)
     workspace.creationDraft = { ...draft, stage: 'ready', lastSurface: 'ready', volumes: draft.volumes.map(volume => ({ ...volume, approval: 'approved' })),
       approval: { ...draft.approval, 'volume-outline': 'approved', 'chapter-outline': 'approved' }, updatedAt: now }
+    workspace.creationDraft = recordCreationUpstreamCheck(workspace.creationDraft, novel, 'volume-outline', now)
   }
   const reviewChapterIds = edit.action === 'confirm-planning' && !edit.confirmCreation ? []
     : registerChapterReviewInvalidation(novel, novel.chapters.map(chapter => chapter.id))

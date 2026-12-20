@@ -12,7 +12,7 @@ export async function modelConnectionFingerprint(model: ConnectionFingerprintInp
     endpoint: openAiV1BaseUrl(model.baseUrl).toLowerCase(),
     model: model.modelName.trim(),
     kind: model.kind || 'chat',
-    protocol: model.kind === 'embedding' ? undefined : resolveAiProtocol(model),
+    protocol: model.kind === 'embedding' || model.kind === 'image' ? undefined : resolveAiProtocol(model),
     key: model.apiKey.trim(),
   })
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))

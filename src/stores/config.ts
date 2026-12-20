@@ -26,7 +26,7 @@ export interface ModelConfig {
   /** 本机选择的联网方式（通义、智谱、Gemini 或独立搜索服务）；不参与云端配置同步，其他设备按接口地址自动识别。 */
   searchAdapter?: ChatSearchAdapter
   apiProtocol?: AiProtocol // 仅本机生效，自动模式不设置此字段
-  kind?: 'chat' | 'embedding' // 模型用途类型；省略时默认为 chat
+  kind?: 'chat' | 'embedding' | 'image' // 模型用途类型；省略时默认为 chat
   connectionTest?: ModelConnectionTestRecord // 仅本机连接测试记录，不参与云端配置同步
 }
 
@@ -53,6 +53,7 @@ export interface ModelAssignments {
   review: string     // 审查模型 ID
   chat: string       // 对话 / 联网模型 ID；空值动态跟随大纲模型
   embedding?: string // 未分配时禁用向量检索
+  image?: string
 }
 
 export interface EmbeddingConfig {
@@ -325,9 +326,12 @@ export const useConfigStore = defineStore('config', () => {
     const data = input
     models.value = data?.models || []
     Object.assign(assignments, { outline: '', writing: '', review: '', chat: '', embedding: '', ...(data?.assignments || {}) })
+    if (!data?.assignments || !Object.prototype.hasOwnProperty.call(data.assignments, 'image')) delete assignments.image
     for (const task of ['outline', 'writing', 'review', 'chat'] as const) {
-      if (assignments[task] && !models.value.some(m => m.id === assignments[task] && m.kind !== 'embedding')) assignments[task] = ''
+      if (assignments[task] && !models.value.some(m => m.id === assignments[task] && (m.kind || 'chat') === 'chat')) assignments[task] = ''
     }
+    if (assignments.embedding && !models.value.some(m => m.id === assignments.embedding && m.kind === 'embedding')) assignments.embedding = ''
+    if (assignments.image && !models.value.some(m => m.id === assignments.image && m.kind === 'image')) assignments.image = ''
     Object.assign(embedding, DEFAULT_EMBEDDING_CONFIG, data?.embedding || {})
     syncEmbeddingConnection()
     skills.value = mergeSkills(data?.skills)
@@ -337,7 +341,7 @@ export const useConfigStore = defineStore('config', () => {
     Object.assign(webSearchService, normalizeWebSearchService(data?.webSearchService))
     promptOverrides.value = normalizePromptOverrides(data?.promptOverrides)
     setPromptOverrides(promptOverrides.value)
-    isConfigured.value = models.value.some(m => m.kind !== 'embedding')
+    isConfigured.value = models.value.some(m => (m.kind || 'chat') === 'chat')
   }
 
   function syncEmbeddingConnection() {
@@ -447,7 +451,7 @@ export const useConfigStore = defineStore('config', () => {
     const next = saveQueue.then(write, write)
     saveQueue = next.catch(() => undefined)
     await next
-    isConfigured.value = models.value.some(model => model.kind !== 'embedding')
+    isConfigured.value = models.value.some(model => (model.kind || 'chat') === 'chat')
   }
 
   async function setRememberSecrets(enabled: boolean) {
@@ -493,7 +497,7 @@ export const useConfigStore = defineStore('config', () => {
     }
     for (const model of candidate.models) {
       const local = models.value.find(item => item.id === model.id && item.baseUrl === model.baseUrl && item.modelName === model.modelName)
-      if (local?.apiProtocol && model.apiProtocol === undefined && model.kind !== 'embedding') model.apiProtocol = local.apiProtocol
+      if (local?.apiProtocol && model.apiProtocol === undefined && (model.kind || 'chat') === 'chat') model.apiProtocol = local.apiProtocol
     }
     const before = JSON.stringify(exportConfig())
     const write = async () => {
@@ -567,13 +571,15 @@ export const useConfigStore = defineStore('config', () => {
       if (connectionChanged) delete model.connectionTest
       if (kindChanged) {
         const newKind = model.kind || 'chat'
-        if (newKind === 'chat' && assignments.embedding === id) {
+        if (newKind !== 'embedding' && assignments.embedding === id) {
           assignments.embedding = ''
           embedding.enabled = false
           embedding.baseUrl = DEFAULT_EMBEDDING_CONFIG.baseUrl
           embedding.apiKey = ''
           embedding.modelName = DEFAULT_EMBEDDING_CONFIG.modelName
-        } else if (newKind === 'embedding') {
+        }
+        if (newKind !== 'image' && assignments.image === id) assignments.image = ''
+        if (newKind !== 'chat') {
           if (assignments.outline === id) assignments.outline = models.value.find(m => m.id !== id && (m.kind || 'chat') === 'chat')?.id || ''
           if (assignments.writing === id) assignments.writing = models.value.find(m => m.id !== id && (m.kind || 'chat') === 'chat')?.id || ''
           if (assignments.review === id) assignments.review = models.value.find(m => m.id !== id && (m.kind || 'chat') === 'chat')?.id || ''
@@ -593,7 +599,7 @@ export const useConfigStore = defineStore('config', () => {
     if (record.environment !== attempt.environment || !isCurrentModelConnectionTest(attempt)) return false
     const model = models.value.find(item => item.id === attempt.modelId)
     if (!model) return false
-    if (protocol && record.status === 'ok' && !model.apiProtocol && model.kind !== 'embedding') model.apiProtocol = protocol
+    if (protocol && record.status === 'ok' && !model.apiProtocol && (model.kind || 'chat') === 'chat') model.apiProtocol = protocol
     model.connectionTest = { ...record }
     if (!isCurrentModelConnectionTest(attempt)) return false
     await saveConfig()
@@ -611,6 +617,7 @@ export const useConfigStore = defineStore('config', () => {
     if (assignments.writing === id) assignments.writing = firstChat?.id || ''
     if (assignments.review === id) assignments.review = firstChat?.id || ''
     if (assignments.chat === id) assignments.chat = ''
+    if (assignments.image === id) assignments.image = ''
     if (wasEmbedding) {
       assignments.embedding = ''
       embedding.enabled = false
@@ -624,15 +631,18 @@ export const useConfigStore = defineStore('config', () => {
   // 获取指定用途的模型配置
   function getModelForTask(task: keyof ModelAssignments): ModelConfig | null {
     const modelId = assignments[task]
+    if (task === 'image') {
+      return models.value.find(m => m.id === modelId && m.kind === 'image') || null
+    }
     if (task === 'chat') {
-      return models.value.find(m => m.id === modelId && m.kind !== 'embedding') || getModelForTask('outline')
+      return models.value.find(m => m.id === modelId && (m.kind || 'chat') === 'chat') || getModelForTask('outline')
     }
     if (task === 'embedding') {
       const model = models.value.find(m => m.id === modelId)
       return model && model.kind === 'embedding' ? model : null
     }
     const candidate = models.value.find(m => m.id === modelId)
-    if (candidate && candidate.kind !== 'embedding') return candidate
+    if (candidate && (candidate.kind || 'chat') === 'chat') return candidate
     return models.value.find(m => (m.kind || 'chat') === 'chat') || null
   }
 
@@ -641,7 +651,10 @@ export const useConfigStore = defineStore('config', () => {
     const model = models.value.find(m => m.id === modelId)
     if (modelId && !model) return
     const kind = model?.kind || 'chat'
-    if (task === 'embedding') {
+    if (task === 'image') {
+      if (modelId && kind !== 'image') return
+      assignments.image = modelId
+    } else if (task === 'embedding') {
       if (modelId && kind !== 'embedding') return
       assignments.embedding = modelId
       if (model && kind === 'embedding') {
@@ -655,7 +668,7 @@ export const useConfigStore = defineStore('config', () => {
         embedding.modelName = DEFAULT_EMBEDDING_CONFIG.modelName
       }
     } else {
-      if (modelId && kind === 'embedding') return
+      if (modelId && kind !== 'chat') return
       assignments[task] = modelId
     }
     saveConfig()
