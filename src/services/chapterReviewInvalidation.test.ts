@@ -3,6 +3,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
 import { createEmptyCreationDraft, type ChapterReview, type ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildReviewContextVersion } from './reconstructionReviewVersion'
+import * as reviewVersions from './reconstructionReviewVersion'
+import { createChapterSourceBinding } from './derivedSources'
+import { invalidateStoryTimeSources, recordStoryTime } from './storyTime'
+import { captureStoryImpact } from './storyImpactAnalysis'
+import { appendStoryImpactReport } from './storyImpactTransactions'
+import type { StoryAggregate } from './storyAggregate'
 import { withStoryReviewInvalidation, withStoryReviewInvalidationAsync, invalidateChapterReviews, noteAuthorInput, prepareStoryReviewIdentities, resetReviewIdentityCache, reviewIdentityCacheStats, reviewIdentityWarmup, deferWarmupDuringChapterSave } from './chapterReviewInvalidation'
 import { captureReplacementBodies, registerChapterReviewInvalidation, retainChapterStatus, retainCompletedCandidateSource } from './chapterReviewInvalidationRequests'
 import { projectChapterReview } from './chapterReviewProjection'
@@ -436,32 +442,34 @@ describe('chapter review invalidation coordinator', () => {
     expect(chapter.status).toBe(changed ? 'writing' : 'completed')
   })
 
-  it('does not project or start warming chapters already invalidated by full-book replacement', async () => {
+  it.each([2, 1_650])('1,650 章替换末尾 %i 章，无需重算、预热或从键重建整书', async count => {
     const { novel } = characterStateFixture()
     const template = novel.chapters[0]
     while (novel.chapters.length < 1_650) novel.chapters.push({ ...template, id: 'replace-' + novel.chapters.length, chapterIndex: novel.chapters.length })
     novel.chapters.forEach((chapter, index) => {
-      chapter.content = `原正文${index}`
+      chapter.content = `原正文${index}`.padEnd(3_455, '山')
       chapter.status = 'finalized'
       chapter.contentReviewSignature = 'old-' + index
     })
     const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
     vi.mocked(projectChapterReview).mockClear()
 
+    const targets = novel.chapters.slice(-count)
     const result = await withStoryReviewInvalidationAsync({ novel, workspace }, [], () => {
-      captureReplacementBodies(novel)
-      for (const chapter of novel.chapters) {
+      captureReplacementBodies(novel, targets)
+      for (const chapter of targets) {
         chapter.content += '替换后'
         chapter.contentReviewSignature = ''
         chapter.contentReviewCoverage = undefined
         retainChapterStatus(novel, chapter)
       }
-      return novel.chapters.map(chapter => chapter.id)
+      return targets.map(chapter => chapter.id)
     })
     await reviewIdentityWarmup()
+    result.assertKnowledgeCurrent([])
     expect(vi.mocked(projectChapterReview)).not.toHaveBeenCalled()
     expect(reviewIdentityCacheStats().rebuiltFromKey).toBe(0)
-    expect(result.reviewChapterIds).toEqual(novel.chapters.map(chapter => chapter.id))
+    expect(result.reviewChapterIds).toEqual(targets.map(chapter => chapter.id))
     expect(novel.chapters.every(chapter => chapter.status === 'finalized')).toBe(true)
   })
 
@@ -492,11 +500,130 @@ describe('chapter review invalidation coordinator', () => {
       replace(novel)
     })
 
-    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes((novel.chapters.length - 1) * 2)
+    expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes((novel.chapters.length - 8) * 2)
     expect(partial.reviewChapterIds).toEqual(full.reviewChapterIds)
     expect(novel.chapters).toEqual(reference.novel.chapters)
     vi.mocked(projectChapterReview).mockClear()
     withStoryReviewInvalidation({ novel, workspace }, [], () => { novel.outline += '新的设定' })
     expect(vi.mocked(projectChapterReview)).toHaveBeenCalledTimes(novel.chapters.length * 2)
+  })
+
+  it.each([
+    { indices: [11, 7, 10], cache: 'cold', summary: true },
+    { indices: [11, 7, 10], cache: 'cold', summary: false },
+    { indices: [11, 7, 10], cache: 'before', summary: true },
+    { indices: [11, 7, 10], cache: 'after', summary: true },
+    { indices: [25, 24], cache: 'cold', summary: true },
+  ])('替换及撤销 $indices 与全量判定和影响报告一致（缓存 $cache，摘要 $summary）', async ({ indices, cache, summary }) => {
+    const { novel } = characterStateFixture()
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], aiRuns: [], canonMutations: [] }
+    const repeated = '那封从来没有人拆开过的旧信此刻正躺在石桥下面。'
+    novel.chapters = Array.from({ length: 26 }, (_, i) => ({
+      ...novel.chapters[0], id: 'sparse-' + i, chapterIndex: i, title: '行程' + i,
+      content: i === 9 ? '  ' : i === 7 || i === 23 ? repeated : '行至驿站' + i + '。',
+      status: i === 23 ? 'locked' : i === 9 ? 'draft' : 'finalized',
+    }))
+    const chapters = novel.chapters
+    if (summary) {
+      chapters[7].summary = '旧信在桥下'
+      chapters[7].summarySource = createChapterSourceBinding(chapters[7], chapters[7].summary, 'author', now)
+    } else {
+      // 没有任何摘要时，两段不同的重复原句分别影响紧邻章和 16 章后的锁定章。
+      chapters[8].content = '从城里送来的最后一批药材已经在门口堆了三天。'
+      chapters[7].content += chapters[8].content
+    }
+    // 下标 8 没有审校记录，13 已失效，23 已锁定且有完整审校。
+    for (const i of [4, 7, 12, 23, 24]) {
+      const chapter = chapters[i], context = buildReviewContextVersion(novel, chapter)
+      const signature = buildChapterReviewSignature(chapter.content, context)
+      chapter.contentReviewSignature = signature
+      chapter.contentReviewCoverage = coverageFor(signature, chapter.content)
+      workspace.chapterReviews!.push({ ...review(chapter.id, buildChapterReviewSourceVersion(chapter.content, context)), id: 'review-' + i })
+    }
+    chapters[13].contentReviewSignature = 'stale'
+    workspace.chapterReviews!.push({ ...review(chapters[13].id, 'old-source'), id: 'review-13', status: 'failed' })
+    const reference = structuredClone({ novel, workspace })
+    const originals = chapters.map(chapter => chapter.content)
+    const first = Math.min(...indices)
+    const suffix = chapters.filter(c => c.chapterIndex >= first && !indices.includes(c.chapterIndex) && c.content.trim()).map(c => c.id)
+    for (const undo of [false, true]) {
+      function replace(aggregate: StoryAggregate, warmOnly = false) {
+        const book = aggregate.novel, before = captureStoryImpact(book, aggregate.workspace)
+        const targets = indices.map(i => book.chapters[i])
+        for (const chapter of targets) {
+          chapter.content = undo ? originals[chapter.chapterIndex] : '改写后' + chapter.chapterIndex
+          chapter.contentReviewSignature = ''
+          chapter.contentReviewCoverage = undefined
+        }
+        if (warmOnly) return []
+        for (const chapter of book.chapters) retainChapterStatus(book, chapter)
+        appendStoryImpactReport(aggregate, before, targets.map(c => ({
+          target: { kind: 'chapter', id: c.id, label: c.title }, action: 'update', fields: ['content'],
+        })), [], now, () => undo ? 'undo' : 'replace')
+        return registerChapterReviewInvalidation(book, book.chapters.map(c => c.id))
+      }
+      resetReviewIdentityCache()
+      const full = withStoryReviewInvalidation(reference, [], () => replace(reference))
+      resetReviewIdentityCache()
+      if (cache !== 'cold') {
+        const warm = structuredClone({ novel, workspace })
+        if (cache === 'after') replace(warm, true)
+        prepareStoryReviewIdentities(warm, [])
+        await reviewIdentityWarmup()
+      }
+      const version = vi.spyOn(reviewVersions, 'buildReviewContextVersion')
+      try {
+        const actual = await withStoryReviewInvalidationAsync({ novel, workspace }, [], () => {
+          captureReplacementBodies(novel)
+          return replace({ novel, workspace })
+        })
+        await reviewIdentityWarmup()
+        if (cache === 'cold') expect(reviewIdentityCacheStats().rebuiltFromKey).toBe(0)
+        expect(actual.reviewChapterIds).toEqual(full.reviewChapterIds)
+        expect(actual.value).toEqual(full.value)
+        expect(workspace.impactReports).toEqual(reference.workspace.impactReports)
+        expect(workspace.chapterReviews).toEqual(reference.workspace.chapterReviews)
+        expect(novel.chapters).toEqual(reference.novel.chapters)
+        expect(chapters[4].contentReviewCoverage?.status).toBe('complete')
+        expect(chapters[23].status).toBe('locked')
+        if (first === 7) {
+          expect(actual.reviewChapterIds).toEqual(expect.arrayContaining([chapters[7].id, chapters[8].id, chapters[23].id]))
+          expect(actual.reviewChapterIds).not.toContain(chapters[9].id)
+        } else expect(actual.reviewChapterIds).toEqual([chapters[24].id, chapters[25].id])
+        expect(version.mock.calls.map(([, chapter]) => chapter.id)).toEqual(cache === 'cold' ? [...suffix, ...suffix] : suffix)
+      } finally { version.mockRestore() }
+    }
+  })
+
+  it('替换同时改总纲时回退，前序章节也按原算法判定', () => {
+    const { novel } = characterStateFixture()
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], canonMutations: [] }
+    const result = withStoryReviewInvalidation({ novel, workspace }, [], () => {
+      captureReplacementBodies(novel)
+      novel.chapters[2].content += '改动'
+      novel.outline += '改动了全书背景'
+    })
+    expect(result.reviewChapterIds).toEqual(novel.chapters.map(c => c.id))
+  })
+
+  it('替换使故事时间锚点失效时，按实际时间和前文输入与全量结果对照', () => {
+    const { novel } = characterStateFixture(), target = novel.chapters[1]
+    recordStoryTime(novel, { chapterId: target.id, chapterIndex: target.chapterIndex, content: target.content,
+      source: 'author', mode: 'absolute', startDay: 1, endDay: 2 }, now, () => 'time-1')
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], canonMutations: [] }
+    const reference = structuredClone({ novel, workspace })
+    function replace(book: typeof novel) {
+      book.chapters[1].content += '天色将晚。'
+      expect(invalidateStoryTimeSources(book)).toBe(1)
+    }
+    const full = withStoryReviewInvalidation(reference, [], () => replace(reference.novel))
+    resetReviewIdentityCache()
+    const actual = withStoryReviewInvalidation({ novel, workspace }, [], () => {
+      captureReplacementBodies(novel, [target])
+      replace(novel)
+    })
+    expect(actual.reviewChapterIds).toEqual(full.reviewChapterIds)
+    expect(actual.reviewChapterIds).toEqual([target.id, novel.chapters[2].id])
+    expect(novel).toEqual(reference.novel)
   })
 })

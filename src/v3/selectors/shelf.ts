@@ -6,8 +6,17 @@ import type { IconName } from '../icons'
 import { areaPath } from '../shell'
 
 export function shelfBookPath(novel: Novel, chapterId?: string): string {
-  return novel.status === 'creating' || (novel.status === 'writing' && !novel.chapters.length)
+  return shelfResumeNeedsContract(novel)
     ? '/generate/' + encodeURIComponent(novel.id) : areaPath('write', novel.id, chapterId)
+}
+
+export function shelfResumeNeedsContract(novel: Novel): boolean {
+  return novel.status === 'creating' || (novel.status === 'writing' && !novel.chapters.length)
+}
+
+export function shelfResumeActionLabel(novel: Novel, chapter?: Chapter): string {
+  if (shelfResumeNeedsContract(novel)) return '继续构思'
+  return chapter ? `回到第${chapter.chapterIndex + 1}章` : '打开章节'
 }
 
 export interface ResumeTarget { novel: Novel; chapter?: Chapter; quote: string }

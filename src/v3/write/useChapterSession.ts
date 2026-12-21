@@ -11,6 +11,7 @@ import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterRev
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { deferWarmupDuringChapterSave, noteAuthorInput } from '@/services/chapterReviewInvalidation'
 import { projectStoryTime } from '@/services/storyTime'
+import { markAiAccepted } from '@/v3/writingLog'
 import { deriveChapterWorkflow, type ChapterWorkflow } from '../selectors/chapterWorkflow'
 import type { Chapter, ChapterRevision, Novel } from '@/types/novel'
 import type { EditorDraft } from '@/types/editorRecovery'
@@ -388,9 +389,14 @@ export function useChapterSession(options: ChapterSessionOptions) {
       if (!candidate) throw new Error('改后的文字与原文相同，正文没有变化。')
       target = candidate
     }
+    const beforeWords = c.content.replace(/\s/g, '').length
     const accepted = await novels.acceptChapterRevision(n.id, c.id, target.id)
     const next = novels.getNovel(n.id)?.chapters.find(item => item.id === c.id)
     if (accepted?.status === 'accepted') {
+      if (revision.source === 'ai' && next) {
+        const netAdded = next.content.replace(/\s/g, '').length - beforeWords
+        if (netAdded > 0) markAiAccepted(netAdded)
+      }
       if (next && sequence === loadSequence) {
         persistedContent = next.content
         acceptedAiTexts.push(finalText)
@@ -420,8 +426,13 @@ export function useChapterSession(options: ChapterSessionOptions) {
     const revision = await novels.proposeChapterRevision(n.id, c.id, before.slice(0, start) + replacement + before.slice(end),
       'user', '采纳审校修改', { expectedBaseContent: before })
     if (!revision) throw new Error('正文没有变化。')
+    const beforeWords = before.replace(/\s/g, '').length
     const accepted = await novels.acceptChapterRevision(n.id, c.id, revision.id, { findingId, reviewVersion: version })
     const next = novels.getNovel(n.id)?.chapters.find(item => item.id === c.id)
+    if (accepted?.status === 'accepted' && next) {
+      const netAdded = next.content.replace(/\s/g, '').length - beforeWords
+      if (netAdded > 0) markAiAccepted(netAdded)
+    }
     if (accepted?.status === 'accepted' && next && sequence === loadSequence) {
       persistedContent = next.content
       setEditor(next.content, next.title)

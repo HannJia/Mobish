@@ -71,7 +71,7 @@
           <button class="m-btn" type="button" :aria-expanded="controlOpen" @click="controlOpen = !controlOpen">{{ controlOpen ? '收起任务控制' : latestRun ? '任务控制' : '设置并开始任务' }}</button>
         </div>
       </section>
-      <p v-if="latestRun?.error && latestRun.status !== 'completed'" class="run-note" role="status">{{ latestRun.error }}</p>
+      <p v-if="latestRun?.error" class="run-note" role="status">{{ latestRun.error }}</p>
       <section v-if="checkpointPendingCanon.total" class="ckpt-canon-reminder" role="status" aria-label="检查点待确认记忆候选">
         <p>{{ checkpointPendingCanon.summary }}</p>
         <div class="ckpt-canon-links">
@@ -111,10 +111,11 @@
         <div class="bm-l second"><span>剩余</span><b>{{ fmt(budget.remaining) }}</b></div>
         <div class="bm-l second"><span>请求</span><b>{{ budget.requests }}{{ budget.requestLimit ? ' / ' + budget.requestLimit : '' }}</b></div>
         <table v-if="ledger.length" class="ledger"><tbody><tr v-for="row in ledger" :key="row.key"><td>{{ row.label }}<small v-if="row.reserved">（进行中）</small></td><td>{{ row.reserved ? '预估 ' : '' }}{{ fmt(row.tokens) }}</td></tr></tbody></table>
-        <p v-else class="ledger-empty">任务开始后会在这里显示 AI 用量记录。</p>
+        <p v-if="hasConservativeUsage" class="budget-note">失败或中止的请求按保守预估记入已用额度，避免超出预算上限。</p>
+        <p v-if="!ledger.length" class="ledger-empty">任务开始后会在这里显示 AI 用量记录。</p>
       </section>
       <h2 class="h-sec">运行日志</h2>
-      <ol v-if="logRows.length" class="log"><li v-for="row in logRows" :key="row.id"><b>{{ row.time }}</b>第 {{ row.chapter }} 章 {{ row.phase }} · {{ row.status }}</li></ol>
+      <ol v-if="logRows.length" class="log"><li v-for="row in logRows" :key="row.id"><b>{{ row.time }}</b>第 {{ row.chapter }} 章 {{ row.phase }} · {{ row.status }}<span v-if="row.reason">：{{ row.reason }}</span></li></ol>
       <p v-else class="ledger-empty log-empty">暂无运行记录。</p>
       <p class="iso"><V3Icon name="refresh" size="s" /><span>中断后可从最近检查点恢复，已完成的请求不会重复计费。</span></p>
     </aside>
@@ -200,6 +201,7 @@ const checkpointPendingCanon = computed(() => novel.value
   : { total: 0, chapters: [], summary: '' })
 const budget = computed(() => deriveBudget(latestRun.value))
 const ledger = computed(() => deriveLedger(latestRun.value))
+const hasConservativeUsage = computed(() => ledger.value.some(row => row.conservative))
 const stops = computed(() => stopConditions(latestRun.value))
 const lengthText = computed(() => novel.value ? lengthRange(novel.value) : '')
 const chapterLengthPolicy = computed(() => resolveChapterLengthPolicy(novel.value?.chapterLengthPolicy))
@@ -310,12 +312,18 @@ function formatLogTime(iso?: string) {
 }
 const logRows = computed(() => (latestRun.value?.requests || []).slice(-8).reverse().map(request => ({
   id: request.id, chapter: request.chapterIndex + 1, phase: phaseLabel[request.phase], status: requestStatus(request.status),
+  reason: requestReason(request),
   time: formatLogTime(request.completedAt || request.startedAt),
 })))
 
 function fmt(value: number | undefined) { return value === undefined ? '—' : value.toLocaleString() }
 function statusLabel(status: AiRun['status']) { return ({ queued: '排队中', running: '运行中', paused: '已暂停', completed: '已完成', failed: '失败', cancelled: '已取消', needs_author: '等待你确认' } as Record<AiRun['status'], string>)[status] }
-function requestStatus(status: AiRunRequest['status']) { return ({ pending: '请求中', completed: '已完成', failed: '失败', interrupted: '已中断', unknown: '结果未知', not_sent: '未发送' } as Record<AiRunRequest['status'], string>)[status] }
+function requestStatus(status: AiRunRequest['status']) { return ({ pending: '请求中', completed: '已完成', failed: '失败', interrupted: '已中止', unknown: '结果未知', not_sent: '未发送' } as Record<AiRunRequest['status'], string>)[status] }
+function requestReason(request: AiRunRequest): string {
+  if (request.status === 'failed') return latestRun.value?.error || '模型请求失败，已按保守预估记入已用额度。'
+  if (request.status === 'interrupted') return latestRun.value?.error || '任务被暂停或离开页面，未完成请求按保守预估记入已用额度。'
+  return ''
+}
 
 onMounted(async () => {
   try {
@@ -404,6 +412,7 @@ onMounted(async () => {
 .ledger td:last-child { text-align: right; font-family: var(--f-num); }
 .ledger small { color: var(--ink-4); }
 .ledger-empty { margin: 10px 0 0; color: var(--ink-3); font-size: 13px; }
+.budget-note { margin: 10px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 .log { margin: 0; padding: 10px 12px; max-height: 240px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-3); font: 12px/1.75 var(--f-num); }
 .log b { margin-right: 8px; color: var(--ink-2); font-weight: 500; }
 .log-empty { padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; }

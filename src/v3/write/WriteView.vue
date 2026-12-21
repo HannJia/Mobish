@@ -2,10 +2,10 @@
   <Teleport defer to="#v3-crumb">
     <router-link v-if="session.novel.value" class="crumb-link" to="/" :title="session.novel.value.title">《{{ session.novel.value.title }}》</router-link>
     <template v-if="currentGroup"><span class="crumb-sep crumb-volume-sep">/</span><span class="crumb-volume" :title="currentGroup.label">{{ currentGroup.label }}</span></template>
-    <span class="crumb-sep">/</span><span class="crumb-b" :title="session.title.value">第{{ (session.chapter.value?.chapterIndex ?? 0) + 1 }}章 {{ chapterTitleForDisplay(session.title.value, session.chapter.value?.chapterIndex ?? 0) }}</span>
+    <template v-if="session.chapter.value"><span class="crumb-sep">/</span><span class="crumb-b" :title="session.title.value">第{{ session.chapter.value.chapterIndex + 1 }}章 {{ chapterTitleForDisplay(session.title.value, session.chapter.value.chapterIndex) }}</span></template>
   </Teleport>
   <Teleport defer to="#v3-tools">
-    <div ref="finishControl" class="finish-wrap" @keydown.esc.stop.prevent="closeFinish">
+    <div v-if="session.chapter.value" ref="finishControl" class="finish-wrap" @keydown.esc.stop.prevent="closeFinish">
       <button type="button" class="m-btn zhu top-gate-btn finish-btn" data-guide="write.finalize" aria-haspopup="dialog" :aria-expanded="finishOpen"
         @click="toggleFinish"><V3Icon name="stamp" size="s" />完成本章<span class="finish-next">{{ finishStep.label }}</span></button>
       <section v-if="finishOpen" class="finish-pop" role="dialog" aria-label="完成本章">
@@ -62,7 +62,7 @@
   </Teleport>
   <Teleport defer to="#v3-status">
     <!-- 正文已保存时只留外壳右侧的「已保存」；有改动时这里出现，点一下保存 -->
-    <button v-if="!session.saved.value || session.saving.value" type="button" class="status-it status-save" data-guide="write.save" :disabled="session.saving.value || locked"
+    <button v-if="session.chapter.value && (!session.saved.value || session.saving.value)" type="button" class="status-it status-save" data-guide="write.save" :disabled="session.saving.value || locked"
       title="保存正文（Ctrl+S）" aria-label="保存正文" @click="save"><i class="warn" />{{ session.saving.value ? '正文保存中…' : '正文未保存 · 点此保存' }}</button>
     <span v-if="ai.statusText.value" class="status-it status-note" :title="ai.statusText.value">{{ ai.statusText.value }}</span>
     <GuideBeacon :visible="writeBeacons.includes('write.type')" beacon-id="write.type" />
@@ -72,6 +72,14 @@
 
   <QuickNotesDialog v-model:show="quickNotesOpen" :novel-id="novelId" />
   <div v-if="session.loading.value" class="write-loading">正在打开写作台…</div>
+  <div v-else-if="session.novel.value && !session.novel.value.chapters.length" class="write-empty m-empty">
+    <b>这部作品还没有章节</b>
+    <p>先新建第一章，再进入写作台继续创作。</p>
+    <div class="m-empty-actions">
+      <button type="button" class="m-btn pri" :disabled="busy" @click="addChapter">新建第一章</button>
+      <router-link class="m-btn" :to="`/chapters/${novelId}`">去章节结构</router-link>
+    </div>
+  </div>
   <div v-else-if="session.loadError.value" class="write-error" role="alert">{{ session.loadError.value }}</div>
   <div v-else-if="!session.novel.value || !session.chapter.value" class="write-error">作品或章节不存在。</div>
   <div v-else class="write-page" :class="{ 'no-side': !sideOpen || focused, 'no-desk': !deskOpen || focused, 'is-focused': focused }">
@@ -159,6 +167,7 @@
             <button type="button" class="paper-stage" :class="stageTone" data-guide="write.review" title="本章进度，点开看完成本章的步骤" @click="openFinish"><i />{{ WORKFLOW_STEPS[workflowIndex]?.label || '起草' }}</button>
             <button v-if="openFindings.length" type="button" class="paper-findings" title="打开右栏「审校」" @click="showDesk('review')">审校 {{ openFindings.length }} 条未处理</button>
             <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} 字</span>
+            <span class="m-num" :title="writingStatsTooltip">今日 {{ todayWordStats.total.toLocaleString() }} 字</span>
             <span v-if="scenes.length"><V3Icon name="layers" size="s" />{{ scenes.length }} 个计划场景</span>
             <span v-if="viewpointLabel"><V3Icon name="user" size="s" />{{ viewpointLabel }}</span>
             <span><V3Icon name="clock" size="s" />{{ storyTimeLabel }}</span>
@@ -383,7 +392,8 @@
     <span>{{ selectedText.length }} 字</span>
     <template v-if="!locked">
       <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button>
-      <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen">按技能改写</button><i />
+      <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen; if (skillPickOpen) toneKnobOpen = false">按技能改写</button>
+      <button type="button" :aria-expanded="toneKnobOpen" @click="toneKnobOpen = !toneKnobOpen; if (toneKnobOpen) skillPickOpen = false">语气微调<span v-if="toneKnobCount"> · {{ toneKnobCount }}</span></button><i />
       <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionDirections()">接下来怎么写</button>
       <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button><button type="button" @click="imageStudioOpen = true">生成配图</button>
       <GuideBeacon :visible="writeBeacons.includes('write.selection')" beacon-id="write.selection" />
@@ -391,6 +401,13 @@
     <button type="button" @click="openSampleStyle">提炼写法</button>
     <div v-if="skillPickOpen && !locked && onDemandSkills.length" class="selection-skills" role="group" aria-label="按技能改写">
       <button v-for="skill in onDemandSkills" :key="skill.id" type="button" :title="skill.description" @click="runSkillRewrite(skill)">{{ skill.name }}</button>
+    </div>
+    <div v-if="toneKnobOpen && !locked" class="selection-tone" role="group" aria-label="语气微调">
+      <div v-for="group in toneKnobGroups" :key="group.key" class="selection-tone-group">
+        <strong>{{ group.label }}</strong>
+        <button v-for="option in group.options" :key="option.value" type="button" :class="{ on: toneKnobs[group.key] === option.value }" @click="setToneKnob(group.key, option.value)">{{ option.label }}</button>
+      </div>
+      <div class="selection-tone-actions"><button type="button" @click="resetToneKnobs">重置</button><button type="button" class="on" :disabled="!toneKnobCount" @click="runToneKnobRewrite">按微调改写</button></div>
     </div>
   </div>
   <V3Modal v-if="reviewReplacement" :show="true" title="采纳审校修改" :closable="!busy" @update:show="reviewReplacement = undefined">
@@ -437,11 +454,12 @@
 import { foreshadowReminders, lastWrittenChapterIndex } from '../selectors/foreshadowReminders'
 import { errorText } from '@/services/userFacingError'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import V3Icon from '../components/V3Icon.vue'
 import ImageStudioModal from '../components/ImageStudioModal.vue'
 import GuideBeacon from '../components/GuideBeacon.vue'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { dayKey, writingLog } from '@/v3/writingLog'
 import type { GuideBeaconId } from '@/services/onboardingGuide'
 import PlainTextEditor, { type EditorMark, type SelectionInfo } from '../editor/PlainTextEditor.vue'
 import StyleCheckPanel from './StyleCheckPanel.vue'
@@ -458,6 +476,7 @@ import { useChapterSession } from './useChapterSession'
 import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
 import WriteSearchPanel from './WriteSearchPanel.vue'
+import { activeToneKnobCount, buildToneKnobInstruction, DEFAULT_TONE_KNOBS, TONE_KNOB_GROUPS, type ToneKnobs } from './selectionToneKnobs'
 import WriteChapterTree from './WriteChapterTree.vue'
 import { nthIndex, useFindState, type FindTarget } from './writeFind'
 import type { BookReplaceRequest } from './bookReplace'
@@ -665,7 +684,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', closeFinishOutside, true)
 })
 watch([sideOpen, deskOpen, focused], () => { selectionRect.value = null })
-watch(selectionRect, () => { skillPickOpen.value = false })
+watch(selectionRect, () => { skillPickOpen.value = false; toneKnobOpen.value = false })
 const completionOpen = ref(false), confirmationVersion = ref(''), completionDialog = ref<HTMLElement>()
 const sealVisible = ref(false)
 let completionTrigger: HTMLElement | null = null
@@ -739,6 +758,16 @@ const selectedFindingId = ref('')
 const bookStyleOpen = ref(false)
 const bookSkillsOpen = ref(false)
 const skillPickOpen = ref(false)
+const toneKnobOpen = ref(false)
+const toneKnobs = ref<ToneKnobs>({ ...DEFAULT_TONE_KNOBS })
+const toneKnobGroups = TONE_KNOB_GROUPS
+const toneKnobCount = computed(() => activeToneKnobCount(toneKnobs.value))
+function setToneKnob(key: keyof ToneKnobs, value: string) {
+  toneKnobs.value = { ...toneKnobs.value, [key]: value } as ToneKnobs
+}
+function resetToneKnobs() { toneKnobs.value = { ...DEFAULT_TONE_KNOBS } }
+watch(selectedText, text => { if (!text) { toneKnobOpen.value = false; skillPickOpen.value = false } })
+watch(chapterId, () => { toneKnobOpen.value = false; resetToneKnobs() })
 /** 选区工具条里可点选的按需技能：写作类、在本书启用的。 */
 const onDemandSkills = computed(() => configStore.skills.filter(skill => skill.onDemand && (skill.task === 'writing' || skill.task === 'all')
   && configStore.skillEnabledFor(skill, session.novel.value?.id)))
@@ -783,6 +812,20 @@ const currentChapterDot = computed(() => displayStatus.value === 'needs_revision
   : locked.value ? 'lock' : !session.saved.value ? 'work' : displayStatus.value === 'finalized' ? 'done'
     : session.latestReview.value && !session.workflow.value?.reviewCurrent ? 'stale' : session.chapter.value ? chapterDot(session.chapter.value) : 'empty')
 const wordCount = computed(() => session.content.value.replace(/\s/g, '').length)
+const todayWordStats = computed(() => {
+  const entry = writingLog.value[dayKey()]
+  const total = entry?.total || 0
+  const ai = Math.min(total, entry?.ai || 0)
+  const human = Math.max(0, total - ai)
+  const list = session.novel.value?.chapters || []
+  const done = list.filter(item => item.status === 'completed' || item.status === 'finalized' || item.status === 'locked').length
+  return { total, ai, human, done, chapterTotal: list.length }
+})
+const writingStatsTooltip = computed(() => {
+  const s = todayWordStats.value
+  const rate = s.chapterTotal ? ` · 本书已完成 ${s.done}/${s.chapterTotal} 章` : ''
+  return `今日新增 ${s.total.toLocaleString()} 字（手写 ${s.human.toLocaleString()} · 采纳 AI ${s.ai.toLocaleString()}）${rate}`
+})
 /** 目录里当前章那一行的实时标题、字数和状态点：只交给那一行，打字时目录其余部分不重画。 */
 const treeLive = reactive({ title: computed(() => session.title.value), wordCount, dot: currentChapterDot })
 /** 本章划进了某个分卷阶段时，案头细纲底部的链接说「看本阶段」。 */
@@ -1107,7 +1150,7 @@ async function setMode(mode: 'manual' | 'ai') {
 function openAuto() { void router.push(`/auto/${novelId.value}`) }
 async function addChapter() {
   await runDecision(async () => {
-    if (!session.saved.value && !await session.saveNow()) return
+    if (session.chapter.value && !session.saved.value && !await session.saveNow()) return
     const novel = session.novel.value!
     const chapter = novels.addChapter(novelId.value, { volumeIndex: session.chapter.value?.volumeIndex ?? -1,
       ...newChapterDefaults(novel, workspace.getCreationDraft(novel.id)) })
@@ -1131,6 +1174,44 @@ async function openChapter(id: string) {
 }
 /** 目录右键菜单和悬停的删除按钮：先把当前章存好，再按删除预览给出确认。 */
 const dialog = useDialog()
+function confirmDiscardUnsavedChapter(): Promise<boolean> {
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (result: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    dialog.warning({
+      title: '放弃未保存的修改？',
+      content: '正文保存失败。离开写作台将放弃当前未保存的修改，确定离开吗？',
+      positiveText: '放弃修改',
+      negativeText: '继续编辑',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+      onMaskClick: () => finish(false),
+    })
+  })
+}
+async function saveBeforeLeaving(): Promise<boolean> {
+  if (session.loading.value || !session.chapter.value || locked.value || session.saved.value) return true
+  try {
+    if (await session.saveNow()) return true
+  } catch {
+    // The error is shown below and the author decides whether to leave.
+  }
+  message.error('正文保存失败，请重试或确认放弃未保存的修改')
+  return confirmDiscardUnsavedChapter()
+}
+onBeforeRouteLeave(() => saveBeforeLeaving())
+onBeforeRouteUpdate(to => {
+  const nextNovelId = typeof to.params.novelId === 'string' ? to.params.novelId : ''
+  const nextChapterId = typeof to.params.chapterId === 'string' ? to.params.chapterId : ''
+  if (nextNovelId === novelId.value && nextChapterId === chapterId.value) return true
+  if (nextNovelId === novelId.value && nextChapterId === pendingChapterId.value) return true
+  return saveBeforeLeaving()
+})
 const deletingChapter = ref(false)
 async function askDeleteChapter(id: string) {
   if (busyExceptSave.value || deletingChapter.value) return
@@ -1287,14 +1368,22 @@ async function runSelection(mode: SelectionRevisionMode) {
   if (!selectedText.value || locked.value) return
   const range = { start: selection.value.start, end: selection.value.end }
   selectionRect.value = null
-  await runDecision(() => proposeRevision(mode, '', range))
+  await runDecision(() => proposeRevision(mode, buildToneKnobInstruction(toneKnobs.value), range))
 }
 async function runSkillRewrite(skill: WritingSkill) {
   if (!selectedText.value || locked.value) return
   const range = { start: selection.value.start, end: selection.value.end }
   selectionRect.value = null
   skillPickOpen.value = false
-  await runDecision(() => proposeRevision('rewrite', '按写作技能「' + skill.name + '」改写这段。', range, [skill.id]))
+  const instruction = ['按写作技能「' + skill.name + '」改写这段。', buildToneKnobInstruction(toneKnobs.value)].filter(Boolean).join('\n')
+  await runDecision(() => proposeRevision('rewrite', instruction, range, [skill.id]))
+}
+async function runToneKnobRewrite() {
+  if (!selectedText.value || locked.value || !toneKnobCount.value) return
+  const range = { start: selection.value.start, end: selection.value.end }
+  selectionRect.value = null
+  toneKnobOpen.value = false
+  await runDecision(() => proposeRevision('rewrite', buildToneKnobInstruction(toneKnobs.value), range))
 }
 async function generateFindingRevision(finding: ReviewFinding) {
   const anchor = anyFindingAnchor(finding)
@@ -1705,6 +1794,11 @@ const previousPendingCanon = computed(() => {
 .selection-tools { position: fixed; z-index: 60; display: flex; flex-wrap: wrap; width: max-content; box-sizing: border-box; align-items: center; justify-content: center; gap: 3px; padding: 5px 8px; border-radius: 8px; background: var(--rail); color: var(--rail-hi); box-shadow: var(--shadow-3); font: 12px/1.5 var(--f-ui); }
 .selection-tools > span { color: var(--rail-ink); font: 11px var(--f-num); padding: 0 6px; }.selection-tools button { padding: 6px 7px; border-radius: 4px; white-space: nowrap; }.selection-tools button:hover { background: var(--rail-active); }.selection-tools button:disabled { opacity: .4; cursor: not-allowed; }.selection-tools i { height: 16px; border-left: 1px solid var(--rail-line); margin: 0 3px; }
 .selection-skills { display: flex; flex-basis: 100%; flex-wrap: wrap; justify-content: center; gap: 3px; padding-top: 4px; margin-top: 2px; border-top: 1px solid var(--rail-line); }
+.selection-tone { display: grid; flex-basis: 100%; gap: 6px; padding-top: 6px; margin-top: 2px; border-top: 1px solid var(--rail-line); }
+.selection-tone-group { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px; }
+.selection-tone-group strong { color: var(--rail-ink); font-size: 11px; font-weight: 600; margin-right: 3px; }
+.selection-tone-group button.on, .selection-tone-actions button.on { background: var(--rail-active); color: var(--rail-hi); }
+.selection-tone-actions { display: flex; justify-content: center; gap: 5px; }
 .focus-hint { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); font-size: 13px; color: var(--ink-3); background: var(--paper); padding: 6px 12px; border-radius: 20px; box-shadow: var(--shadow-1); z-index: 30; }.is-focused .paper-margins { opacity: .4; transition: opacity .2s; }.is-focused .paper-margins:hover { opacity: 1; }
 .edit-accept { display: grid; gap: 6px; margin-top: 8px; }.edit-accept textarea { width: 100%; box-sizing: border-box; font: 14px/1.8 var(--f-serif); resize: vertical; }.edit-accept p { margin: 0; }.edit-accept-actions { display: flex; gap: 6px; }
 .candidate-section-title { font-size: 12px; color: var(--ink-3); margin: 18px 0 10px; }.revision-diff { max-height: 440px; overflow: auto; margin: 10px 0; }.revision-stale { color: var(--zhu) !important; font-size: 12px; line-height: 1.6; }

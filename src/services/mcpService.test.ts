@@ -79,7 +79,7 @@ describe('Agent 连接（MCP）本机服务', () => {
     expect(init.json.result.instructions).toContain('list_works')
     const list = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, { 'mcp-protocol-version': LEGACY })
     expect(list.json.result.tools.map((tool: any) => tool.name)).toEqual(['list_works', 'get_work_overview', 'get_chapter_plan', 'read_chapter',
-      'get_codex', 'search_work', 'write_chapter', 'add_quick_note', 'propose_candidates'])
+      'get_codex', 'get_chapter_revision', 'search_work', 'write_chapter', 'add_quick_note', 'propose_candidates'])
     const legacyCall = await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'read_chapter', arguments: { work_id: 'book', chapter_number: 2 } } },
       { 'mcp-protocol-version': LEGACY, 'user-agent': 'claude-code/9.9' })
     expect(legacyCall.json.result.content[0].text).toBe('done:read_chapter')

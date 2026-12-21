@@ -93,6 +93,28 @@ describe('OpenAI 兼容模型发现', () => {
     if (apiKey) expect(headers.Authorization).toBe(`Bearer ${apiKey}`)
     else expect(headers.Authorization).toBeUndefined()
   })
+
+  it.each([
+    { label: '留空 API Key', baseUrl: 'http://127.0.0.1:3425/v1', apiKey: '' },
+    { label: '填写 Magpie 网关密钥', baseUrl: 'http://localhost:3425/v1', apiKey: 'magpie-gateway-key' },
+    { label: '修改端口', baseUrl: 'http://127.0.0.1:3426/v1', apiKey: '' },
+  ])('Magpie $label 时获取模型与测试连接均使用本机 OpenAI 兼容请求', async ({ baseUrl, apiKey }) => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'GET') return new Response(JSON.stringify({ data: [{ id: 'magpie-model' }] }), { status: 200 })
+      return new Response(JSON.stringify({ choices: [{ message: { content: '连接成功' }, finish_reason: 'stop' }] }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { baseUrl, apiKey, apiProtocol: undefined, kind: 'chat' as const }
+    await expect(listAvailableModels(config)).resolves.toEqual([{ id: 'magpie-model' }])
+    await expect(testConnection({ id: 'magpie-test', name: 'Magpie', modelName: 'magpie-model', maxTokens: 64,
+      temperature: 0.7, topP: 0.9, ...config })).resolves.toMatchObject({ ok: true })
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${baseUrl}/models`, `${baseUrl}/chat/completions`,
+    ])
+    const headers = fetchMock.mock.calls[0][1]?.headers as Record<string, string>
+    if (apiKey) expect(headers.Authorization).toBe(`Bearer ${apiKey}`)
+    else expect(headers.Authorization).toBeUndefined()
+  })
 })
 
 describe('disable thinking for summary-style requests', () => {

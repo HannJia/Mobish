@@ -510,7 +510,7 @@ export const useNovelStore = defineStore('novel', () => {
       }).filter(({ chapter, next }) => chapter.content !== next)
       if (!targets.length) return []
       const before = captureStoryImpact(novel, workspace), now = new Date().toISOString()
-      captureReplacementBodies(novel)
+      captureReplacementBodies(novel, targets.map(({ chapter }) => chapter))
       for (const { chapter, next } of targets) {
         chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), label)
         const status: Chapter['status'] = !next.trim() ? 'draft' : chapter.status === 'draft' ? 'writing' : chapter.status

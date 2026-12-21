@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AutonomousDraftPanel from './AutonomousDraftPanel.vue'
 import type { AiChapterDraft, AiRun } from '@/types/reconstruction'
 
-const { decideAiDraft } = vi.hoisted(() => ({ decideAiDraft: vi.fn() }))
+const { decideAiDraft, markAiAccepted } = vi.hoisted(() => ({ decideAiDraft: vi.fn(), markAiAccepted: vi.fn() }))
 
 vi.mock('@/stores/reconstructionWorkspace', () => ({
   useReconstructionWorkspaceStore: () => ({ decideAiDraft }),
 }))
+vi.mock('@/v3/writingLog', () => ({ markAiAccepted }))
 
 const now = '2026-10-30T00:00:00.000Z'
 
@@ -31,7 +32,7 @@ function mountPanel(runs: AiRun[], props: Record<string, unknown> = {}) {
   return mount(AutonomousDraftPanel, { props: { novelId: 'novel-1', runs, ...props } })
 }
 
-beforeEach(() => { decideAiDraft.mockReset() })
+beforeEach(() => { decideAiDraft.mockReset(); markAiAccepted.mockReset() })
 
 describe('AutonomousDraftPanel', () => {
   it('passes the complete original JSON snapshot to edit and refreshes the form after success', async () => {
@@ -75,6 +76,7 @@ describe('AutonomousDraftPanel', () => {
 
     expect(decideAiDraft.mock.calls.map(call => call[3])).toEqual(['edit', 'accept'])
     expect(decideAiDraft.mock.calls[1][2]).toEqual(edited)
+    expect(markAiAccepted).toHaveBeenCalledWith('先保存的正文'.length - '原正文'.length)
     expect(wrapper.get('[role="status"]').text()).toContain('事实审校和定稿')
     wrapper.unmount()
   })

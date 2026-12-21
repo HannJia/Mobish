@@ -34,7 +34,7 @@
           <section v-if="resume" class="hero">
             <div class="hero-img" :style="{ backgroundImage: `url(${heroArt})` }" />
             <div class="hero-c">
-              <button type="button" class="hero-cover" :style="{ backgroundImage: `url(${coverUrl(resume.novel)})` }" :aria-label="`打开《${resume.novel.title}》`" @click="openResume" />
+              <button type="button" class="hero-cover" :style="{ backgroundImage: `url(${displayCoverUrl(resume.novel)})` }" :aria-label="`打开《${resume.novel.title}》`" @click="openResume" />
               <div class="hero-t">
                 <div class="eyebrow">继续写作</div>
                 <h2 class="hero-title">《{{ resume.novel.title }}》</h2>
@@ -43,7 +43,7 @@
                 </div>
                 <div v-if="resume.quote" class="hero-quote">{{ resume.quote }}</div>
                 <div class="hero-acts">
-                  <button type="button" class="m-btn pri lg" @click="openResume"><V3Icon name="pen" size="s" />{{ resume.chapter ? `回到第${resume.chapter.chapterIndex + 1}章` : '打开章节' }}</button>
+                  <button type="button" class="m-btn pri lg" @click="openResume"><V3Icon name="pen" size="s" />{{ shelfResumeActionLabel(resume.novel, resume.chapter) }}</button>
                   <router-link :to="areaPath('plan', resume.novel.id)" class="m-btn lg">剧情规划</router-link>
                 </div>
                 <div class="hero-tags">
@@ -182,7 +182,7 @@ import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { createProjectBackupFile, MAX_PROJECT_BACKUP_BYTES, parseProjectBackupFile } from '@/services/projectBackup'
 import { exportProjectSnapshot, importProjectFile } from '@/services/projectTransfer'
 import { COVER_CHOICES, coverIdOf, coverUrl, coverUrlById } from '../covers'
-import { greeting, openBlockers, pendingItems, relativeTime, resumeTarget, shelfBookPath } from '../selectors/shelf'
+import { greeting, openBlockers, pendingItems, relativeTime, resumeTarget, shelfBookPath, shelfResumeActionLabel } from '../selectors/shelf'
 import { areaPath, toast, toastError } from '../shell'
 import { weekTotal, writingLog } from '../writingLog'
 import { finishStarPrompt, GITHUB_REPO_URL, shouldShowStarPrompt } from '@/services/githubStar'

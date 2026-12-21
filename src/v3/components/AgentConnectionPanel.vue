@@ -209,7 +209,7 @@ const currentClient = computed(() => clientConfigs.value.find(item => item.id ==
 
 const TOOL_LABELS: Record<string, string> = {
   list_works: '列出作品', get_work_overview: '读作品概况', get_chapter_plan: '读细纲', read_chapter: '读正文', get_codex: '读典籍',
-  search_work: '全书查找', write_chapter: '写入章节', add_quick_note: '写灵感速记', propose_candidates: '提交候选',
+  get_chapter_revision: '读章节版本', search_work: '全书查找', write_chapter: '写入章节', add_quick_note: '写灵感速记', propose_candidates: '提交候选',
 }
 const toolLabel = (tool: string) => TOOL_LABELS[tool] || tool
 const workTitle = (id: string) => novelStore.getNovel(id)?.title || '已删除的作品'

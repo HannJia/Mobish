@@ -28,9 +28,10 @@
     </div>
     <template #footer>
       <button type="button" class="m-btn" :disabled="busy" @click="visible = false">关闭</button>
+      <button v-if="hasSavedLayout" type="button" class="m-btn ghost" :disabled="busy || !sourceBytes" @click="clearLayout">清除文字叠加</button>
       <button type="button" class="m-btn" :disabled="busy || !sourceBytes" @click="exportCover('image/png')">导出 PNG</button>
       <button type="button" class="m-btn" :disabled="busy || !sourceBytes" @click="exportCover('image/jpeg')">导出 JPG</button>
-      <button type="button" class="m-btn zhu" :disabled="busy || !sourceBytes" :aria-busy="busy" @click="saveLayout">{{ busy ? '正在保存…' : '保存排版' }}</button>
+      <button type="button" class="m-btn zhu" :disabled="busy || !sourceBytes || plainCoverMode" :aria-busy="busy" @click="saveLayout">{{ busy ? '正在保存…' : '保存排版' }}</button>
     </template>
   </V3Modal>
 </template>
@@ -62,6 +63,9 @@ const previewUrl = ref('')
 const loading = ref(false)
 const busy = ref(false)
 const errorMessage = ref('')
+const hasSavedLayout = computed(() => Boolean(props.novel.coverLayout))
+const plainCoverMode = ref(false)
+let skipLayoutWatch = false
 let renderSequence = 0
 
 const fontOptions = [
@@ -95,6 +99,8 @@ function bytesDataUrl(bytes: Uint8Array, mime: ImageMime): string {
 
 function resetLayout() {
   Object.assign(layout, normalizeCoverLayout(props.novel.coverLayout))
+  plainCoverMode.value = false
+  skipLayoutWatch = false
 }
 
 async function loadCover() {
@@ -133,11 +139,66 @@ async function redraw() {
   }
 }
 
+function bytesFromDataUrl(dataUrl: string): Uint8Array {
+  const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1)
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+async function transcodePlainCover(format: 'image/png' | 'image/jpeg') {
+  const bytes = sourceBytes.value
+  if (!bytes) throw new Error('封面图片不可用')
+  if (sourceMime.value === format) return { bytes: bytes.slice(), mime: format as 'image/png' | 'image/jpeg' }
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') throw new Error('当前环境不支持封面导出')
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: sourceMime.value })
+  let image: CanvasImageSource
+  let width = 0
+  let height = 0
+  let close: (() => void) | undefined
+  let revoke: (() => void) | undefined
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(blob)
+    image = bitmap
+    width = bitmap.width
+    height = bitmap.height
+    close = () => bitmap.close()
+  } else if (typeof Image !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+    const url = URL.createObjectURL(blob)
+    const loaded = new Image()
+    await new Promise<void>((resolve, reject) => {
+      loaded.onload = () => resolve()
+      loaded.onerror = () => reject(new Error('封面图片无法读取'))
+      loaded.src = url
+    })
+    image = loaded
+    width = loaded.naturalWidth || loaded.width
+    height = loaded.naturalHeight || loaded.height
+    revoke = () => URL.revokeObjectURL(url)
+  } else throw new Error('当前环境不支持封面导出')
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, width)
+    canvas.height = Math.max(1, height)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('当前环境不支持封面导出')
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const dataUrl = canvas.toDataURL(format, format === 'image/jpeg' ? 0.92 : undefined)
+    return { bytes: bytesFromDataUrl(dataUrl), mime: format as 'image/png' | 'image/jpeg' }
+  } finally {
+    close?.()
+    revoke?.()
+  }
+}
+
 async function exportCover(format: 'image/png' | 'image/jpeg') {
   if (!sourceBytes.value || busy.value) return
   busy.value = true
   try {
-    const result = await renderCoverImage(sourceBytes.value, sourceMime.value, props.novel.title, layout, format)
+    const result = plainCoverMode.value
+      ? await transcodePlainCover(format)
+      : await renderCoverImage(sourceBytes.value, sourceMime.value, props.novel.title, layout, format)
     downloadCoverFile(props.novel.title, result.bytes, result.mime)
     message.success(`封面已导出为${format === 'image/png' ? ' PNG' : ' JPG'}`)
   } catch (error) {
@@ -148,7 +209,7 @@ async function exportCover(format: 'image/png' | 'image/jpeg') {
 }
 
 async function saveLayout() {
-  if (!sourceBytes.value || busy.value) return
+  if (!sourceBytes.value || busy.value || plainCoverMode.value) return
   busy.value = true
   try {
     novels.setCoverLayout(props.novel.id, layout)
@@ -161,13 +222,38 @@ async function saveLayout() {
   }
 }
 
+async function clearLayout() {
+  if (!sourceBytes.value || busy.value) return
+  busy.value = true
+  try {
+    novels.setCoverLayout(props.novel.id, undefined)
+    await novels.saveNovelNow(props.novel.id)
+    plainCoverMode.value = true
+    skipLayoutWatch = true
+    renderSequence++
+    Object.assign(layout, DEFAULT_COVER_LAYOUT)
+    queueMicrotask(() => { skipLayoutWatch = false })
+    previewUrl.value = bytesDataUrl(sourceBytes.value, sourceMime.value)
+    message.success('已清除文字叠加，导出时将使用纯底图')
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '清除文字叠加失败，请稍后重试。')
+  } finally {
+    busy.value = false
+  }
+}
+
 watch(() => props.show, show => {
   if (show) {
     resetLayout()
     void loadCover()
   } else renderSequence++
 }, { immediate: true })
-watch(() => [layout.authorText, layout.font, layout.position, layout.align, layout.titleScale], () => { if (props.show) void redraw() })
+watch(() => [layout.authorText, layout.font, layout.position, layout.align, layout.titleScale], () => {
+  if (!props.show) return
+  if (skipLayoutWatch) { skipLayoutWatch = false; return }
+  if (plainCoverMode.value) plainCoverMode.value = false
+  void redraw()
+})
 onBeforeUnmount(() => { renderSequence++ })
 </script>
 

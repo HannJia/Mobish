@@ -85,8 +85,22 @@ describe('autonomous request admission and execution', () => {
         return { status: 'needs_author', message: '作者检查' }
       } })
     expect(result.usedTokens).toBe(reserved)
-    expect(result.requests?.[0]).toMatchObject({ usageSource: 'estimated', status: mode === 'failure' || mode === 'abort' ? 'failed' : 'completed' })
+    expect(result.requests?.[0]).toMatchObject({ usageSource: 'estimated', status: mode === 'abort' ? 'interrupted' : mode === 'failure' ? 'failed' : 'completed' })
     expect(result.status).toBe(mode === 'abort' ? 'paused' : mode === 'failure' ? 'failed' : 'needs_author')
+  })
+
+  it('keeps a model timeout AbortError as failed instead of treating it as an author pause', async () => {
+    const result = await executeAutonomousRun({ run: makeRun(), persist: async () => undefined, now: () => now,
+      processChapter: async context => {
+        const lifecycle = context.requestLifecycle('writing')
+        await lifecycle.beforeRequest(options)
+        const timeout = new DOMException('模型请求超时', 'AbortError')
+        await lifecycle.afterRequest({ error: timeout })
+        throw timeout
+      } })
+    expect(result.status).toBe('failed')
+    expect(result.error).toContain('模型请求超时')
+    expect(result.requests?.[0]).toMatchObject({ status: 'failed', usageSource: 'estimated' })
   })
 
   it('does not dispatch if reservation persistence fails', async () => {

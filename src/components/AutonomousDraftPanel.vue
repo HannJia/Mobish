@@ -121,6 +121,7 @@ import { errorText as userErrorText } from '@/services/userFacingError'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import type { AiChapterDraft, AiRun } from '@/types/reconstruction'
+import { markAiAccepted } from '@/v3/writingLog'
 
 const props = defineProps<{
   novelId: string
@@ -240,6 +241,10 @@ function errorText(error: unknown): string {
   return userErrorText(error, '候选稿操作失败，请稍后重试。')
 }
 
+function nonWhitespaceWords(content: string): number {
+  return content.replace(/\s/g, '').length
+}
+
 function updateExpected(entry: DraftEntry, next: AiChapterDraft) {
   const cloned = cloneDraft(next)
   expectedDraft.value = cloned
@@ -285,6 +290,7 @@ async function acceptDraft() {
   try {
     const next = await workspace.decideAiDraft(props.novelId, entry.run.id, cloneDraft(expected), 'accept')
     updateExpected(entry, next)
+    markAiAccepted(Math.max(0, nonWhitespaceWords(next.content) - nonWhitespaceWords(expected.baseContent)))
     noticeMessage.value = '已接受为正文，还需要完成事实审校和定稿。'
   } catch (error) {
     errorMessage.value = errorText(error)

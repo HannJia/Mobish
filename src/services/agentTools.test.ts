@@ -49,6 +49,7 @@ async function setup() {
     truth: { content: '密信是师父亲笔', visibility: { mode: 'from-chapter', chapter: 3 } } })
   await store.addEvent(book.id, { chapterIndex: -1, title: '古灯', description: '古灯一直没亮', characters: [], type: '伏笔',
     truth: { content: '古灯属于凶手', visibility: { mode: 'never' } } })
+  await store.addEvent(book.id, { chapterIndex: 1, title: '盐仓余烬', description: '盐仓起火后的残留线索', characters: [], type: '主线' })
   await store.flushPendingSaves()
   return { store, book: store.getNovel(book.id)!, other }
 }
@@ -93,6 +94,43 @@ describe('Agent 工具', () => {
     expect(everything).toContain('古灯')
   })
 
+  it('returns stable chapter/entity identifiers, content hashes, and chapter-bounded codex data', async () => {
+    const { store, book } = await setup()
+    await store.addCharacter(book.id, { name: '未来人物', firstAppearChapter: 5 })
+    await store.flushPendingSaves()
+    const call = caller({ [book.id]: { read: true, write: false } })
+    const overview = JSON.parse((await call('get_work_overview', { work_id: book.id })).text)
+    expect(overview.chapters[0]).toMatchObject({
+      chapter_id: book.chapters[0].id,
+      status_code: 'writing',
+      updated_at: expect.any(String),
+      content_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+
+    const early = JSON.parse((await call('get_codex', { work_id: book.id, as_of_chapter: 1 })).text)
+    expect(early.events).toEqual(expect.arrayContaining([expect.objectContaining({ event_id: expect.any(String), title: '密信之谜' })]))
+    expect(early.events).not.toEqual(expect.arrayContaining([expect.objectContaining({ title: '盐仓余烬' })]))
+    expect(early.characters).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: '未来人物' })]))
+
+    const full = JSON.parse((await call('get_codex', { work_id: book.id })).text)
+    expect(full.events).toEqual(expect.arrayContaining([expect.objectContaining({ title: '盐仓余烬' })]))
+  })
+
+  it('returns revision markers for chapter content, plan, and chapter-bounded codex', async () => {
+    const { book } = await setup()
+    const call = caller({ [book.id]: { read: true, write: false } })
+    const revision = JSON.parse((await call('get_chapter_revision', { work_id: book.id, chapter_number: 1 })).text)
+    expect(revision).toMatchObject({
+      work_id: book.id,
+      chapter_id: book.chapters[0].id,
+      chapter_number: 1,
+      status_code: book.chapters[0].status,
+      content: { revision: book.chapters[0].updatedAt, hash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      outline: { revision: null, hash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      codex: { revision: book.updatedAt, hash: expect.stringMatching(/^[0-9a-f]{64}$/), as_of_chapter: 1 },
+    })
+  })
+
   it('pages chapter text, searches the whole book, and hides character fields the author hid', async () => {
     const { store, book } = await setup()
     const call = caller({ [book.id]: { read: true, write: false } })
@@ -108,7 +146,7 @@ describe('Agent 工具', () => {
     await store.addCharacter(book.id, { name: '沈掌柜', identity: '盐商', personality: '多疑', description: '' })
     await store.setCharacterFields(book.id, { order: ['aliases', 'identity', 'personality', 'powerLevel', 'faction', 'status', 'description'], hidden: ['personality'], custom: [] })
     const codex = JSON.parse((await call('get_codex', { work_id: book.id, section: 'characters' })).text)
-    expect(codex.characters).toEqual([expect.objectContaining({ name: '沈掌柜', identity: '盐商' })])
+    expect(codex.characters).toEqual([expect.objectContaining({ character_id: expect.any(String), name: '沈掌柜', identity: '盐商', has_avatar: false })])
     expect(codex.characters[0]).not.toHaveProperty('personality')
   })
 

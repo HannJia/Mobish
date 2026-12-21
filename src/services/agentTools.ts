@@ -13,6 +13,7 @@ import { withCurrentStoryEntities } from './effectiveStory'
 import { getCurrentChapterSummary } from './derivedSources'
 import { customFieldLines, isCharacterFieldVisible } from './characterFields'
 import { contractContent } from './storyContract'
+import { sha256 } from './cloudSyncModel'
 
 export interface AgentCharacterProposal { name: string; gender?: '男' | '女'; identity?: string; personality?: string; description?: string; evidence?: string }
 export interface AgentEventProposal { title: string; type: '主线' | '支线' | '伏笔' | '转折' | '战斗' | '其他'; description: string; characters?: string[]; evidence?: string }
@@ -88,11 +89,22 @@ function listWorks(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply {
   }
 }
 
-function workOverview(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply {
+async function workOverview(call: AgentToolCall, deps: AgentToolDeps): Promise<AgentToolReply> {
   const novel = workFor(call, deps, 'read')
   const draft = deps.creationDraft(novel.id)
   const { characterFields: _hidden, ...settings } = novel.settings
   const outline = novel.outline || ''
+  const chapters = await Promise.all(sortedChapters(novel).map(async chapter => ({
+    chapter_id: chapter.id,
+    number: chapter.chapterIndex + 1,
+    title: chapter.title,
+    status: STATUS_LABELS[chapter.status] || chapter.status,
+    status_code: chapter.status,
+    words: chapter.wordCount,
+    has_text: Boolean(chapter.content.trim()),
+    updated_at: chapter.updatedAt,
+    content_hash: await sha256(new TextEncoder().encode(chapter.content)),
+  })))
   const overview = {
     work_id: novel.id,
     title: novel.title,
@@ -106,8 +118,7 @@ function workOverview(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply 
     outline: outline.length > OUTLINE_LIMIT ? outline.slice(0, OUTLINE_LIMIT) + `\n（总纲共 ${outline.length} 字，后面省略）` : outline,
     volumes: [...novel.volumes].sort((a, b) => a.volumeIndex - b.volumeIndex)
       .map(volume => ({ number: volume.volumeIndex + 1, title: volume.title, summary: volume.summary, estimated_chapters: volume.estimatedChapters })),
-    chapters: sortedChapters(novel).map((chapter, index) => ({ number: index + 1, title: chapter.title,
-      status: STATUS_LABELS[chapter.status] || chapter.status, words: chapter.wordCount, has_text: Boolean(chapter.content.trim()) })),
+    chapters,
   }
   return { text: json(overview), summary: `读《${novel.title}》概况` }
 }
@@ -161,10 +172,15 @@ function codex(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply {
   const novel = workFor(call, deps, 'read')
   const section = call.args.section === undefined ? 'all' : ['all', 'characters', 'events'].includes(call.args.section as string)
     ? call.args.section as string : fail('参数 section 只能是 all、characters 或 events。')
-  const current = withCurrentStoryEntities(novel)
+  const asOfChapter = positiveInt(call.args.as_of_chapter, 'as_of_chapter', true)
+  const current = withCurrentStoryEntities(novel, asOfChapter)
   const visible = (key: Parameters<typeof isCharacterFieldVisible>[1]) => isCharacterFieldVisible(novel.settings, key)
-  const characters = current.characters.map(character => ({
+  const characters = current.characters
+    .filter(character => asOfChapter === undefined || character.firstAppearChapter < asOfChapter)
+    .map(character => ({
+    character_id: character.id,
     name: character.name,
+    has_avatar: character.avatarOff !== true && Boolean(character.avatarImage || character.avatarId || character.autoAvatarId),
     ...(visible('aliases') && character.aliases?.length ? { aliases: character.aliases } : {}),
     ...(character.gender ? { gender: character.gender === 'male' ? '男' : '女' } : {}),
     ...(visible('identity') && character.identity ? { identity: character.identity } : {}),
@@ -176,14 +192,52 @@ function codex(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply {
     first_chapter: character.firstAppearChapter + 1,
     ...(customFieldLines(novel.settings, character).length ? { custom: customFieldLines(novel.settings, character) } : {}),
   }))
-  const events = (current.eventLog || []).map(event => ({
+  const events = (current.eventLog || [])
+    .filter(event => asOfChapter === undefined || event.chapterIndex < 0 || event.chapterIndex < asOfChapter)
+    .map(event => ({
+    event_id: event.id,
     title: event.title, type: event.type, status: event.status,
     chapter: event.chapterIndex < 0 ? '全书规划' : event.chapterIndex + 1,
     description: event.description,
     ...(event.characters?.length ? { characters: event.characters } : {}),
-  }))
+    }))
   const result = section === 'characters' ? { characters } : section === 'events' ? { events } : { characters, events }
   return { text: json(result), summary: `读《${novel.title}》典籍` }
+}
+
+async function chapterRevision(call: AgentToolCall, deps: AgentToolDeps): Promise<AgentToolReply> {
+  const novel = workFor(call, deps, 'read')
+  const number = positiveInt(call.args.chapter_number, 'chapter_number')!
+  const chapter = chapterAt(novel, number)
+  const asOfChapter = chapter.chapterIndex + 1
+  const plan = (novel.chapterPlans || []).find(item => item.chapterId === chapter.id
+    || (item.targetChapterStart <= chapter.chapterIndex && item.targetChapterEnd >= chapter.chapterIndex))
+  const current = withCurrentStoryEntities(novel, asOfChapter)
+  const visibleEvents = (current.eventLog || [])
+    .filter(event => event.chapterIndex < 0 || event.chapterIndex < asOfChapter)
+    .map(event => ({ id: event.id, chapterIndex: event.chapterIndex, title: event.title, type: event.type,
+      status: event.status, description: event.description, characters: event.characters }))
+  const visibleCharacters = current.characters
+    .filter(character => character.firstAppearChapter < asOfChapter)
+    .map(character => ({ id: character.id, name: character.name,
+    firstAppearChapter: character.firstAppearChapter, status: character.status, identity: character.identity,
+    personality: character.personality, description: character.description, relationships: character.relationships }))
+  const outlineValue = plan || null
+  const [contentHash, outlineHash, codexHash] = await Promise.all([
+    sha256(new TextEncoder().encode(chapter.content)),
+    sha256(new TextEncoder().encode(JSON.stringify(outlineValue))),
+    sha256(new TextEncoder().encode(JSON.stringify({ characters: visibleCharacters, events: visibleEvents }))),
+  ])
+  return { text: json({
+    work_id: novel.id,
+    chapter_id: chapter.id,
+    chapter_number: number,
+    status_code: chapter.status,
+    updated_at: chapter.updatedAt,
+    content: { revision: chapter.updatedAt, hash: contentHash },
+    outline: { revision: plan?.updatedAt || null, hash: outlineHash },
+    codex: { revision: novel.updatedAt, hash: codexHash, as_of_chapter: number },
+  }), summary: `读《${novel.title}》第 ${number} 章版本标记` }
 }
 
 function searchWork(call: AgentToolCall, deps: AgentToolDeps): AgentToolReply {
@@ -290,6 +344,7 @@ export async function runAgentTool(call: AgentToolCall, deps: AgentToolDeps): Pr
     case 'get_chapter_plan': return chapterPlan(call, deps)
     case 'read_chapter': return readChapter(call, deps)
     case 'get_codex': return codex(call, deps)
+    case 'get_chapter_revision': return chapterRevision(call, deps)
     case 'search_work': return searchWork(call, deps)
     case 'write_chapter': return writeChapter(call, deps)
     case 'add_quick_note': return quickNote(call, deps)

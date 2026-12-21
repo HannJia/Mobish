@@ -229,4 +229,26 @@ describe('V3 autonomous writing center', () => {
     expect(rows[1].text()).toContain('生成中')
     wrapper.unmount()
   })
+
+  it('explains conservative failed or interrupted usage and keeps the run reason visible', async () => {
+    seed([autonomousRun({
+      status: 'paused',
+      checkpoint: 'chapter-1:started',
+      error: '作者暂停自动任务；未完成请求按保守预估用量计入已用额度。',
+      requests: [
+        { id: 'q-failed', chapterIndex: 0, phase: 'writing', modelId: 'm', status: 'failed', reservedTokens: 100, inputTokens: 40, outputTokens: 60, usageSource: 'estimated', startedAt: '2026-11-09T12:41:07Z', completedAt: '2026-11-09T12:41:09Z' },
+        { id: 'q-interrupted', chapterIndex: 1, phase: 'writing', modelId: 'm', status: 'interrupted', reservedTokens: 80, inputTokens: 30, outputTokens: 50, usageSource: 'estimated', startedAt: '2026-11-09T12:42:07Z', completedAt: '2026-11-09T12:42:09Z' },
+      ],
+    })])
+    const wrapper = shallowMount(AutoView, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('.budget').text()).toContain('失败 · 保守估算')
+    expect(wrapper.get('.budget').text()).toContain('已中止 · 保守估算')
+    expect(wrapper.get('.budget').text()).toContain('失败或中止的请求按保守预估记入已用额度')
+    expect(wrapper.get('.log').text()).toContain('第 1 章 生成 · 失败：作者暂停自动任务')
+    expect(wrapper.get('.log').text()).toContain('第 2 章 生成 · 已中止：作者暂停自动任务')
+    expect(wrapper.get('.run-note').text()).toContain('作者暂停自动任务')
+    wrapper.unmount()
+  })
 })

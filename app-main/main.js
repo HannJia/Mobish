@@ -21,7 +21,8 @@ const { createImageFetcher } = require('./imageFetch.cjs')
 const { createImageAssets } = require('./imageAssets.cjs')
 const { createPdfRenderer } = require('./pdfExport.cjs')
 const { macMenuTemplate } = require('./macMenu.cjs')
-const { createMcpService, loadMcpSdk } = require('./mcpService.cjs')
+const { createMcpService, loadMcpSdk, DEFAULT_PORT: DEFAULT_MCP_PORT } = require('./mcpService.cjs')
+const { createLocalModelCors } = require('./localModelCors.cjs')
 
 const isSmokeTest = process.env.AI_NOVEL_WRITER_SMOKE_TEST === '1'
 // 开发模式下的 Vite 服务器地址
@@ -421,6 +422,13 @@ function createWindow() {
       webSecurity: true,
     },
   })
+  if (mainWindow.webContents.session?.webRequest) {
+    createLocalModelCors({
+      webContents: mainWindow.webContents,
+      session: mainWindow.webContents.session,
+      getExcludedPorts: () => [mcpService?.state?.().port || DEFAULT_MCP_PORT],
+    }).install()
+  }
 
   mainWindow.on('close', (event) => {
     if (closeApproval || mainWindow.webContents.isDestroyed()) return

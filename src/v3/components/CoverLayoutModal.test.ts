@@ -59,4 +59,52 @@ describe('CoverLayoutModal', () => {
     expect(mocks.setCoverLayout).toHaveBeenCalledWith('book', expect.objectContaining({ font: 'serif', position: 'top' }))
     expect(mocks.saveNovelNow).toHaveBeenCalledWith('book')
   })
+
+  it('clears saved text overlay back to the plain cover image', async () => {
+    const withLayout = { ...novel, coverLayout: { font: 'kai', position: 'bottom', align: 'left', titleScale: 1.15, authorText: '作者' } }
+    const wrapper = mount(CoverLayoutModal, { props: { show: true, novel: withLayout }, global: { stubs } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const clear = wrapper.findAll('button').find(button => button.text() === '清除文字叠加')
+    expect(clear).toBeTruthy()
+    await clear?.trigger('click')
+    expect(mocks.setCoverLayout).toHaveBeenCalledWith('book', undefined)
+    expect(mocks.saveNovelNow).toHaveBeenCalledWith('book')
+  })
+
+  it('keeps a cleared cover plain after reopening, ticking, and exporting', async () => {
+    const savedNovel = {
+      ...novel,
+      coverLayout: { font: 'kai', position: 'bottom', align: 'left', titleScale: 1.15, authorText: '作者' },
+    }
+    const wrapper = mount(CoverLayoutModal, { props: { show: true, novel: savedNovel }, global: { stubs } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const save = wrapper.findAll('button').find(button => button.text() === '保存排版')
+    await save?.trigger('click')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    mocks.renderCoverImage.mockClear()
+
+    const clear = wrapper.findAll('button').find(button => button.text() === '清除文字叠加')
+    await clear?.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(wrapper.find('img.preview-image').attributes('src')).toBe('data:image/png;base64,AQID')
+    const saveAfterClear = wrapper.findAll('button').find(button => button.text() === '保存排版')
+    expect(saveAfterClear?.attributes('disabled')).toBeDefined()
+
+    const exportPng = wrapper.findAll('button').find(button => button.text() === '导出 PNG')
+    await exportPng?.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.renderCoverImage).not.toHaveBeenCalled()
+    expect(mocks.downloadCoverFile).toHaveBeenCalledWith('封面书', new Uint8Array([1, 2, 3]), 'image/png')
+
+    await wrapper.find('input').setValue('新的作者名')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.renderCoverImage).toHaveBeenCalled()
+    expect(wrapper.findAll('button').find(button => button.text() === '保存排版')?.attributes('disabled')).toBeUndefined()
+  })
+
 })

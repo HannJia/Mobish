@@ -4,7 +4,7 @@ import type { StoryAggregate } from './storyAggregate'
 import type { ChapterOrderOperation, ChapterOrderReview } from './chapterDeletionTransactions'
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from './reconstructionReviewVersion'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
-import { beginChapterReviewInvalidationScope, clearChapterReview, endChapterReviewInvalidationScope, registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
+import { beginChapterReviewInvalidationScope, clearChapterReview, endChapterReviewInvalidationScope, registerChapterReviewInvalidation, type ReplacementInputs } from './chapterReviewInvalidationRequests'
 import { createProjectionScope, withProjectionScope } from './effectiveStory'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { reviewCreationDraft } from './reconstructionPlanning'
@@ -222,6 +222,41 @@ export function reviewIdentityWarmup(): Promise<void> {
   return warming
 }
 
+/**
+ * A chapter's own checks (including character state through this chapter) and prior
+ * evidence cannot see later prose. There is no corresponding upper bound: even
+ * beyond the summary window, buildSemanticRecords and scanContinuity use ALL
+ * previous bodies. Missing/stale reviews still count in the impact report.
+ */
+function replacementReviewRange(aggregate: StoryAggregate, knowledge: KnowledgeBase[], beforeKey: string, inputs: ReplacementInputs) {
+  const { novel } = aggregate
+  let first = Infinity
+  const replaced = new Set<string>()
+  const chapters = novel.chapters.map(chapter => {
+    const original = inputs.originals.get(chapter.id)
+    if (!original || original.content === chapter.content) return chapter
+    first = Math.min(first, chapter.chapterIndex)
+    // review-v8 includes the body version. Equal hashes (including collisions)
+    // and potentially matching active reviews still need the full comparison.
+    if (!chapter.contentReviewSignature && !chapter.contentReviewCoverage
+      && buildAnalysisSourceVersionId(original.content) !== buildAnalysisSourceVersionId(chapter.content)) {
+      replaced.add(chapter.id)
+    }
+    return { ...chapter, ...original }
+  })
+  if (!Number.isSafeInteger(first) || novel.chapters.some(c => !Number.isSafeInteger(c.chapterIndex) || c.chapterIndex < 0)) return
+  // Restore only the known edits in a shallow view. Changes to anything else
+  // (e.g. story clock invalidation, planning or chapter order) require the full path.
+  const previous = { ...aggregate, novel: { ...novel, chapters, currentWordCount: inputs.currentWordCount } }
+  if (replaced.size !== chapters.length && reviewInputsKey(previous, knowledge) !== beforeKey) return
+  const unresolved = new Set<string>()
+  for (const chapter of novel.chapters) {
+    if (chapter.chapterIndex >= first && !replaced.has(chapter.id)
+      && (chapter.content.trim() || inputs.originals.get(chapter.id)?.content.trim())) unresolved.add(chapter.id)
+  }
+  return { previous, beforeKey, replaced, unresolved }
+}
+
 function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[],
   operation: (() => R) | ChapterOrderOperation<R>, awaitWarmup = false) {
   const { novel, workspace } = aggregate
@@ -252,24 +287,14 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
   const compareBook = beforeKey !== undefined && afterKey !== beforeKey
   const compare = compareBook || !!order?.beforeSignatures.size
   let before = new Map<string, ReviewIdentity>(), after = new Map<string, ReviewIdentity>()
-  const replaced = new Set<string>()
-  if (compareBook && scope.originalBodies) {
-    // review-v8 includes the body version. A different version proves a change,
-    // but equal hashes (including collisions) still require full context comparison.
-    // A replacement clears the active review; never skip matching-review checks otherwise.
+  const replacement = compareBook && scope.replacement
+    ? replacementReviewRange(aggregate, capturedKnowledge, beforeKey, scope.replacement) : undefined
+  if (replacement) {
     if (keepWarmup) stopWarmup()
-    const unresolved = new Set<string>()
-    for (const chapter of novel.chapters) {
-      const original = scope.originalBodies.get(chapter.id)
-      if (original !== undefined && original !== chapter.content && !chapter.contentReviewSignature && !chapter.contentReviewCoverage
-        && buildAnalysisSourceVersionId(original) !== buildAnalysisSourceVersionId(chapter.content)) {
-        replaced.add(chapter.id)
-      } else if (original?.trim() || chapter.content.trim()) unresolved.add(chapter.id)
-    }
-    // The remaining chapters may depend on edited prose. Compare exactly those,
-    // yielding between chapters. Never publish partial tables under a whole-book key.
+    const { previous, unresolved } = replacement
+    // Never publish partial tables under a whole-book key.
     if (unresolved.size) {
-      before = identityCache.get(beforeKey) ?? (yield* reviewInputsSteps(...inputsFromKey(beforeKey), unresolved))
+      before = identityCache.get(replacement.beforeKey) ?? (yield* reviewInputsSteps(previous, capturedKnowledge, unresolved))
       after = identityCache.get(afterKey) ?? (yield* reviewInputsSteps(aggregate, capturedKnowledge, unresolved))
     }
   } else if (compareBook) {
@@ -282,10 +307,12 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
   }
   const invalidated = new Set<string>()
   if (order || compare) for (const chapter of novel.chapters) {
-    if (replaced.has(chapter.id)) {
+    if (replacement?.replaced.has(chapter.id)) {
       if (chapter.content.trim()) invalidated.add(chapter.id)
       continue
     }
+    // Either side may be a cached whole-book table while the other is partial.
+    if (replacement && !replacement.unresolved.has(chapter.id)) continue
     if (order && !order.beforeSignatures.has(chapter.id)) {
       // The order change already cleared new and renumbered chapters. Reports, unlike
       // candidate invalidation, count only written chapters and follow directory order.
@@ -317,9 +344,10 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
     report.reviewPolicy = 'changed-inputs'
     report.reviewChapterIds = [...invalidated]
   }
-  // Recompute later only if something feeding the identities moved after this point.
-  const settledKey = compare ? reviewInputsKey(aggregate, capturedKnowledge) : afterKey
-  return { value, reviewChapterIds: [...invalidated], settledKey, partial: !!scope.originalBodies, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
+  // With no unresolved replacements the operation already cleared all affected
+  // reviews before afterKey was taken. Only the report was filled in above.
+  const settledKey = !compare || replacement?.unresolved.size === 0 ? afterKey : reviewInputsKey(aggregate, capturedKnowledge)
+  return { value, reviewChapterIds: [...invalidated], settledKey, partial: !!scope.replacement, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
     if (reviewInputsKey(aggregate, currentKnowledge) === settledKey) return
     const after = runSync(identitiesFor(afterKey, () => inputsFromKey(afterKey)))
     const current = runSync(reviewInputsSteps(aggregate, currentKnowledge))

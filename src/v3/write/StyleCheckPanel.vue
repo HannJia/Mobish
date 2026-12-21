@@ -32,6 +32,20 @@
         <span v-for="(count, category) in report.counts" :key="category" class="m-tag">{{ category }} {{ count }}</span>
         <span v-if="!visibleHits.length && !dialogueHits.length" class="m-muted m-tiny">没有发现需要留意的写法。</span>
       </div>
+      <section v-if="!stale" class="style-metrics" aria-label="节奏与表达统计">
+        <h4>节奏与表达统计</h4>
+        <div class="style-metric-grid">
+          <span>平均句长 <b>{{ report.metrics.avgSentenceLength }}</b> 字 <small>波动 {{ report.metrics.sentenceLengthStdDev }}</small></span>
+          <span>平均段长 <b>{{ report.metrics.avgParagraphLength }}</b> 字</span>
+          <span>对白占比 <b>{{ report.metrics.dialogueRatio.toFixed(1) }}%</b></span>
+          <span>抽象词密度 <b>{{ report.metrics.abstractPerThousand }}</b> /千字</span>
+          <span>连接词密度 <b>{{ report.metrics.connectorPerThousand }}</b> /千字</span>
+        </div>
+        <ul v-if="report.metrics.observations.length" class="style-observations">
+          <li v-for="observation in report.metrics.observations" :key="observation">{{ observation }}</li>
+        </ul>
+        <p v-if="previousMetrics" class="style-metric-change">与上次体检：{{ metricChanges }}</p>
+      </section>
       <ul class="style-list">
         <li v-for="hit in visibleHits" :key="hitKey(hit)" :class="{ on: selectedKey === hitKey(hit) }">
           <button type="button" class="style-quote" @click="select(hit)">「{{ hit.quote }}」<small>{{ hit.category }}</small></button>
@@ -82,7 +96,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ModelConfig } from '@/stores/config'
-import { checkChapterStyle, splitStyleParagraphs, type StyleHit, type StyleReport } from '@/services/styleCheck'
+import { checkChapterStyle, splitStyleParagraphs, type StyleHit, type StyleReport, type StyleProseMetrics } from '@/services/styleCheck'
 import { estimateStyleAiCheck, runStyleAiCheck, type StyleAiEstimate, type StyleAiFinding } from '@/services/styleAiCheck'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { errorText } from '@/services/userFacingError'
@@ -120,6 +134,7 @@ function readIgnored(): Record<string, string[]> {
 const ignoredTerms = ref<string[]>(readIgnored()[props.novelId] || [])
 const ignoredOnce = ref(new Set<string>())
 const report = ref<StyleReport>()
+const previousMetrics = ref<StyleProseMetrics>()
 const selectedKey = ref('')
 const aiPlan = ref<{ paragraphs: number[]; scope: string; estimate: StyleAiEstimate }>()
 const aiBusy = ref(false)
@@ -138,10 +153,24 @@ const dialogueHits = computed(() => liveHits.value.filter(hit => hit.inDialogue)
 const aiFindings = computed(() => stale.value ? [] : aiResult.value?.findings || [])
 
 function runLocal() {
+  if (report.value && report.value.sourceVersionId !== version.value) previousMetrics.value = report.value.metrics
   report.value = checkChapterStyle(props.chapterId, props.content, { ignoredTerms: ignoredTerms.value, replacements: props.replacements })
   ignoredOnce.value = new Set()
   selectedKey.value = ''
 }
+const metricChanges = computed(() => {
+  const before = previousMetrics.value
+  const after = report.value?.metrics
+  if (!before || !after) return ''
+  const format = (value: number) => value.toFixed(1)
+  const changes = [
+    before.abstractPerThousand !== after.abstractPerThousand ? `抽象词 ${format(before.abstractPerThousand)} → ${format(after.abstractPerThousand)}/千字` : '',
+    before.connectorPerThousand !== after.connectorPerThousand ? `连接词 ${format(before.connectorPerThousand)} → ${format(after.connectorPerThousand)}/千字` : '',
+    before.avgSentenceLength !== after.avgSentenceLength ? `平均句长 ${format(before.avgSentenceLength)} → ${format(after.avgSentenceLength)} 字` : '',
+    before.dialogueRatio !== after.dialogueRatio ? `对白占比 ${format(before.dialogueRatio)}% → ${format(after.dialogueRatio)}%（${after.dialogueRatio > before.dialogueRatio ? '+' : ''}${format(after.dialogueRatio - before.dialogueRatio)} 个百分点）` : '',
+  ].filter(Boolean)
+  return changes.length ? changes.join('；') : '主要统计没有变化。'
+})
 function select(hit: StyleHit) { selectedKey.value = hitKey(hit); emit('locate', { start: hit.start, end: hit.end }) }
 function selectAi(finding: StyleAiFinding) { selectedKey.value = 'ai' + finding.start + ':' + finding.end; emit('locate', { start: finding.start, end: finding.end }) }
 function ignoreOnce(hit: StyleHit) { ignoredOnce.value = new Set([...ignoredOnce.value, hitKey(hit)]) }
@@ -181,7 +210,7 @@ watch([visibleHits, dialogueHits, aiFindings], () => {
     ...aiFindings.value.map((finding, index) => ({ id: 'ai' + index, start: finding.start, end: finding.end, severity: finding.severity, ruleId: 'ai' })),
   ]))
 }, { immediate: true })
-watch(() => props.chapterId, () => { report.value = undefined; aiResult.value = undefined; aiPlan.value = undefined; ignoredTerms.value = readIgnored()[props.novelId] || [] })
+watch(() => props.chapterId, () => { report.value = undefined; previousMetrics.value = undefined; aiResult.value = undefined; aiPlan.value = undefined; ignoredTerms.value = readIgnored()[props.novelId] || [] })
 </script>
 
 <style scoped>
@@ -196,6 +225,13 @@ watch(() => props.chapterId, () => { report.value = undefined; aiResult.value = 
 .style-ai-plan { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); font-size: 12px; line-height: 1.7; color: var(--ink-2); }
 .style-ai-plan p { margin: 0; }
 .style-counts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.style-metrics { display: grid; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink-2); font-size: 12px; }
+.style-metrics h4 { margin: 0; color: var(--ink); font-size: 13px; }
+.style-metric-grid { display: flex; flex-wrap: wrap; gap: 5px 12px; line-height: 1.6; }
+.style-metric-grid b { color: var(--ink); font-family: var(--f-num); }
+.style-metric-grid small { color: var(--ink-3); }
+.style-observations { display: grid; gap: 3px; margin: 0; padding-left: 18px; line-height: 1.6; }
+.style-metric-change { margin: 0; color: var(--ink-3); }
 .style-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .style-list li { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 12.5px; line-height: 1.6; }
 .style-list li.on { border-color: var(--jin); }

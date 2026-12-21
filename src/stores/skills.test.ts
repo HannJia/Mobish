@@ -16,6 +16,19 @@ describe('editable built-in writing skills', () => {
     expect(reopened.skills.find(item => item.id === skill.id)).toMatchObject({ name: '修改后的规则', builtIn: true, task: 'review' })
     expect(reopened.skills.filter(item => item.id === skill.id)).toHaveLength(1)
   })
+
+  it('loads newly added built-ins for an older saved configuration without replacing edits', async () => {
+    const store = useConfigStore()
+    const saved = store.skills.filter(item => item.id === 'builtin-scene-detail').map(item => ({ ...item, enabled: false, description: '作者改过的说明' }))
+    localStorage.setItem('mojian-v3-config', JSON.stringify({ models: [], assignments: {}, skills: saved }))
+    setActivePinia(createPinia())
+    const reopened = useConfigStore()
+    await reopened.loadConfig()
+    expect(reopened.skills.find(item => item.id === 'builtin-scene-detail')).toMatchObject({ enabled: false, description: '作者改过的说明' })
+    for (const id of ['builtin-module-opening', 'builtin-module-transition', 'builtin-module-dialogue-polish', 'builtin-module-plot-logic', 'builtin-module-de-ai']) {
+      expect(reopened.skills.some(item => item.id === id)).toBe(true)
+    }
+  })
 })
 
 describe('per-book and on-demand writing skills', () => {

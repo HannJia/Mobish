@@ -22,20 +22,8 @@ function New-RoundedPath {
   return $path
 }
 
-function New-IconPng {
-  param([int]$Size)
-
-  $bitmap = [System.Drawing.Bitmap]::new($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-  $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-  $graphics.Clear([System.Drawing.Color]::Transparent)
-
-  $scale = $Size / 64.0
-  $bounds = [System.Drawing.RectangleF]::new(0, 0, $Size, $Size)
-  $background = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#8f1d22'))
-  $rounded = New-RoundedPath -Bounds $bounds -Radius (14 * $scale)
-  $graphics.FillPath($background, $rounded)
+function Add-IconSwoosh {
+  param([System.Drawing.Graphics]$Graphics, [double]$Scale, [int]$Opacity)
 
   $swoosh = [System.Drawing.Drawing2D.GraphicsPath]::new()
   $swoosh.AddBezier(
@@ -63,16 +51,58 @@ function New-IconPng {
     [System.Drawing.PointF]::new(12 * $scale, 61 * $scale)
   )
   $swoosh.CloseFigure()
-  $swooshColor = [System.Drawing.Color]::FromArgb(122, [System.Drawing.ColorTranslator]::FromHtml('#31181b'))
+  $swooshColor = [System.Drawing.Color]::FromArgb($Opacity, [System.Drawing.ColorTranslator]::FromHtml('#31181b'))
   $swooshBrush = [System.Drawing.SolidBrush]::new($swooshColor)
   $graphics.FillPath($swooshBrush, $swoosh)
+  $swooshBrush.Dispose()
+  $swoosh.Dispose()
+}
 
-  $font = [System.Drawing.Font]::new('Microsoft YaHei', 34 * $scale, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+function New-IconPng {
+  param([int]$Size)
+
+  $bitmap = [System.Drawing.Bitmap]::new($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+  $graphics.Clear([System.Drawing.Color]::Transparent)
+
+  $scale = $Size / 64.0
+  $bounds = [System.Drawing.RectangleF]::new(0, 0, $Size, $Size)
+  $radius = 14 * $scale
+  $opacity = 122
+  $family = 'Microsoft YaHei'
+  $fontSize = 34 * $scale
+  $style = [System.Drawing.FontStyle]::Bold
+  $textBounds = [System.Drawing.RectangleF]::new(0, 7 * $scale, $Size, 51 * $scale)
+  if ($Size -le 16) {
+    # SimSun's small bitmap glyph keeps the horizontal strokes one pixel apart.
+    $radius = 2.5
+    $opacity = 0
+    $family = 'SimSun'
+    $fontSize = 12.5
+    $style = [System.Drawing.FontStyle]::Regular
+    $textBounds = $bounds
+    $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
+  } elseif ($Size -le 24) {
+    $radius = 4
+    $opacity = 64
+    $fontSize = 17
+    $style = [System.Drawing.FontStyle]::Regular
+    $textBounds = $bounds
+  }
+
+  $background = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#8f1d22'))
+  $rounded = New-RoundedPath -Bounds $bounds -Radius $radius
+  $graphics.FillPath($background, $rounded)
+  if ($opacity -gt 0) { Add-IconSwoosh -Graphics $graphics -Scale $scale -Opacity $opacity }
+
+  $font = [System.Drawing.Font]::new($family, $fontSize, $style, [System.Drawing.GraphicsUnit]::Pixel)
   $textBrush = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#fff8ed'))
-  $format = [System.Drawing.StringFormat]::new()
+  # Fit the 12-pixel ink height without GDI+ line padding on the smallest grid.
+  $format = if ($Size -le 16) { [System.Drawing.StringFormat]::GenericTypographic } else { [System.Drawing.StringFormat]::new() }
   $format.Alignment = [System.Drawing.StringAlignment]::Center
   $format.LineAlignment = [System.Drawing.StringAlignment]::Center
-  $textBounds = [System.Drawing.RectangleF]::new(0, 7 * $scale, $Size, 51 * $scale)
   $graphics.DrawString(([string][char]0x58a8), $font, $textBrush, $textBounds, $format)
 
   $stream = [System.IO.MemoryStream]::new()
@@ -82,8 +112,6 @@ function New-IconPng {
   $format.Dispose()
   $textBrush.Dispose()
   $font.Dispose()
-  $swooshBrush.Dispose()
-  $swoosh.Dispose()
   $background.Dispose()
   $rounded.Dispose()
   $graphics.Dispose()

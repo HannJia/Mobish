@@ -12,6 +12,7 @@ import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidate
 import * as reviewVersions from '@/services/reconstructionReviewVersion'
 import { reviewWarmupDelay } from '@/services/chapterReviewInvalidation'
 import { buildV3DenseVisualFixture } from '@/test/v3DenseVisualFixture'
+import { markAiAccepted } from '@/v3/writingLog'
 
 const stores = vi.hoisted(() => ({ novels: {} as any, workspace: {} as any,
   style: { recordAuthoredText: vi.fn(), recordAcceptedEdit: vi.fn(), recordRejected: vi.fn() } }))
@@ -19,6 +20,7 @@ vi.mock('@/stores/novel', () => ({ useNovelStore: () => stores.novels }))
 vi.mock('@/stores/knowledge', () => ({ useKnowledgeStore: () => ({ knowledgeBases: [] }) }))
 vi.mock('@/stores/reconstructionWorkspace', () => ({ useReconstructionWorkspaceStore: () => stores.workspace }))
 vi.mock('@/stores/styleLearning', () => ({ useStyleLearningStore: () => stores.style }))
+vi.mock('@/v3/writingLog', () => ({ markAiAccepted: vi.fn() }))
 
 describe('V3 chapter session recovery lifecycle', () => {
   let pinia: ReturnType<typeof createPinia>
@@ -45,6 +47,7 @@ describe('V3 chapter session recovery lifecycle', () => {
         }
         Object.assign(chapter, patch); return true
       }),
+      rejectChapterRevision: vi.fn().mockResolvedValue(undefined),
       saveNovelNow: saveFormal,
     }
     stores.workspace = {
@@ -331,6 +334,33 @@ describe('V3 chapter session recovery lifecycle', () => {
       revisionId: 'original', aiText: '冒雨在', finalText: '撑伞在',
     }))
     expect(stores.style.recordRejected).not.toHaveBeenCalled()
+  })
+
+  it('records net new words when an AI revision, including an edited one, is accepted', async () => {
+    const original = { id: 'ai-revision', novelId: 'novel-1', chapterId: 'chapter-1', status: 'pending', source: 'ai',
+      baseContent: chapter.content, proposedContent: `${chapter.content} 新增的候选文字`, diff: '', reason: '', createdAt: '', updatedAt: '' }
+    stores.novels.getChapterRevisions.mockResolvedValue([original])
+    stores.novels.proposeChapterRevision = vi.fn(async () => ({ ...original, id: 'edited-ai-revision', source: 'user', proposedContent: `${chapter.content} 修改后的候选文字` }))
+    stores.novels.acceptChapterRevision = vi.fn(async (_novelId: string, _chapterId: string, id: string) => {
+      chapter.content = id === 'edited-ai-revision' ? `${chapter.content} 修改后的候选文字` : original.proposedContent
+      return { ...original, id, status: 'accepted', source: id === 'edited-ai-revision' ? 'user' : 'ai' }
+    })
+    await session.refreshRevision()
+    await session.acceptRevision('ai-revision', '修改后的候选文字')
+    expect(markAiAccepted).toHaveBeenCalledWith('修改后的候选文字'.replace(/\s/g, '').length)
+  })
+
+  it('records net new words when an accepted review replacement grows the正文', async () => {
+    const before = session.content.value
+    const replacement = `${before} 新增审校文字`
+    stores.novels.proposeChapterRevision = vi.fn(async () => ({ id: 'review-revision', novelId: 'novel-1', chapterId: 'chapter-1', status: 'pending', source: 'review',
+      baseContent: before, proposedContent: replacement, diff: '', reason: '', createdAt: '', updatedAt: '' }))
+    stores.novels.acceptChapterRevision = vi.fn(async () => {
+      chapter.content = replacement
+      return { id: 'review-revision', status: 'accepted' }
+    })
+    await session.acceptReviewReplacement('finding-1', session.reviewSourceVersion.value, before, replacement, 0, before.length)
+    expect(markAiAccepted).toHaveBeenCalledWith('新增审校文字'.replace(/\s/g, '').length)
   })
 
   it('does not record a chapter achievement for a title or text still in the editor', async () => {

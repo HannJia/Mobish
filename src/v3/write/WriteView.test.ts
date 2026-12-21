@@ -73,7 +73,7 @@ async function mountDesk(query: Record<string, string> = {}, mixins: ComponentOp
     { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
   ] })
   await router.push({ path: `/write/${state.session.novel.value!.id}/${currentChapter.id}`, query })
-  wrapper = mount(WriteView, { attachTo: document.body, global: { plugins: [pinia, router], mixins, stubs: {
+  wrapper = mount(defineComponent({ template: '<router-view />' }), { attachTo: document.body, global: { plugins: [pinia, router], mixins, stubs: {
     PlainTextEditor: EditorDouble, WriteRecoveryNotice: true, ImportSummaryBar: true, ChapterTimePanel: true, CharacterAvatar: true,
     BookChat: true, WritingAdvisorSidebar: true, StoryCandidateEditor: true, EventCausalityPanel: true,
   } } })
@@ -480,6 +480,16 @@ describe('V3 写作台原型交互', () => {
     await flushPromises()
     expect(wrapper.findAll('.style-panel > .style-list li')).toHaveLength(0)
   })
+  it('文风改稿后复检会显示对白占比的百分点变化', async () => {
+    state.session.content.value = '他抬头看向门口。'
+    await mountDesk({ tab: 'style' })
+    await wrapper.findAll('button').find(item => item.text() === '本地体检')!.trigger('click')
+    state.session.content.value = '他抬头看向门口。\n“我回来了。”她说。'
+    await flushPromises()
+    await wrapper.findAll('button').find(item => item.text() === '本地体检')!.trigger('click')
+    expect(wrapper.get('.style-metric-change').text()).toContain('对白占比')
+    expect(wrapper.get('.style-metric-change').text()).toContain('个百分点')
+  })
   it('切换章节前先保存未保存正文', async () => {
     const novels = useNovelStore()
     const second = novels.addChapter(novels.novels[0].id, { title: '旧河', content: '第二章正文。' })!
@@ -491,6 +501,48 @@ describe('V3 写作台原型交互', () => {
     await flushPromises()
     expect(state.session.saveNow).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.params.chapterId).toBe(second.id)
+  })
+  it('直接改变 chapterId 路由参数时也先保存未保存正文', async () => {
+    const novels = useNovelStore()
+    const second = novels.addChapter(novels.novels[0].id, { title: '参数切换', content: '第二章正文。' })!
+    state.session.content.value += '\n直接切换参数前的正文。'
+    const router = await mountDesk()
+    await router.push(`/write/${novels.novels[0].id}/${second.id}`)
+    await flushPromises()
+    expect(state.session.saveNow).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.params.chapterId).toBe(second.id)
+  })
+  it('离开写作台路由前自动保存未保存正文', async () => {
+    state.session.content.value += '\n离开前仍未保存的正文。'
+    const router = await mountDesk()
+    await router.push('/settings')
+    expect(state.session.saveNow).toHaveBeenCalledTimes(1)
+  })
+  it('离开写作台保存失败时等待确认，确认后才放弃未保存修改', async () => {
+    state.session.content.value += '\n保存失败时仍未保存的正文。'
+    vi.mocked(state.session.saveNow).mockRejectedValueOnce(new Error('磁盘写入失败'))
+    const router = await mountDesk()
+    const navigation = router.push('/settings')
+    await flushPromises()
+    const { dialogs, runDialogAction } = await import('../feedback')
+    const dialog = dialogs[dialogs.length - 1]!
+    expect(dialog.title).toBe('放弃未保存的修改？')
+    expect(router.currentRoute.value.path).toContain('/write/')
+    await runDialogAction(dialog.id, 'positive')
+    await navigation
+    expect(router.currentRoute.value.path).toBe('/settings')
+  })
+  it('空白作品没有章节时显示创建第一章入口，不显示虚假的第一章面包屑', async () => {
+    const novel = state.session.novel.value!
+    novel.chapters.splice(0)
+    ;(state.session.chapter as Ref<Chapter | undefined>).value = undefined
+    const router = await mountDesk()
+    expect(wrapper.find('.crumb-b').exists()).toBe(false)
+    expect(wrapper.get('.write-empty').text()).toContain('这部作品还没有章节')
+    expect(wrapper.get('.write-empty').text()).toContain('新建第一章')
+    await wrapper.get('.write-empty .m-btn.pri').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toContain('/write/')
   })
   it('目录悬停删除：先保存当前章，按删除预览确认，删掉正在写的章后换到下一章', async () => {
     const novels = useNovelStore()
@@ -798,13 +850,36 @@ describe('V3 写作台原型交互', () => {
     const tools = () => wrapper.get('[aria-label="选区 AI 操作"]')
     await tools().findAll('button').find(item => item.text() === '按技能改写')!.trigger('click')
     const picks = wrapper.get('[aria-label="按技能改写"]').findAll('button')
-    expect(picks.map(item => item.text())).toEqual(['场景描写'])
+    expect(picks.map(item => item.text())).toEqual(['场景描写', '开篇定调', '场景转场', '对白打磨', '剧情逻辑核查', '去 AI 腔精修'])
     await picks[0].trigger('click'); await flushPromises()
     expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.stringContaining('场景描写'), { start: 0, end: 3 }, ['builtin-scene-detail'])
 
     useConfigStore().setBookSkill(state.session.novel.value!.id, 'builtin-scene-detail', false)
+    for (const id of ['builtin-module-opening', 'builtin-module-transition', 'builtin-module-dialogue-polish', 'builtin-module-plot-logic', 'builtin-module-de-ai']) {
+      useConfigStore().setBookSkill(state.session.novel.value!.id, id, false)
+    }
     await select()
     expect(tools().findAll('button').some(item => item.text() === '按技能改写')).toBe(false)
+  })
+  it('选区语气微调只附加临时文学约束，并可重置', async () => {
+    await mountDesk()
+    const original = state.session.content.value
+    const editor = wrapper.getComponent(EditorDouble)
+    editor.vm.$emit('selection', { start: 0, end: 3, text: original.slice(0, 3), rect: { left: 100, right: 200, top: 220, bottom: 250 } })
+    await flushPromises()
+    const tools = () => wrapper.get('[aria-label="选区 AI 操作"]')
+    await tools().findAll('button').find(item => item.text().startsWith('语气微调'))!.trigger('click')
+    const tone = wrapper.get('[aria-label="语气微调"]')
+    await tone.findAll('button').find(item => item.text() === '更自然口语')!.trigger('click')
+    expect(tools().text()).toContain('语气微调 · 1')
+    await tone.findAll('button').find(item => item.text() === '按微调改写')!.trigger('click')
+    await flushPromises()
+    expect(state.ai.generateSelection).toHaveBeenCalledWith('rewrite', expect.stringContaining('对白更自然口语'), { start: 0, end: 3 }, undefined)
+    editor.vm.$emit('selection', { start: 0, end: 3, text: original.slice(0, 3), rect: { left: 100, right: 200, top: 220, bottom: 250 } })
+    await flushPromises()
+    await tools().findAll('button').find(item => item.text().startsWith('语气微调'))!.trigger('click')
+    await wrapper.get('[aria-label="语气微调"]').findAll('button').find(item => item.text() === '重置')!.trigger('click')
+    expect(tools().text()).not.toContain('语气微调 ·')
   })
   it('选区候选锚点在视口外时自动滚入可视区，窄屏隐藏页边时自动切到候选标签', async () => {
     const original = state.session.content.value

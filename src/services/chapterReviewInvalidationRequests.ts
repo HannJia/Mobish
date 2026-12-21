@@ -1,9 +1,22 @@
 import type { Chapter, Novel } from '@/types/novel'
 
+function replacementFields(chapter: Chapter) {
+  return {
+    content: chapter.content, status: chapter.status, wordCount: chapter.wordCount, updatedAt: chapter.updatedAt,
+    versions: chapter.versions, contentReviewSignature: chapter.contentReviewSignature,
+    contentReviewCoverage: chapter.contentReviewCoverage, reviewRewriteBlockedSignature: chapter.reviewRewriteBlockedSignature,
+  }
+}
+
+export interface ReplacementInputs {
+  currentWordCount: number
+  originals: Map<string, ReturnType<typeof replacementFields>>
+}
+
 interface ReviewInvalidationScope {
   requests: string[][]
   retainedStatuses: Map<string, { content: string; status: Chapter['status'] }>
-  originalBodies?: Map<string, string>
+  replacement?: ReplacementInputs
 }
 const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
 const scopes = new WeakMap<Novel, ReviewInvalidationScope>()
@@ -42,10 +55,14 @@ export function retainChapterStatus(novel: Novel, chapter: Chapter) {
   }
 }
 
-/** Only for standalone replace/undo. Keep references to the original strings, not chapter snapshots. */
-export function captureReplacementBodies(novel: Novel) {
+/** Only the fields overwritten by replace/undo. Bodies, versions and coverage are shared by reference. */
+export function captureReplacementBodies(novel: Novel, targets: readonly Chapter[] = novel.chapters) {
   const scope = scopes.get(novel)
-  if (scope && !scope.originalBodies) scope.originalBodies = new Map(novel.chapters.map(row => [row.id, row.content]))
+  if (!scope || scope.replacement) return
+  scope.replacement = {
+    currentWordCount: novel.currentWordCount,
+    originals: new Map(targets.map(chapter => [chapter.id, replacementFields(chapter)])),
+  }
 }
 
 /** Open the private per-novel registration scope used by the transaction coordinator. */

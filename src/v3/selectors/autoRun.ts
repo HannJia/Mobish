@@ -128,15 +128,24 @@ export function focusPipeline(rows: PipelineRow[], run: AiRun | undefined, size 
 
 export const phaseLabel: Record<AiRunRequest['phase'], string> = { writing: '生成', review: '审校', analysis: '故事变化' }
 
-export interface LedgerRow { key: string; label: string; tokens: number; reserved: boolean }
+export interface LedgerRow { key: string; label: string; tokens: number; reserved: boolean; conservative?: boolean }
 
 /** 按“章 · 阶段”汇总请求账本；预留尚未结算的请求单独标注。 */
 export function deriveLedger(run: AiRun | undefined): LedgerRow[] {
   const rows = new Map<string, LedgerRow>()
   for (const request of run?.requests || []) {
     if (request.status === 'not_sent') continue
-    const key = request.chapterIndex + ':' + request.phase + (request.status === 'pending' ? ':pending' : '')
-    const row = rows.get(key) || { key, label: `${request.chapterIndex + 1} · ${phaseLabel[request.phase]}`, tokens: 0, reserved: false }
+    const conservative = request.usageSource === 'estimated' && (request.status === 'failed' || request.status === 'interrupted')
+    const suffix = request.status === 'pending' ? ':pending' : conservative ? ':' + request.status + ':estimated' : ''
+    const key = request.chapterIndex + ':' + request.phase + suffix
+    const statusLabel = request.status === 'interrupted' ? '已中止' : request.status === 'failed' ? '失败' : ''
+    const row = rows.get(key) || {
+      key,
+      label: `${request.chapterIndex + 1} · ${phaseLabel[request.phase]}${conservative ? ` · ${statusLabel} · 保守估算` : ''}`,
+      tokens: 0,
+      reserved: false,
+      ...(conservative ? { conservative: true } : {}),
+    }
     row.tokens += request.status === 'pending' ? request.reservedTokens : request.inputTokens + request.outputTokens
     if (request.status === 'pending') row.reserved = true
     rows.set(key, row)

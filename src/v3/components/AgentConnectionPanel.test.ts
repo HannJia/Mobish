@@ -97,8 +97,15 @@ describe('Agent 连接设置', () => {
   })
 
   it('asks before replacing the token and reports a busy port', async () => {
-    state = { ...state, enabled: true, running: true, token: TOKEN }
+    state = {
+      ...state,
+      enabled: true,
+      running: true,
+      token: TOKEN,
+      log: [{ at: '2026-12-20T09:00:00.000Z', client: 'Codex', tool: 'get_chapter_revision', ok: true, summary: '第 1 章' }],
+    }
     const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('读章节版本')
     await wrapper.findAll('button').find(button => button.text().includes('换一个'))!.trigger('click')
     expect(dialog.warning).toHaveBeenCalledWith(expect.objectContaining({ title: '换一个访问令牌' }))
     expect(api.mcpRegenerateToken).not.toHaveBeenCalled()

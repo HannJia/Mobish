@@ -15,12 +15,28 @@ export interface StyleHit extends TextRange {
   inDialogue: boolean
 }
 
+export interface StyleProseMetrics {
+  charCount: number
+  paragraphCount: number
+  sentenceCount: number
+  avgSentenceLength: number
+  sentenceLengthStdDev: number
+  avgParagraphLength: number
+  dialogueRatio: number
+  abstractWordCount: number
+  abstractPerThousand: number
+  connectorCount: number
+  connectorPerThousand: number
+  observations: string[]
+}
+
 export interface StyleReport {
   chapterId: string
   sourceVersionId: string
   hits: StyleHit[]
   counts: Record<string, number>
   frequentWords: { word: string; count: number; perThousand: number }[]
+  metrics: StyleProseMetrics
 }
 
 export interface StyleCheckOptions {
@@ -74,6 +90,62 @@ function dialogueRanges(text: string): TextRange[] {
   }
   if (closing.length) ranges.push({ start, end: text.length })
   return ranges
+}
+
+const ABSTRACT_WORDS = ['感觉', '情绪', '内心', '心情', '状态', '意义', '道理', '一切', '某种', '莫名', '复杂', '深深', '无比', '仿佛', '似乎']
+const CONNECTOR_WORDS = ['然而', '因此', '于是', '与此同时', '此外', '总之', '首先', '其次', '最后', '显然', '实际上', '换句话说', '不难看出']
+
+function countTerms(content: string, terms: readonly string[]): number {
+  return terms.reduce((total, term) => total + [...content.matchAll(new RegExp(term, 'gu'))].length, 0)
+}
+
+function roundMetric(value: number): number {
+  return Number.isFinite(value) ? Number(value.toFixed(1)) : 0
+}
+
+export function analyzeProseMetrics(content: string): StyleProseMetrics {
+  const charCount = [...content.replace(/\s/gu, '')].length
+  const paragraphs = splitStyleParagraphs(content).filter(item => item.text.trim())
+  const paragraphLengths = paragraphs.map(item => [...item.text.replace(/\s/gu, '')].length)
+  const sentenceMatches = content.split(/[。！？!?…]+/gu)
+    .map(segment => [...segment.replace(/[“”「」\s]/gu, '')].length)
+    .filter(length => length > 0)
+  const sentenceCount = sentenceMatches.length
+  const avgSentenceLength = sentenceCount ? sentenceMatches.reduce((sum, length) => sum + length, 0) / sentenceCount : 0
+  const variance = sentenceCount ? sentenceMatches.reduce((sum, length) => sum + (length - avgSentenceLength) ** 2, 0) / sentenceCount : 0
+  const dialogueLength = paragraphs.reduce((sum, paragraph) => sum + dialogueRanges(paragraph.text)
+    .reduce((inner, range) => {
+      const inside = [...paragraph.text.slice(range.start, range.end).replace(/\s/gu, '')].length
+      const opening = ['“', '「'].includes(paragraph.text[range.start - 1]) ? 1 : 0
+      const closing = ['”', '」'].includes(paragraph.text[range.end]) ? 1 : 0
+      return inner + inside + opening + closing
+    }, 0), 0)
+  const abstractWordCount = countTerms(content, ABSTRACT_WORDS)
+  const connectorCount = countTerms(content, CONNECTOR_WORDS)
+  const perThousand = (count: number) => charCount ? roundMetric(count * 1000 / charCount) : 0
+  const dialogueRatio = charCount ? Math.min(100, roundMetric(dialogueLength * 100 / charCount)) : 0
+  const abstractPerThousand = perThousand(abstractWordCount)
+  const connectorPerThousand = perThousand(connectorCount)
+  const observations: string[] = []
+  if (charCount >= 200 && roundMetric(Math.sqrt(variance)) < 5) observations.push('句长波动较小，阅读节奏比较均匀；可在关键动作或转折处穿插短句。')
+  if (abstractPerThousand >= 12) observations.push('抽象总结词密度偏高，可以把部分判断换成当下可见的动作、物件或感官细节。')
+  if (connectorPerThousand >= 10) observations.push('连接词出现较密，可以检查段落之间是否能用事件承接，减少提示性的转折词。')
+  if (dialogueRatio >= 45) observations.push('对白占比偏高，可留意每轮对话之间的人物动作和现场反应是否足够。')
+  if (dialogueRatio > 0 && dialogueRatio < 8 && charCount >= 300) observations.push('对白占比偏低，可以确认叙述段落里是否仍有必要的回应或交流。')
+  return {
+    charCount,
+    paragraphCount: paragraphs.length,
+    sentenceCount,
+    avgSentenceLength: roundMetric(avgSentenceLength),
+    sentenceLengthStdDev: roundMetric(Math.sqrt(variance)),
+    avgParagraphLength: paragraphLengths.length ? roundMetric(paragraphLengths.reduce((sum, length) => sum + length, 0) / paragraphLengths.length) : 0,
+    dialogueRatio,
+    abstractWordCount,
+    abstractPerThousand,
+    connectorCount,
+    connectorPerThousand,
+    observations: observations.slice(0, 3),
+  }
 }
 
 function paragraphRuleRanges(rule: StyleRule, text: string): TextRange[] {
@@ -159,5 +231,5 @@ export function checkChapterStyle(chapterId: string, content: string, options: S
     })
   }
   hits.sort((a, b) => a.start - b.start || a.end - b.end)
-  return { chapterId, sourceVersionId: buildAnalysisSourceVersionId(content), hits, counts, frequentWords: frequentWords(content) }
+  return { chapterId, sourceVersionId: buildAnalysisSourceVersionId(content), hits, counts, frequentWords: frequentWords(content), metrics: analyzeProseMetrics(content) }
 }

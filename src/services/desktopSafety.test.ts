@@ -112,12 +112,10 @@ describe('desktop file and instance safety', () => {
       expect(await projectRequest({ sender, senderFrame: sender.mainFrame }, { method: 'read' })).toMatchObject({ ok: true, value: { backup: null } })
     } else expect(app.quit).toHaveBeenCalledOnce()
   })
-  it('allows only the explicit local vector port without enabling unsafe script evaluation', () => {
+  it('allows arbitrary local loopback ports without enabling unsafe script evaluation', () => {
     const html = fs.readFileSync(path.resolve('index.html'), 'utf8')
-    expect(html).toContain('http://127.0.0.1:11434')
-    expect(html).toContain('http://localhost:11434')
-    expect(html).toContain('http://127.0.0.1:47831')
-    expect(html).toContain('http://localhost:47831')
+    expect(html).toContain('http://127.0.0.1:*')
+    expect(html).toContain('http://localhost:*')
     // CSP 不支持 IPv6 字面量地址，写进去会被浏览器忽略并报错。
     expect(html).not.toContain('[::1]')
     expect(html).not.toContain("'unsafe-eval'")

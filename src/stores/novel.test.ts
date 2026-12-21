@@ -256,6 +256,43 @@ describe('novel store data panel integration', () => {
     expect(store.getNovel(novel.id)!.chapters.find(chapter => chapter.id === first.id)!.content).toBe('林澄进城。')
   })
 
+  it('少量替换与撤销只比较后续有正文的章节，锁定章不能改，仍可因前文失效', async () => {
+    mockStoryPersistence()
+    const store = useNovelStore(), novel = createBook('少量替换')
+    const prefix = store.addChapter(novel.id, { content: '进城。', contentReviewSignature: 'keep' })!
+    const first = store.addChapter(novel.id, { content: '抵达旧城。' })!
+    const second = store.addChapter(novel.id, { content: '找到旧信。', summary: '找到旧信' })!
+    const locked = store.addChapter(novel.id, { content: '城中落雨。', contentReviewSignature: 'old' })!
+    store.addChapter(novel.id, { content: '  ' })
+    store.updateChapter(novel.id, second.id, { status: 'reviewed' })
+    store.updateChapter(novel.id, locked.id, { status: 'locked' })
+    const edits = [
+      { chapterId: second.id, expected: second.content, next: '寄出一封新信。' },
+      { chapterId: first.id, expected: first.content, next: '' },
+    ]
+    const project = vi.spyOn(reviewProjection, 'projectChapterReview')
+    await expect(store.replaceChapterContents(novel.id, [...edits,
+      { chapterId: locked.id, expected: locked.content, next: '不能动' }], '全书替换前版本')).rejects.toThrow('已锁定')
+    expect(storyAggregate.saveStoryAggregate).not.toHaveBeenCalled()
+    await store.replaceChapterContents(novel.id, edits, '全书替换前版本')
+    const book = () => store.getNovel(novel.id)!.chapters
+    expect(book()[1].status).toBe('draft')
+    expect(getCurrentChapterSummary(book()[2])).toBe('')
+    expect(book()[3]).toMatchObject({ status: 'locked', content: '城中落雨。', contentReviewSignature: '' })
+    await store.replaceChapterContents(novel.id, edits.map(({ chapterId, expected, next }) => (
+      { chapterId, expected: next, next: expected })), '撤销全书替换前版本')
+    expect(project.mock.calls.map(([, c]) => c.id)).toEqual([locked.id, locked.id, locked.id, locked.id])
+    expect(book().map(c => c.content)).toEqual(['进城。', '抵达旧城。', '找到旧信。', '城中落雨。', '  '])
+    expect(book()[0]).toMatchObject({ id: prefix.id, contentReviewSignature: 'keep' })
+    expect(book()[2].status).toBe('reviewed')
+    expect(getCurrentChapterSummary(book()[2])).toBe('找到旧信')
+    expect(book()[2].versions?.slice(-2).map(v => v.label)).toEqual(['全书替换前版本', '撤销全书替换前版本'])
+    const saves = vi.mocked(storyAggregate.saveStoryAggregate).mock.calls
+    expect(saves.map(([a]) => a.workspace.impactReports?.slice(-1)[0]?.reviewChapterIds)).toEqual([
+      [second.id, locked.id], [first.id, second.id, locked.id],
+    ])
+  })
+
   it('archives every inspiration message independently from assistant retention and clearing', () => {
     const store = useNovelStore()
     const first = createBook('灵感书')

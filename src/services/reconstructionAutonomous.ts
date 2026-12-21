@@ -31,9 +31,22 @@ function timestamp(input: AutonomousRunExecutorInput): string {
   return input.now ? input.now() : new Date().toISOString()
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError'
-    || error instanceof Error && error.name === 'AbortError'
+function interruptedAfterAbort(run: AiRun, now: string): AiRun {
+  const requests = run.requests || []
+  let failedIndex = -1
+  for (let index = requests.length - 1; index >= 0; index -= 1) {
+    if (requests[index].status === 'failed' && requests[index].usageSource === 'estimated') {
+      failedIndex = index
+      break
+    }
+  }
+  return {
+    ...run,
+    requests: run.requests?.map((request, index) => index === failedIndex
+      ? { ...request, status: 'interrupted' as const, completedAt: request.completedAt || now }
+      : request),
+    updatedAt: now,
+  }
 }
 
 function firstChapterToProcess(run: AiRun, wasPaused: boolean): number {
@@ -156,9 +169,18 @@ async function executeRun(input: AutonomousRunExecutorInput): Promise<AiRun> {
     await input.persist(run)
     return run
   } catch (error) {
-    run = interruptAiRunRequests(run, timestamp(input))
-    if (isAbortError(error) || input.signal?.aborted) {
-      run = pauseAiRun(run, timestamp(input), run.checkpoint || 'author-paused')
+    const now = timestamp(input)
+    run = interruptAiRunRequests(run, now)
+    if (input.signal?.aborted) {
+      run = interruptedAfterAbort(run, now)
+      const reason = input.signal.reason instanceof Error && input.signal.reason.message.trim()
+        ? input.signal.reason.message.trim()
+        : typeof input.signal.reason === 'string' && input.signal.reason.trim()
+          ? input.signal.reason.trim()
+          : error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : '请求未完成'
+      run = { ...pauseAiRun(run, now, run.checkpoint || 'author-paused'), error: `${reason}；未完成请求按保守预估用量计入已用额度。` }
       await input.persist(run)
       return run
     }

@@ -1,8 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
-import { checkChapterStyle, splitStyleParagraphs } from './styleCheck'
+import { analyzeProseMetrics, checkChapterStyle, splitStyleParagraphs } from './styleCheck'
 
 describe('checkChapterStyle', () => {
+  it('空文本和极短文本返回完整的零值统计', () => {
+    const report = checkChapterStyle('empty', '')
+    expect(report.metrics).toMatchObject({ charCount: 0, paragraphCount: 0, sentenceCount: 0, dialogueRatio: 0, abstractPerThousand: 0, connectorPerThousand: 0 })
+    expect(Object.values(report.metrics).some(value => typeof value === 'number' && !Number.isFinite(value))).toBe(false)
+    expect(analyzeProseMetrics('。').sentenceCount).toBe(0)
+  })
+
+  it('统计纯对白的对白占比和段落句子长度', () => {
+    const metrics = analyzeProseMetrics('“你来了。”\n“我来了。”')
+    expect(metrics.paragraphCount).toBe(2)
+    expect(metrics.sentenceCount).toBe(2)
+    expect(metrics.dialogueRatio).toBeGreaterThan(80)
+  })
+
+  it('能识别句式节奏、抽象词和连接词密度', () => {
+    const content = Array.from({ length: 30 }, () => '因此感觉一切都很复杂。').join('')
+    const metrics = analyzeProseMetrics(content)
+    expect(metrics.sentenceLengthStdDev).toBe(0)
+    expect(metrics.abstractPerThousand).toBeGreaterThan(0)
+    expect(metrics.connectorPerThousand).toBeGreaterThan(0)
+    expect(metrics.observations.some(item => item.includes('抽象'))).toBe(true)
+  })
+
   it.each([
     ['套话', '她不由得低头，不禁笑了。', '她低头笑了。', 2],
     ['重复句式', '来的不是哥哥，而是送信人。\n他停在门口。\n那不是雨声，而是马蹄。', '来的不是哥哥，而是送信人。', 2],

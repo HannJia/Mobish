@@ -32,4 +32,15 @@ describe('built-in writing skills', () => {
     const skill = createBuiltInSkills().find(item => item.id === 'builtin-prose-style')!
     expect(skill.instructions).toBe(STYLE_CHECKLIST.map(item => item.instruction).join('\n'))
   })
+
+  it('provides five new on-demand writing modules with unique original IDs', () => {
+    const skills = createBuiltInSkills().filter(skill => skill.id.startsWith('builtin-module-'))
+    expect(skills.map(skill => skill.id)).toEqual([
+      'builtin-module-opening', 'builtin-module-transition', 'builtin-module-dialogue-polish',
+      'builtin-module-plot-logic', 'builtin-module-de-ai',
+    ])
+    expect(new Set(skills.map(skill => skill.id)).size).toBe(skills.length)
+    for (const skill of skills) expect(skill).toMatchObject({ task: 'writing', enabled: true, onDemand: true, builtIn: true })
+    expect(skills.every(skill => skill.instructions.length > 20 && !skill.instructions.includes('通过 AI 检测'))).toBe(true)
+  })
 })

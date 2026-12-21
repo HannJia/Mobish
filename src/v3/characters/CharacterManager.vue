@@ -198,6 +198,7 @@
             <div class="detail-actions">
               <button type="button" class="m-btn sm" @click="editChar(selectedChar)">编辑</button>
               <button type="button" class="m-btn sm zhu" @click="imageStudioOpen = true">AI 生成形象</button>
+              <button v-if="characterPortraitAsset" type="button" class="m-btn sm" @click="openCharacterPortrait">查看原图</button>
               <button v-if="selectedChar.avatarImage" type="button" class="m-btn sm ghost" @click="confirmRemoveCharacterImage(selectedChar)">移除形象</button>
               <button type="button" class="m-btn sm ghost danger" :aria-busy="deletingCharacter" :disabled="deletingCharacter" @click="confirmRemoveChar(selectedChar.id)">删除</button>
             </div>
@@ -357,7 +358,17 @@
       </template>
     </V3Modal>
     <ImageStudioModal v-if="novel && selectedChar" v-model:show="imageStudioOpen" :novel-id="novel.id" target-kind="character" :target-id="selectedChar.id"
-      :draft-context="{ targetKind: 'character', novel, character: selectedChar }" />
+      :draft-context="{ targetKind: 'character', novel, character: selectedChar }" @confirmed="refreshCharacterPortrait" />
+    <V3Modal v-model:show="portraitPreviewOpen" :title="selectedChar ? `${selectedChar.name} · 人物原图` : '人物原图'" size="wide">
+      <div class="portrait-preview-wrap">
+        <p v-if="portraitLoading" class="m-muted">正在读取高清原图…</p>
+        <img v-else-if="portraitPreviewUrl" :src="portraitPreviewUrl" :alt="selectedChar ? `${selectedChar.name}高清形象` : '人物原图'" class="portrait-preview-img" />
+        <p v-else class="m-muted">未找到原图，可以重新生成。</p>
+      </div>
+      <template #footer>
+        <button type="button" class="m-btn" @click="portraitPreviewOpen = false">关闭</button>
+      </template>
+    </V3Modal>
   </div>
   </BookPage>
 </template>
@@ -405,6 +416,8 @@ import { characterAvatars, genericAvatars, matchBookAvatars, novelAvatarEra, typ
 import type { CharacterAvatarEra, CharacterAvatarGender } from '@/data/characterAvatars'
 import charactersArt from '@/assets/v3/empty/characters.webp'
 import { removeCharacterImage } from '@/services/imageGenerationFlow'
+import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
+import type { ImageAssetRef } from '@/types/image'
 
 const route = useRoute()
 const router = useRouter()
@@ -450,6 +463,62 @@ const selectedId = ref('')
 const showDetail = ref(false)
 const showAddModal = ref(false)
 const imageStudioOpen = ref(false)
+const characterPortraitAsset = ref<ImageAssetRef | null>(null)
+const portraitPreviewOpen = ref(false)
+const portraitLoading = ref(false)
+const portraitPreviewUrl = ref('')
+let portraitLoadSeq = 0
+
+function revokePortraitPreview() {
+  if (portraitPreviewUrl.value) {
+    URL.revokeObjectURL(portraitPreviewUrl.value)
+    portraitPreviewUrl.value = ''
+  }
+}
+
+async function refreshCharacterPortrait() {
+  const seq = ++portraitLoadSeq
+  characterPortraitAsset.value = null
+  const currentNovelId = novelId.value
+  const currentCharId = selectedId.value
+  if (!currentNovelId || !currentCharId) return
+  try {
+    const manifest = await readImageManifest(currentNovelId)
+    if (seq !== portraitLoadSeq) return
+    const placed = manifest.placements.find(item => item.targetKind === 'character' && item.targetId === currentCharId)
+    const asset = placed ? manifest.assets.find(item => item.assetId === placed.assetId) || null : null
+    characterPortraitAsset.value = asset
+  } catch {
+    if (seq === portraitLoadSeq) characterPortraitAsset.value = null
+  }
+}
+
+async function openCharacterPortrait() {
+  const asset = characterPortraitAsset.value
+  if (!asset) return
+  portraitPreviewOpen.value = true
+  portraitLoading.value = true
+  revokePortraitPreview()
+  try {
+    const bytes = await getImageBlob(asset.sha256)
+    if (!bytes) throw new Error('原图文件已缺失')
+    portraitPreviewUrl.value = URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: asset.mime }))
+  } catch (error) {
+    msg.error((error as Error).message || '读取人物原图失败')
+  } finally {
+    portraitLoading.value = false
+  }
+}
+
+watch([novelId, selectedId], () => {
+  portraitPreviewOpen.value = false
+  revokePortraitPreview()
+  void refreshCharacterPortrait()
+}, { immediate: true })
+
+watch(portraitPreviewOpen, open => { if (!open) revokePortraitPreview() })
+onBeforeUnmount(() => revokePortraitPreview())
+
 function confirmRemoveCharacterImage(char: Character) {
   dialog.warning({
     title: '移除人物形象？',
@@ -459,6 +528,9 @@ function confirmRemoveCharacterImage(char: Character) {
     onPositiveClick: async () => {
       try {
         await removeCharacterImage(novelId.value, char.id)
+        characterPortraitAsset.value = null
+        portraitPreviewOpen.value = false
+        revokePortraitPreview()
         msg.success('已移除人物形象')
       } catch (error) {
         msg.error((error as Error).message || '移除人物形象失败，请重试。')
@@ -1576,5 +1648,7 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .avatar-tile { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 8px 3px; }
 .avatar-tile-label { font-size: 12px; color: var(--ink-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .char-relationships { grid-column: 1 / -1; display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
+.portrait-preview-wrap { display: grid; place-items: center; min-height: 220px; }
+.portrait-preview-img { max-width: 100%; max-height: 72vh; border-radius: var(--r-s); object-fit: contain; box-shadow: var(--shadow-1); }
 @media (max-width: 760px) { .char-form { grid-template-columns: 1fr; gap: 20px; } .avatar-grid { max-height: 320px; grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>

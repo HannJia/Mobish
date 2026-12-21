@@ -120,6 +120,10 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     modelHint: '先启动 Strata 本地服务再点“获取模型”；若端口变化请按 Strata 界面地址修改',
     searchNote: '本机 OpenAI 兼容接口（默认端口 47831，端口或路径可手动修改）；API 密钥可留空，如 Strata 启用了鉴权可手动填写；联网时使用你配置的搜索服务。',
     needsSearchService: true, consoleUrl: '' },
+  { id: 'magpie', label: 'Magpie（本机）', region: 'local', baseUrl: 'http://127.0.0.1:3425/v1',
+    modelHint: '先启动 Magpie 本地服务再点“获取模型”；默认端口 3425，可按 Magpie 设置修改',
+    searchNote: '本机 OpenAI 兼容接口（默认端口 3425，可手动修改）；API 密钥可留空，如 Magpie 启用了网关密钥请填写对应密钥；网页版使用时请在 Magpie 设置中把当前网页地址加入允许列表；联网时使用你配置的搜索服务。',
+    needsSearchService: true, consoleUrl: '' },
 ]
 
 function hostname(baseUrl: string): string {
@@ -140,7 +144,7 @@ export function detectModelProvider(baseUrl: string): ModelProviderPreset | null
   ]
   if (host === '127.0.0.1' || host === 'localhost') {
     const port = (() => { try { return new URL(baseUrl).port } catch { return '' } })()
-    const local = port === '11434' ? 'ollama' : port === '1234' ? 'lmstudio' : port === '47831' ? 'strata' : ''
+    const local = port === '11434' ? 'ollama' : port === '1234' ? 'lmstudio' : port === '47831' ? 'strata' : port === '3425' ? 'magpie' : ''
     return local ? MODEL_PROVIDER_PRESETS.find(preset => preset.id === local) || null : null
   }
   const match = byHost.find(([domain]) => onHost(host, domain))

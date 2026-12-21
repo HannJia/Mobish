@@ -165,6 +165,15 @@ describe('budget and ledger', () => {
       { key: '0:review:pending', label: '1 · 审校', tokens: 900, reserved: true },
     ])
   })
+
+  it('labels failed and interrupted estimated usage as conservative ledger rows', () => {
+    const rows = deriveLedger(run({ requests: [
+      request({ status: 'failed', usageSource: 'estimated', inputTokens: 40, outputTokens: 60 }),
+      request({ status: 'interrupted', usageSource: 'estimated', inputTokens: 20, outputTokens: 30 }),
+    ] }))
+    expect(rows.map(row => row.label)).toEqual(['1 · 生成 · 失败 · 保守估算', '1 · 生成 · 已中止 · 保守估算'])
+    expect(rows.every(row => row.conservative)).toBe(true)
+  })
 })
 
 describe('configuration text', () => {
