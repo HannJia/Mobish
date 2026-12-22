@@ -3,7 +3,7 @@
     <div class="section-header">
       <div>
         <h2 id="agent-panel-title" class="section-title">Agent 连接 <span class="m-tag jin">试用</span></h2>
-        <p class="section-desc">让这台电脑上的 Claude Code、Codex、Qwen Code 等 Agent 读取作品、写新章节、提交人物和事件候选。只接受本机请求，必须带访问令牌；作品默认都不授权。</p>
+        <p class="section-desc">让这台电脑上的 Claude Code、Codex、OpenCode、Qwen Code 等 Agent 读取作品、写新章节、提交人物和事件候选。只接受本机请求，必须带访问令牌；作品默认都不授权。</p>
       </div>
     </div>
 
@@ -120,7 +120,7 @@ const state = ref<AgentConnectionState>({ available: Boolean(api?.mcpGetState) }
 const busy = ref(false)
 const showToken = ref(false)
 const portDraft = ref<number | null>(null)
-const selectedClient = ref<'claude' | 'codex' | 'qwen' | 'other'>('claude')
+const selectedClient = ref<'claude' | 'codex' | 'opencode' | 'qwen' | 'other'>('claude')
 
 const works = computed(() => novelStore.novels.filter(novel => novel.status !== 'trash'))
 const portChanged = computed(() => portDraft.value !== null && portDraft.value !== state.value.port)
@@ -164,6 +164,43 @@ const clientConfigs = computed(() => [
       '```',
       '',
       '改好后请告诉我是否需要重启 Codex 会话，并试着调用墨笔生花列出我已授权的作品。',
+    ].join('\n'),
+  },
+  {
+    id: 'opencode' as const,
+    label: 'OpenCode',
+    where: '写入 ~/.config/opencode/opencode.json（或项目根目录 opencode.json）的 mcp 字段',
+    text: (token: string) => JSON.stringify({
+      mcp: {
+        servers: {
+          mobish: {
+            type: 'remote',
+            url: url.value,
+            headers: { Authorization: `Bearer ${token}` },
+            oauth: false,
+          },
+        },
+      },
+    }, null, 2),
+    prompt: (token: string) => [
+      '请帮我把「墨笔生花」本机 MCP 服务合并到 OpenCode 的 ~/.config/opencode/opencode.json（也可以使用项目根目录的 opencode.json）中的 mcp.servers，服务名称固定为 mobish；如果已有 mobish 请更新下面的配置，保留文件中的其他配置不动：',
+      '',
+      '```json',
+      JSON.stringify({
+        mcp: {
+          servers: {
+            mobish: {
+              type: 'remote',
+              url: url.value,
+              headers: { Authorization: `Bearer ${token}` },
+              oauth: false,
+            },
+          },
+        },
+      }, null, 2),
+      '```',
+      '',
+      '请确认是否需要重载 OpenCode 会话，并试着列出我已授权的作品。',
     ].join('\n'),
   },
   {

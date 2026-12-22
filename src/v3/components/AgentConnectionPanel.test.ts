@@ -96,6 +96,50 @@ describe('Agent 连接设置', () => {
     expect(lastCopied()).toContain(`Authorization: Bearer ${TOKEN}`)
   })
 
+  it('shows OpenCode remote MCP JSON with masked and plain token previews', async () => {
+    state = { ...state, enabled: true, running: true, token: TOKEN }
+    const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('Claude Code、Codex、OpenCode、Qwen Code')
+
+    const openCodeTab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'OpenCode')!
+    await openCodeTab.trigger('click')
+    expect(openCodeTab.attributes('aria-selected')).toBe('true')
+    const pre = wrapper.get('pre')
+    expect(pre.text()).toContain('"type": "remote"')
+    expect(pre.text()).toContain('"oauth": false')
+    expect(pre.text()).toContain('Bearer ••••••••')
+    expect(pre.text()).not.toContain(TOKEN)
+
+    await wrapper.findAll('button').find(button => button.text() === '显示')!.trigger('click')
+    expect(pre.text()).toContain(`Bearer ${TOKEN}`)
+
+    const copyPrompt = wrapper.findAll('button').find(button => button.text().includes('复制给 Agent 一键配置'))!
+    const copyConfig = wrapper.findAll('button').find(button => button.text().includes('仅复制配置'))!
+    const lastCopied = () => copyText.mock.calls[copyText.mock.calls.length - 1]?.[0] || ''
+    await copyPrompt.trigger('click')
+    await flushPromises()
+    expect(lastCopied()).toContain('OpenCode')
+    expect(lastCopied()).toContain('mcp.servers')
+    expect(lastCopied()).toContain('opencode.json')
+    expect(lastCopied()).toContain(`"Authorization": "Bearer ${TOKEN}"`)
+    expect(lastCopied()).toContain('重载 OpenCode 会话')
+
+    await copyConfig.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(lastCopied())).toEqual({
+      mcp: {
+        servers: {
+          mobish: {
+            type: 'remote',
+            url: 'http://127.0.0.1:39260/mcp',
+            headers: { Authorization: `Bearer ${TOKEN}` },
+            oauth: false,
+          },
+        },
+      },
+    })
+  })
+
   it('asks before replacing the token and reports a busy port', async () => {
     state = {
       ...state,

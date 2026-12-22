@@ -8,7 +8,7 @@
       <div v-if="returnTo" class="codex-back-bar">
         <router-link class="codex-back-btn" :to="returnTo"><span aria-hidden="true">←</span> {{ returnLabel(returnTo) }}</router-link>
       </div>
-      <header class="codex-head"><div><div class="codex-title-row"><h1>典籍</h1><GuideBeacon :visible="codexBeacons.includes('codex.source')" beacon-id="codex.source" /></div><p>你确认过的人物认知和关系，按章节整理。</p></div><div class="head-actions"><button v-if="selectedCharacter" class="m-btn sm detail-trigger" type="button" @click="detailOpen = true">人物详情</button><router-link class="m-btn sm" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><V3Icon name="search" size="s" />检索典籍</router-link></div></header>
+      <header class="codex-head"><div><div class="codex-title-row"><h1>典籍</h1><select class="codex-novel-select m-select" :value="novel.id" aria-label="切换作品" @change="switchNovel(($event.target as HTMLSelectElement).value)"><option v-for="book in novels.activeNovels" :key="book.id" :value="book.id">{{ book.title || '未命名作品' }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.source')" beacon-id="codex.source" /></div><p>你确认过的人物认知和关系，按章节整理。</p></div><div class="head-actions"><button v-if="selectedCharacter" class="m-btn sm detail-trigger" type="button" @click="detailOpen = true">人物详情</button><router-link class="m-btn sm" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><V3Icon name="search" size="s" />检索典籍</router-link></div></header>
       <nav class="codex-sources" aria-label="相关资料">
         <span class="sources-label">相关资料</span>
         <router-link v-for="item in sourceLinks" :key="item.path" class="source-link" :to="fromCodex(item.path + novel.id)" :title="item.hint">
@@ -17,8 +17,8 @@
       </nav>
       <nav class="codex-tabs" aria-label="典籍视图"><button v-for="item in tabs" :key="item.id" type="button" :class="{ on: activeTab === item.id }" :aria-current="activeTab === item.id ? 'page' : undefined" @click="selectTab(item.id)">{{ item.label }}</button></nav>
 
-      <section v-if="chapters.length" class="projection-control m-panel" data-guide="codex.chapter" aria-label="按章节查看"><span class="muted">查看到</span><strong>第 {{ atIndex + 1 }} 章<span v-if="atIndex === lastChapterIndex"> · 当前</span></strong><input v-model.number="sliderPosition" type="range" min="0" :max="chapters.length - 1" step="1" :disabled="chapters.length < 2" aria-label="按章节查看" :aria-valuetext="'第' + (atIndex + 1) + '章 · ' + (currentChapter ? chapterTitleForDisplay(currentChapter.title, currentChapter.chapterIndex) : '')" @change="onboarding.markSeen('codex.chapter')" /><select :value="atIndex" aria-label="查看章节" @change="onboarding.markSeen('codex.chapter'); selectChapter(Number(($event.target as HTMLSelectElement).value))"><option v-for="chapter in chapters" :key="chapter.id" :value="chapter.chapterIndex">第 {{ chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(chapter.title, chapter.chapterIndex) }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.chapter')" beacon-id="codex.chapter" /></section>
-      <p v-else class="projection-empty">还没有章节。</p>
+      <section v-if="activeTab !== 'images' && chapters.length" class="projection-control m-panel" data-guide="codex.chapter" aria-label="按章节查看"><span class="muted">查看到</span><strong>第 {{ atIndex + 1 }} 章<span v-if="atIndex === lastChapterIndex"> · 当前</span></strong><input v-model.number="sliderPosition" type="range" min="0" :max="chapters.length - 1" step="1" :disabled="chapters.length < 2" aria-label="按章节查看" :aria-valuetext="'第' + (atIndex + 1) + '章 · ' + (currentChapter ? chapterTitleForDisplay(currentChapter.title, currentChapter.chapterIndex) : '')" @change="onboarding.markSeen('codex.chapter')" /><select :value="atIndex" aria-label="查看章节" @change="onboarding.markSeen('codex.chapter'); selectChapter(Number(($event.target as HTMLSelectElement).value))"><option v-for="chapter in chapters" :key="chapter.id" :value="chapter.chapterIndex">第 {{ chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(chapter.title, chapter.chapterIndex) }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.chapter')" beacon-id="codex.chapter" /></section>
+      <p v-else-if="activeTab !== 'images'" class="projection-empty">还没有章节。</p>
       <p v-if="projectionIssues" class="projection-notice">{{ projectionIssues }} 处来源待核对，核对前不计入人物认知。</p>
 
       <section v-if="activeTab === 'knowledge'" aria-label="知情矩阵">
@@ -28,9 +28,9 @@
         <p v-if="pendingKnowledgeCount" class="pending-notice">{{ pendingKnowledgeCount }} 条知情候选尚未明确处理；请到来源章案头逐条核对。</p>
       </section>
 
-      <BookImageGallery v-else-if="activeTab === 'images' && novel" :novel-id="novel.id" :refresh-key="galleryRefreshKey" @generate="openImageStudio()" @regenerate="openImageRegenerate" />
+      <BookImageGallery v-else-if="activeTab === 'images' && novel" :novel-id="novel.id" :refresh-key="galleryRefreshKey" @generate="openImageStudio" @regenerate="openImageRegenerate" />
       <section v-else-if="activeTab === 'characters'" class="codex-grid" aria-label="人物状态">
-        <article v-for="character in characters" :key="character.id" class="character-card m-panel" :class="{ selected: selectedCharacter?.id === character.id }"><button class="character-select" type="button" :aria-pressed="selectedCharacter?.id === character.id" @click="selectCharacter(character.id)"><div class="character-card-head"><CharacterAvatar v-if="showAvatars && avatars.get(character.id)?.avatar" :character="character" :avatar="avatars.get(character.id)?.avatar" :size="66" /><div><h2>{{ character.name }}</h2><p v-if="visible('identity')">{{ character.identity || '身份未记录' }}</p><div class="tags"><span>{{ character.status || '状态未记录' }}</span><span v-if="visible('faction') && character.faction">{{ character.faction }}</span></div></div></div><p v-if="visible('description')" class="character-description">{{ character.description || '暂无人物简介。' }}</p></button><div v-if="characterTurningPoints(character.id).length" class="turning-points"><div class="turning-points-label">实际转折</div><div v-for="point in characterTurningPoints(character.id)" :key="point.arc.id + ':' + point.event.id" class="turning-point"><strong>{{ point.event.title }}</strong><span>第 {{ point.event.chapterIndex + 1 }} 章 · {{ point.arc.title }}</span><p v-if="point.event.description">{{ point.event.description }}</p></div></div><p v-else class="character-arc-empty">尚未记录实际转折。</p><router-link class="m-link" :to="characterLocation(character.id)">编辑人物</router-link></article>
+        <article v-for="character in characters" :key="character.id" class="character-card m-panel" :class="{ selected: selectedCharacter?.id === character.id }"><button class="character-select" type="button" :aria-pressed="selectedCharacter?.id === character.id" @click="selectCharacter(character.id)"><div class="character-card-head"><CharacterAvatar v-if="showAvatars && avatars.get(character.id)?.avatar" :character="character" :avatar="avatars.get(character.id)?.avatar" :size="66" /><div><h2>{{ character.name }}</h2><p v-if="visible('identity')">{{ character.identity || '身份未记录' }}</p><div class="tags"><span>{{ character.status || '状态未记录' }}</span><span v-if="visible('faction') && character.faction">{{ character.faction }}</span></div></div></div><p v-if="visible('description')" class="character-description">{{ character.description || '暂无人物简介。' }}</p></button><div v-if="characterCarried(character).length" class="codex-equipment" aria-label="随身道具"><span v-for="entry in characterCarried(character)" :key="entry.id" class="codex-equipment-chip" tabindex="0" :title="entry.name"><img v-if="entry.image && equipmentUrls.get(entry.image.assetId)" :src="equipmentUrls.get(entry.image.assetId)" :alt="entry.name" /><V3Icon v-else name="grid" size="s" /><span>{{ entry.name }}</span><span class="codex-equipment-hover"><img v-if="entry.image && equipmentUrls.get(entry.image.assetId)" :src="equipmentUrls.get(entry.image.assetId)" :alt="entry.name" /><strong>{{ entry.name }}</strong><small>{{ entry.equipmentState === 'equipped' ? '已装备' : '持有' }}</small></span></span></div><div v-if="characterTurningPoints(character.id).length" class="turning-points"><div class="turning-points-label">实际转折</div><div v-for="point in characterTurningPoints(character.id)" :key="point.arc.id + ':' + point.event.id" class="turning-point"><strong>{{ point.event.title }}</strong><span>第 {{ point.event.chapterIndex + 1 }} 章 · {{ point.arc.title }}</span><p v-if="point.event.description">{{ point.event.description }}</p></div></div><p v-else class="character-arc-empty">尚未记录实际转折。</p><router-link class="m-link" :to="characterLocation(character.id)">编辑人物</router-link></article>
         <div v-if="!characters.length" class="empty m-panel">截至所选章节还没有人物资料。</div>
         <details class="state-history m-panel">
           <summary>全部状态变化与原文证据</summary>
@@ -86,7 +86,7 @@
 
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNovelStore } from '@/stores/novel'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
@@ -111,7 +111,9 @@ import type { GuideBeaconId } from '@/services/onboardingGuide'
 import type { EventLogEntry, StoryArc } from '@/types/novel'
 import type { CanonMutationRecord, EvidenceRef, KnowledgeState } from '@/types/reconstruction'
 import type { MemoryKnowledgeEdge } from '@/types/characterMemory'
-import type { ImageGenerationRecord, ImagePlacement } from '@/types/image'
+import type { ImageGenerationRecord, ImagePlacement, ImageProjectManifest } from '@/types/image'
+import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
+import { characterCarriedItems } from '@/v3/codex/characterEquipmentImages'
 import BookImageGallery from '@/v3/codex/BookImageGallery.vue'
 import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
 
@@ -137,9 +139,9 @@ const sourceLinks: Array<{ path: string; label: string; hint: string; icon: Icon
   { path: '/knowledge/', label: '知识库', hint: '挂到本书的设定与参考资料', icon: 'book' },
 ]
 const loading = ref(true), error = ref(''), activeTab = ref<CodexTab>('knowledge'), detailOpen = ref(false), imageStudioOpen = ref(false), galleryRefreshKey = ref(0)
-const imageStudioTarget = ref<{ targetKind: 'cover' | 'character' | 'scene' | 'custom'; targetId?: string; initialPrompt?: string; sourceLabel?: string; chapterId?: string; excerpt?: string }>({ targetKind: 'custom' })
-function openImageStudio() {
-  imageStudioTarget.value = { targetKind: 'custom' }
+const imageStudioTarget = ref<{ targetKind: 'cover' | 'character' | 'scene' | 'item' | 'custom'; targetId?: string; initialPrompt?: string; sourceLabel?: string; chapterId?: string; excerpt?: string }>({ targetKind: 'custom' })
+function openImageStudio(payload?: { targetKind?: ImagePlacement['targetKind'] }) {
+  imageStudioTarget.value = { targetKind: payload?.targetKind === 'item' ? 'item' : 'custom' }
   imageStudioOpen.value = true
 }
 function openImageRegenerate(payload: { placement?: ImagePlacement; record?: ImageGenerationRecord }) {
@@ -156,6 +158,24 @@ function openImageRegenerate(payload: { placement?: ImagePlacement; record?: Ima
   imageStudioOpen.value = true
 }
 const selectedCharacterId = ref(''), selectedFactId = ref(''), projectionIndex = ref<number>()
+const imageManifest = ref<ImageProjectManifest>({ novelId: '', assets: [], placements: [], generations: [], updatedAt: '' })
+const equipmentUrls = ref(new Map<string, string>())
+let equipmentLoadSeq = 0
+const characterCarried = (character: typeof characters.value[number]) => novel.value ? characterCarriedItems(novel.value, character, imageManifest.value, { atChapterIndex: atIndex.value }) : []
+async function loadEquipmentImages(id: string) {
+  const seq = ++equipmentLoadSeq
+  const manifest = await readImageManifest(id)
+  const next = new Map<string, string>()
+  for (const asset of manifest.assets) {
+    const bytes = await getImageBlob(asset.sha256)
+    if (bytes) next.set(asset.assetId, URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: asset.mime })))
+  }
+  if (seq !== equipmentLoadSeq) { next.forEach(url => URL.revokeObjectURL(url)); return }
+  imageManifest.value = manifest
+  const old = equipmentUrls.value
+  equipmentUrls.value = next
+  old.forEach(url => URL.revokeObjectURL(url))
+}
 const tabs: Array<{ id: CodexTab; label: string }> = [{ id: 'knowledge', label: '知情矩阵' }, { id: 'characters', label: '人物状态' }, { id: 'appearances', label: '出场对照' }, { id: 'relations', label: '关系网' }, { id: 'timeline', label: '时间线' }, { id: 'resources', label: '资料与回顾' }, { id: 'images', label: '图片' }]
 const knowledgeStates: KnowledgeState[] = ['knows', 'suspects', 'does_not_know', 'false_belief']
 const stateSymbols: Record<KnowledgeState, string> = { knows: '●', suspects: '◐', does_not_know: '○', false_belief: '×' }
@@ -329,6 +349,10 @@ function updateQuery() { void router.replace({ query: { ...route.query, tab: act
 function selectTab(tab: CodexTab) { activeTab.value = tab; updateQuery() }
 function selectChapter(index: number) { if (!chapters.value.some(chapter => chapter.chapterIndex === index)) return; projectionIndex.value = index; updateQuery() }
 function selectCharacter(id: string) { selectedCharacterId.value = id; detailOpen.value = true; updateQuery() }
+function switchNovel(nextNovelId: string) {
+  if (!nextNovelId || nextNovelId === novelId.value) return
+  void router.push({ path: '/codex/' + nextNovelId, query: { tab: activeTab.value } })
+}
 function showAppearanceKnowledge(id: string) {
   activeTab.value = 'knowledge'
   const usefulFact = facts.value.find(fact => {
@@ -354,8 +378,19 @@ watch(() => route.query, query => {
   selectedCharacterId.value = typeof query?.character === 'string' ? query.character : ''
   selectedFactId.value = typeof query?.fact === 'string' ? query.fact : ''
 }, { immediate: true })
+async function hydrateNovel(id: string) {
+  loading.value = true
+  error.value = ''
+  detailOpen.value = false
+  selectedCharacterId.value = ''
+  selectedFactId.value = ''
+  try { await workspace.hydrateFromPersistence(id); void loadEquipmentImages(id) }
+  catch (cause) { error.value = errorText(cause, String(cause)) }
+  finally { loading.value = false }
+}
+watch(novelId, id => { if (id) void hydrateNovel(id) }, { immediate: true })
 watch([characters, selectedCharacterId, activeTab], () => { void nextTick(scrollSelectedMatrixRowIntoView) })
-onMounted(async () => { try { if (!novelId.value) throw new Error('典籍缺少作品编号。'); await workspace.hydrateFromPersistence(novelId.value) } catch (cause) { error.value = errorText(cause, String(cause)) } finally { loading.value = false } })
+onBeforeUnmount(() => equipmentUrls.value.forEach(url => URL.revokeObjectURL(url)))
 </script>
 
 <style scoped>
@@ -366,6 +401,16 @@ onMounted(async () => { try { if (!novelId.value) throw new Error('典籍缺少�
 .codex-back-btn:hover { background: var(--zhu-soft); border-color: var(--zhu); color: var(--zhu); }
 .codex-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .codex-head h1 { margin: 0 0 3px; font: 600 18px var(--f-serif); }
+.codex-title-row { display: flex; align-items: center; gap: 10px; }
+.codex-novel-select { min-width: 150px; max-width: 260px; }
+.codex-equipment { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.codex-equipment-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 2px 8px 2px 3px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel-2); color: var(--ink-2); font-size: 12px; }
+.codex-equipment-chip img { width: 28px; height: 28px; border-radius: var(--r-s); object-fit: cover; }
+.codex-equipment-chip { position: relative; }
+.codex-equipment-hover { position: absolute; z-index: 3; left: 0; bottom: calc(100% + 8px); display: grid; gap: 5px; width: 180px; padding: 9px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--paper); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity var(--motion-fast), transform var(--motion-fast); }
+.codex-equipment-chip:hover .codex-equipment-hover, .codex-equipment-chip:focus-visible .codex-equipment-hover { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.codex-equipment-hover img { width: 160px; height: 110px; object-fit: cover; border-radius: var(--r-s); }
+.codex-equipment-hover small { color: var(--ink-3); }
 .codex-head p { margin: 0; color: var(--ink-3); font-size: 13px; line-height: 1.6; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .codex-tabs { display: flex; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--line); overflow-x: auto; }

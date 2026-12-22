@@ -2,30 +2,34 @@
   <div class="v3 shell" :class="{ writing: area === 'write' && !route.meta.bookTool }">
     <nav class="rail" aria-label="主导航">
       <router-link to="/" class="rail-seal" title="墨笔生花 · 回到书架" aria-label="墨笔生花，回到书架"><img :src="mojianIcon" alt="墨笔生花" /></router-link>
-      <router-link to="/" class="rail-btn" :class="{ on: area === 'shelf' }"><V3Icon name="shelf" size="l" /><span>书架</span></router-link>
-      <router-link to="/breakdown" class="rail-btn" :class="{ on: area === 'breakdown' }"><V3Icon name="search" size="l" /><span>拆书</span></router-link>
-      <router-link to="/style" class="rail-btn" :class="{ on: area === 'style' }"><V3Icon name="type" size="l" /><span>文风</span></router-link>
-      <router-link v-if="CLOUD_SYNC_AVAILABLE" :to="{ path: '/settings', query: { section: 'cloud' } }" class="rail-btn"
-        :class="{ on: route.path === '/settings' && route.query.section === 'cloud' }" title="云同步设置">
-        <span class="cloud-icon"><V3Icon name="cloud" size="l" /><V3Icon v-if="cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span><span>云同步</span>
-      </router-link>
-      <router-link v-for="it in BOOK_AREAS" :key="it.area" :to="book ? areaPath(it.area, book.id) : '/'" class="rail-btn"
-        :class="{ on: area === it.area }" :aria-disabled="!book" :title="book ? `${it.label} ·《${book.title}》` : '先在书架打开一部作品'">
-        <V3Icon :name="it.icon" size="l" /><span>{{ it.label }}</span>
-        <span v-if="it.area === 'auto' && autoRunning" class="rail-dot live" aria-label="自动写作运行中" />
-        <span v-else-if="railBadges[it.area]" class="rail-dot":aria-label="railBadgeLabel(it.area)" :title="railBadgeLabel(it.area)">{{ railBadges[it.area]! > 99 ? '99+' : railBadges[it.area] }}</span>
-      </router-link>
+      <template v-for="item in railItems.pinned" :key="item.id">
+        <router-link :to="railTarget(item.id)" class="rail-btn" :class="{ on: railItemActive(item.id) }" :aria-disabled="railItemDisabled(item.id)" :title="railItemTitle(item.id)" @click="handleRailClick($event, item.id)">
+          <span class="rail-icon-wrap"><V3Icon :name="item.icon" size="l" /><V3Icon v-if="item.id === 'cloud' && cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span><span>{{ item.label }}</span>
+          <span v-if="railItemLive(item.id)" class="rail-dot live" aria-label="运行中" />
+          <span v-else-if="railBadgeCount(item.id)" class="rail-dot" :aria-label="railBadgeLabel(item.id)" :title="railBadgeLabel(item.id)">{{ railBadgeCount(item.id) > 99 ? '99+' : railBadgeCount(item.id) }}</span>
+        </router-link>
+      </template>
+      <div v-if="railItems.overflow.length" class="rail-more-wrap">
+        <button ref="moreButton" type="button" class="rail-btn rail-more" :class="{ on: moreActive, live: moreLive }" aria-haspopup="menu" :aria-expanded="moreOpen" @click="toggleMore">
+          <span class="rail-icon-wrap"><V3Icon name="more" size="l" /><V3Icon v-if="!moreLive && moreTransferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span><span>更多</span>
+          <span v-if="moreLive" class="rail-dot live" aria-label="折叠入口中有自动写作运行中" />
+          <span v-else-if="moreBadgeCount" class="rail-dot" :aria-label="'折叠入口有 ' + moreBadgeCount + ' 项待处理'">{{ moreBadgeCount > 99 ? '99+' : moreBadgeCount }}</span>
+        </button>
+        <div v-if="moreOpen" ref="moreFlyout" class="rail-flyout" role="menu" :style="flyoutStyle">
+          <router-link v-for="item in railItems.overflow" :key="item.id" :to="railTarget(item.id)" role="menuitem" class="rail-flyout-item" :class="{ on: railItemActive(item.id) }" :aria-disabled="railItemDisabled(item.id)" :title="railItemTitle(item.id)" @click="handleRailClick($event, item.id)">
+            <span class="rail-flyout-icon"><V3Icon :name="item.icon" size="s" /><V3Icon v-if="item.id === 'cloud' && cloud.transferring" name="refresh" class="cloud-transfer" size="s" aria-hidden="true" /></span>
+            <span class="rail-flyout-copy"><b>{{ item.label }}</b><small>{{ item.description }}</small></span>
+            <span v-if="railItemLive(item.id)" class="rail-dot live" aria-label="运行中" />
+            <span v-else-if="railBadgeCount(item.id)" class="rail-dot" :aria-label="railBadgeLabel(item.id)">{{ railBadgeCount(item.id) > 99 ? '99+' : railBadgeCount(item.id) }}</span>
+          </router-link>
+        </div>
+      </div>
       <div class="rail-sp" />
       <button type="button" class="rail-btn" @click="guideOpen = true"><V3Icon name="info" size="l" /><span>说明</span></button>
       <button type="button" class="rail-btn" title="支持作者（打赏 · GitHub Star）" @click="donateOpen = true"><V3Icon name="heart" size="l" /><span>打赏</span></button>
-      <button type="button" class="rail-btn" :title="`切换主题（当前：${THEME_LABEL[theme.currentTheme]}）· Alt+T`" @click="cycleTheme">
-        <V3Icon :name="themeIcon" size="l" /><span>{{ THEME_LABEL[theme.currentTheme] }}</span>
-      </button>
+      <button type="button" class="rail-btn" :title="`切换主题（当前：${THEME_LABEL[theme.currentTheme]}）· Alt+T`" @click="cycleTheme"><V3Icon :name="themeIcon" size="l" /><span>{{ THEME_LABEL[theme.currentTheme] }}</span></button>
       <button type="button" class="rail-btn" @click="openSettings"><V3Icon name="sliders" size="l" /><span>设置</span></button>
-      <button type="button" class="rail-ver" :class="{ 'has-update': appUpdate.hasUpdate }" :title="updateTitle"
-        :aria-label="`当前版本 v${appUpdate.state.currentVersion}，${updateTitle}`" @click="appUpdate.detailsOpen = !IS_WEB_BUILD">
-        v{{ appUpdate.state.currentVersion }}<span v-if="appUpdate.hasUpdate" class="rail-update-dot" aria-hidden="true" />
-      </button>
+      <button type="button" class="rail-ver" :class="{ 'has-update': appUpdate.hasUpdate }" :title="updateTitle" :aria-label="`当前版本 v${appUpdate.state.currentVersion}，${updateTitle}`" @click="appUpdate.detailsOpen = !IS_WEB_BUILD">v{{ appUpdate.state.currentVersion }}<span v-if="appUpdate.hasUpdate" class="rail-update-dot" aria-hidden="true" /></button>
     </nav>
 
     <header class="top">
@@ -81,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Icon from './components/V3Icon.vue'
 import V3Palette from './components/V3Palette.vue'
@@ -90,8 +94,8 @@ import V3Donate from './components/V3Donate.vue'
 import V3DialogHost from './components/V3DialogHost.vue'
 import GuideSpotlight from './components/GuideSpotlight.vue'
 import AppUpdateNotice from '@/components/AppUpdateNotice.vue'
-import type { IconName } from './icons'
 import type { Novel } from '@/types/novel'
+import type { IconName } from './icons'
 import { areaPath, nextTheme, paletteOpen, recalledBook, THEME_LABEL, toast, toasts, type BookArea } from './shell'
 import { useNovelStore } from '@/stores/novel'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -104,6 +108,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { openAiActivity, useAiActivities } from '@/services/aiActivity'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { openBlockers } from './selectors/shelf'
+import { RAIL_ITEM_DEFINITIONS, visibleRailItems, type RailItemId } from './railPrefs'
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
 import { diagnosticReport } from '@/services/userFacingError'
 import { version as appVersion } from '../../package.json'
@@ -115,10 +120,6 @@ async function copyDiagnostics(detail: string) {
   catch { toast('无法访问剪贴板，请截图反馈', { kind: 'warning' }) }
 }
 
-const BOOK_AREAS: Array<{ area: BookArea; icon: IconName; label: string }> = [
-  { area: 'write', icon: 'pen', label: '写作' }, { area: 'plan', icon: 'layers', label: '结构' }, { area: 'codex', icon: 'book', label: '典籍' },
-  { area: 'review', icon: 'stamp', label: '审校' }, { area: 'auto', icon: 'bolt', label: '自动' },
-]
 const GUIDE_KEY = 'mojian-v3-guide-seen'
 
 const route = useRoute(), router = useRouter()
@@ -137,6 +138,65 @@ const book = computed(() => {
   return open(pick(id)) || open(pick(recalledBook())) || [...novels.activeNovels].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
 })
 const autoRunning = computed(() => !!book.value && workspace.getAiRuns(book.value.id).some(run => run.status === 'running'))
+const railItems = computed(() => visibleRailItems(CLOUD_SYNC_AVAILABLE))
+const moreOpen = ref(false)
+const moreButton = ref<HTMLButtonElement | null>(null)
+const moreFlyout = ref<HTMLElement | null>(null)
+const flyoutStyle = ref<Record<string, string>>({})
+const BOOK_ITEM_IDS: readonly RailItemId[] = ['write', 'plan', 'codex', 'review', 'auto']
+const railDefinition = (id: RailItemId) => RAIL_ITEM_DEFINITIONS.find(item => item.id === id)!
+function railTarget(id: RailItemId) {
+  if (id === 'shelf') return '/'
+  if (id === 'breakdown') return '/breakdown'
+  if (id === 'style') return '/style'
+  if (id === 'cloud') return { path: '/settings', query: { section: 'cloud' } }
+  return book.value ? areaPath(id, book.value.id) : '/'
+}
+function railItemActive(id: RailItemId) {
+  if (id === 'shelf') return area.value === 'shelf'
+  if (id === 'cloud') return route.path === '/settings' && route.query.section === 'cloud'
+  return area.value === id
+}
+function railItemDisabled(id: RailItemId) {
+  return BOOK_ITEM_IDS.includes(id) && !book.value
+}
+function railItemTitle(id: RailItemId) {
+  const item = railDefinition(id)
+  if (railItemDisabled(id)) return '先在书架打开一部作品'
+  return id === 'cloud' ? '云同步设置' : item.label
+}
+function handleRailClick(event: MouseEvent, id: RailItemId) {
+  if (railItemDisabled(id)) event.preventDefault()
+  closeMore()
+}
+function railItemLive(id: RailItemId) {
+  return id === 'auto' && autoRunning.value
+}
+function railBadgeCount(id: RailItemId) {
+  return railBadges.value[id as BookArea] || 0
+}
+function railBadgeLabel(id: RailItemId) {
+  const count = railBadgeCount(id)
+  return id === 'write' ? count + ' 个问题阻塞定稿' : count + ' 项待处理'
+}
+const moreActive = computed(() => railItems.value.overflow.some(item => railItemActive(item.id)))
+const moreLive = computed(() => railItems.value.overflow.some(item => railItemLive(item.id)))
+const moreTransferring = computed(() => railItems.value.overflow.some(item => item.id === 'cloud') && cloud.transferring)
+const moreBadgeCount = computed(() => railItems.value.overflow.reduce((sum, item) => sum + railBadgeCount(item.id), 0))
+function updateFlyoutPosition() {
+  const button = moreButton.value
+  if (!button) return
+  const rect = button.getBoundingClientRect()
+  const height = moreFlyout.value?.getBoundingClientRect().height || 220
+  const top = Math.max(8, Math.min(rect.top, window.innerHeight - height - 8))
+  flyoutStyle.value = { top: String(top) + 'px', left: String(Math.max(72, rect.right + 6)) + 'px' }
+}
+function toggleMore() {
+  moreOpen.value = !moreOpen.value
+  if (moreOpen.value) void nextTick(updateFlyoutPosition)
+}
+function closeMore() { moreOpen.value = false }
+
 // 左栏数字提醒：写作 = 阻塞定稿的问题数；审校 = 当前正文版本下待处理的批注与故事变化候选数。
 const railBadges = computed<Partial<Record<BookArea, number>>>(() => {
   const b = book.value
@@ -148,10 +208,6 @@ const railBadges = computed<Partial<Record<BookArea, number>>>(() => {
   const candidates = workspace.getCandidates(b.id).filter(row => ['proposed', 'deferred'].includes(row.status) && isCurrent(row))
   return { write: openBlockers(b, workspace.getReviewFindings(b.id)).length, review: findings.length + candidates.length }
 })
-function railBadgeLabel(target: BookArea) {
-  const count = railBadges.value[target] || 0
-  return target === 'write' ? `${count} 处问题阻塞定稿` : `${count} 项待处理`
-}
 const themeIcon = computed<IconName>(() => ({ fanqie: 'sun', eyecare: 'leaf', dark: 'moon' } as const)[theme.currentTheme])
 const updateTitle = computed(() => IS_WEB_BUILD ? '网页版' : appUpdate.state.supported && appUpdate.state.release && !['unsupported', 'current'].includes(appUpdate.state.phase)
   ? `${appUpdate.state.phase === 'downloaded' ? '更新已准备好' : '发现新版本'} ${appUpdate.state.release!.version}` : '软件更新')
@@ -180,6 +236,11 @@ function closeGuide() {
 }
 
 function onKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && moreOpen.value) {
+    event.preventDefault()
+    closeMore()
+    return
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     paletteOpen.value = !paletteOpen.value
@@ -188,13 +249,66 @@ function onKey(event: KeyboardEvent) {
     cycleTheme()
   }
 }
+function onPointerDown(event: PointerEvent) {
+  if (!moreOpen.value) return
+  const target = event.target as Node
+  if (!moreButton.value?.contains(target) && !moreFlyout.value?.contains(target)) closeMore()
+}
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  document.addEventListener('pointerdown', onPointerDown)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  document.removeEventListener('pointerdown', onPointerDown)
+})
 </script>
 
 <style scoped>
+.rail-more-wrap { position: relative; flex: none; }
+.rail-icon-wrap, .rail-flyout-icon { position: relative; display: inline-flex; flex: none; }
+.rail-flyout {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, calc(100vw - 84px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper);
+  box-shadow: var(--shadow-2);
+}
+.rail-flyout-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.rail-flyout-item:hover, .rail-flyout-item.on { background: var(--hover); color: var(--ink); }
+.rail-flyout-item[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+.rail-flyout-copy { display: grid; min-width: 0; gap: 2px; }
+.rail-flyout-copy b { font-size: 13px; font-weight: 600; }
+.rail-flyout-copy small { overflow: hidden; color: var(--ink-3); font-size: 12px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.rail-flyout-item .rail-dot { top: 9px; right: 8px; }
+.rail-flyout-icon .cloud-transfer, .rail-icon-wrap .cloud-transfer {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--dai);
+  animation: cloud-transfer-spin .85s linear infinite;
+}
 .cloud-icon { position: relative; display: inline-flex; flex: none; }
 .cloud-icon .cloud-transfer {
   position: absolute; right: -5px; bottom: -3px; width: 11px; height: 11px;
@@ -202,5 +316,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   animation: cloud-transfer-spin .85s linear infinite;
 }
 @keyframes cloud-transfer-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .cloud-icon .cloud-transfer { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .cloud-icon .cloud-transfer, .rail-flyout-icon .cloud-transfer, .rail-icon-wrap .cloud-transfer { animation: none; } }
 </style>

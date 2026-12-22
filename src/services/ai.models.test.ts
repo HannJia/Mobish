@@ -46,6 +46,26 @@ describe('OpenAI 兼容模型发现', () => {
       .rejects.toThrow('获取模型失败（401）')
   })
 
+  it('OpenCode Go 使用 API Key 请求模型列表和聊天连接', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'GET') return new Response(JSON.stringify({ data: [{ id: 'opencode-go-model' }] }), { status: 200 })
+      return new Response(JSON.stringify({ choices: [{ message: { content: '连接成功' }, finish_reason: 'stop' }] }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { baseUrl: 'https://opencode.ai/zen/go/v1', apiKey: 'opencode-go-key', apiProtocol: undefined, kind: 'chat' as const }
+
+    await expect(listAvailableModels(config)).resolves.toEqual([{ id: 'opencode-go-model' }])
+    await expect(testConnection({ id: 'opencode-go-test', name: 'OpenCode Go', modelName: 'opencode-go-model', maxTokens: 64,
+      temperature: 0.7, topP: 0.9, ...config })).resolves.toMatchObject({ ok: true })
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/go/v1/chat/completions',
+    ])
+    for (const [, init] of fetchMock.mock.calls) {
+      expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer opencode-go-key')
+    }
+  })
+
   it.each([
     { label: '留空 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: '' },
     { label: '手动填写 API Key', baseUrl: 'http://127.0.0.1:47831/v1', apiKey: 'strata-key' },

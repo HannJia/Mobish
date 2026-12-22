@@ -33,6 +33,17 @@ describe('official provider presets', () => {
     expect(detectModelProvider('https://open.bigmodel.cn/api/paas/v4')?.id).toBe('zhipu')
     expect(detectModelProvider('https://ark.cn-beijing.volces.com/api/v3')?.id).toBe('doubao')
     expect(detectModelProvider('https://generativelanguage.googleapis.com/v1beta/openai')?.id).toBe('gemini')
+    const opencodeGo = MODEL_PROVIDER_PRESETS.find(item => item.id === 'opencode-go')
+    expect(opencodeGo).toMatchObject({
+      label: 'OpenCode Go',
+      region: 'overseas',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      needsSearchService: true,
+      consoleUrl: 'https://opencode.ai/auth',
+    })
+    expect(detectModelProvider('https://opencode.ai/zen/go/v1')?.id).toBe('opencode-go')
+    expect(detectModelProvider('https://opencode.ai/v1')?.id).toBe('opencode-go')
+    expect(autoSearchAdapter('https://opencode.ai/zen/go/v1')).toBe('search-service')
     expect(detectModelProvider('https://relay.example/v1')).toBeNull()
     expect(detectModelProvider('https://evil-deepseek.com.example')).toBeNull()
     expect(MODEL_PROVIDER_PRESETS.filter(item => item.region === 'domestic').map(item => item.id)).toEqual(['deepseek', 'qwen', 'kimi', 'zhipu', 'doubao', 'siliconflow', 'minimax', 'hunyuan'])

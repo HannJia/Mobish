@@ -61,6 +61,14 @@ describe('image generation flow', () => {
     expect(prompt).toContain('不要生成任何文字')
   })
 
+  it('道具图片提示词包含名称、简述并强调无文字独立设定图', () => {
+    const prompt = buildFallbackImagePrompt({ targetKind: 'item', itemName: '青锋', itemDescription: '旧城铁匠打造的短剑' })
+    expect(prompt).toContain('青锋')
+    expect(prompt).toContain('旧城铁匠打造的短剑')
+    expect(prompt).toContain('独立物品设定图')
+    expect(prompt).toContain('不要生成任何文字')
+  })
+
   it('AI 整理画面描述时不会序列化整书章节正文', async () => {
     state.writing = { id: 'w-1', name: 'Writing', modelName: 'w-model', kind: 'text', apiKey: 'k', baseUrl: 'https://example.test/v1' }
     vi.mocked(callAI).mockResolvedValue({ content: '青衣客立于雨巷尽头，油纸伞半遮面容。' } as any)

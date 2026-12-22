@@ -340,7 +340,8 @@
             <span class="theme-name">{{ item.label }}</span>
           </button>
         </div>
-      </section>
+              <RailNavSettings />
+</section>
 
       <section v-show="activeTab === 'workflow'" class="settings-section paper-panel">
         <h2 class="section-title">AI 工作流</h2>
@@ -617,6 +618,7 @@ import SkillRepoImportModal from '@/v3/components/SkillRepoImportModal.vue'
 import AgentConnectionPanel from '@/v3/components/AgentConnectionPanel.vue'
 import EmbeddingSetupGuide from '@/v3/components/EmbeddingSetupGuide.vue'
 import PromptSectionsPanel from '@/v3/components/PromptSectionsPanel.vue'
+import RailNavSettings from '@/v3/components/RailNavSettings.vue'
 import { createBuiltInSkills } from '@/data/skills'
 import { STYLE_CHECKLIST, STYLE_CHECKLIST_SOURCES } from '@/data/styleChecklist'
 import { parseSkillMarkdown, skillFileName, skillTextStats, skillToMarkdown } from '@/services/skillImport'

@@ -18,7 +18,7 @@ export interface ImageAssetRef {
 }
 
 export interface ImagePlacement {
-  targetKind: 'cover' | 'character' | 'scene' | 'custom'
+  targetKind: 'cover' | 'character' | 'scene' | 'item' | 'custom'
   targetId: string
   assetId: string
   sourceLabel?: string

@@ -5,7 +5,7 @@
         <h2>本书图片</h2>
         <p class="m-muted">已占用 {{ formatBytes(totalBytes) }} / 40 MB</p>
       </div>
-      <button type="button" class="m-btn zhu" @click="$emit('generate')">生成新图片</button>
+      <button type="button" class="m-btn zhu" @click="$emit('generate', { targetKind: category === 'item' ? 'item' : 'custom' })">生成新图片</button>
     </div>
 
     <div class="m-seg" role="tablist" aria-label="图片分类">
@@ -27,10 +27,11 @@
           <span v-else class="m-muted gallery-missing">图片读取中…</span>
         </button>
         <div class="gallery-meta">
-          <span class="gallery-label">{{ placementLabel(asset.assetId) }}</span>
+          <div><span class="gallery-label">{{ placementLabel(asset.assetId) }}</span><small v-if="itemOwnerLabel(asset.assetId)" class="m-muted gallery-owner">持有人：{{ itemOwnerLabel(asset.assetId) }}</small></div>
           <small class="m-muted m-num">{{ formatBytes(asset.byteLength) }}</small>
         </div>
         <div class="gallery-actions">
+          <button v-if="placementFor(asset.assetId)?.targetKind === 'item'" type="button" class="m-btn ghost sm" @click="editItem(asset.assetId)">编辑道具</button>
           <button type="button" class="m-btn ghost sm" @click="$emit('regenerate', regeneratePayload(asset.assetId))">重新生成</button>
           <button type="button" class="m-btn ghost sm danger" @click="remove(asset.assetId)">移除</button>
         </div>
@@ -56,6 +57,14 @@
       <p v-if="!manifest.generations.length" class="m-muted">还没有生成记录。</p>
     </section>
 
+    <V3Modal v-model:show="itemEditOpen" title="编辑道具/装备" size="small">
+      <div class="m-form-grid">
+        <label class="m-field"><span class="m-field-l">名称</span><input v-model="itemEditName" class="m-input" /></label>
+        <label class="m-field"><span class="m-field-l">持有人</span><select v-model="itemEditOwner" class="m-input m-select"><option value="">解除归属</option><option v-for="character in novelCharacters" :key="character.id" :value="character.id">{{ character.name }}</option></select></label>
+      </div>
+      <template #footer><button type="button" class="m-btn" @click="itemEditOpen = false">取消</button><button type="button" class="m-btn zhu" :disabled="!itemEditName.trim()" @click="saveItemEdit">保存</button></template>
+    </V3Modal>
+
     <V3Modal v-model:show="previewOpen" title="图片预览" size="wide">
       <div class="gallery-preview-wrap">
         <img v-if="preview && urls.get(preview.assetId)" :src="urls.get(preview.assetId)" :alt="preview ? placementLabel(preview.assetId) : '图片预览'" class="gallery-preview" />
@@ -74,12 +83,14 @@ import { useDialog, useMessage } from '@/v3/feedback'
 import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
 import { deleteBookImageAsset } from '@/services/imageGenerationFlow'
 import type { ImageAssetRef, ImageGenerationRecord, ImagePlacement, ImageProjectManifest } from '@/types/image'
+import { useNovelStore } from '@/stores/novel'
+import { transferEquipmentOwner } from './characterEquipmentImages'
 
 defineOptions({ name: 'BookImageGallery' })
 
 const props = withDefaults(defineProps<{ novelId: string; refreshKey?: number }>(), { refreshKey: 0 })
 defineEmits<{
-  generate: []
+  generate: [payload?: { targetKind: ImagePlacement['targetKind'] }]
   regenerate: [payload: { placement?: ImagePlacement; record?: ImageGenerationRecord }]
 }>()
 
@@ -90,12 +101,15 @@ const preview = ref<ImageAssetRef | null>(null)
 const previewOpen = computed({ get: () => Boolean(preview.value), set: value => { if (!value) preview.value = null } })
 const message = useMessage()
 const dialog = useDialog()
+let novels: ReturnType<typeof useNovelStore> | undefined
+try { novels = useNovelStore() } catch { novels = undefined }
 
 const categories = [
   { key: 'all' as const, label: '全部' },
   { key: 'cover' as const, label: '封面' },
   { key: 'character' as const, label: '人物' },
   { key: 'scene' as const, label: '场景' },
+  { key: 'item' as const, label: '道具/装备' },
   { key: 'custom' as const, label: '自定义' },
 ]
 
@@ -117,7 +131,37 @@ const regeneratePayload = (id: string) => ({ placement: placementFor(id), record
 
 const placementLabel = (id: string) => {
   const item = placementFor(id)
-  return item?.sourceLabel || ({ cover: '作品封面', character: '人物形象', scene: '场景配图', custom: '自定义图片' }[item?.targetKind || 'custom'])
+  if (item?.targetKind === 'item') return novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === item.targetId)?.name || item.sourceLabel || '道具/装备'
+  return item?.sourceLabel || ({ cover: '作品封面', character: '人物形象', scene: '场景配图', item: '道具/装备', custom: '自定义图片' }[item?.targetKind || 'custom'])
+}
+const itemOwnerLabel = (id: string) => {
+  const placement = placementFor(id)
+  if (placement?.targetKind !== 'item') return ''
+  const item = novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === placement.targetId)
+  const owner = novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === item?.ownerItemId)
+  return owner?.name || ''
+}
+const novelCharacters = computed(() => novels?.getNovel(props.novelId)?.characters || [])
+const itemEditOpen = ref(false), itemEditId = ref(''), itemEditName = ref(''), itemEditOwner = ref('')
+function editItem(assetId: string) {
+  const placement = placementFor(assetId), item = placement && novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === placement.targetId)
+  if (!item) return
+  itemEditId.value = item.id; itemEditName.value = item.name
+  const owner = novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === item.ownerItemId)
+  itemEditOwner.value = novelCharacters.value.find(character => character.name === owner?.name)?.id || ''
+  itemEditOpen.value = true
+}
+async function saveItemEdit() {
+  const novel = novels?.getNovel(props.novelId), item = novel?.dataPanels.find(panel => panel.id === itemEditId.value)
+  if (!novel || !item || !itemEditName.value.trim()) return
+  try {
+    item.name = itemEditName.value.trim()
+    transferEquipmentOwner(novel, item.id, itemEditOwner.value || null)
+    await novels!.saveNovelNow(props.novelId)
+    itemEditOpen.value = false
+    await load()
+    message.success('道具信息已保存')
+  } catch (error) { message.error((error as Error).message || '道具信息保存失败') }
 }
 
 const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`

@@ -195,6 +195,17 @@
               @open-chapter="openSourceChapter"
             />
 
+            <section class="character-equipment" aria-label="随身道具和装备">
+              <div class="character-equipment-head"><label>随身道具 / 装备</label><div><button type="button" class="m-btn sm" @click="equipmentAssignOpen = true">分配已有道具</button><button type="button" class="m-btn sm zhu" @click="openItemStudio">生成道具/武器</button></div></div>
+              <div v-if="carriedItems.length" class="equipment-badges">
+                <button v-for="entry in carriedItems" :key="entry.id" type="button" class="equipment-badge" @click="openEquipmentDetail(entry)">
+                  <span class="equipment-thumb-wrap"><img v-if="entry.image && equipmentUrls.get(entry.image.assetId)" :src="equipmentUrls.get(entry.image.assetId)" :alt="entry.name" class="equipment-thumb" /><V3Icon v-else name="grid" size="s" /><span class="equipment-hover-card"><img v-if="entry.image && equipmentUrls.get(entry.image.assetId)" :src="equipmentUrls.get(entry.image.assetId)" :alt="entry.name" /><strong>{{ entry.name }}</strong><small>{{ equipmentStateLabels[entry.equipmentState || 'stored'] }}</small><p>{{ equipmentDescription(entry) || '暂无简短描述' }}</p></span></span>
+                  <span>{{ entry.name }}</span><small v-if="entry.equipmentState === 'equipped'" class="m-tag qing">已装备</small>
+                </button>
+              </div>
+              <p v-else class="m-muted">当前角色还没有随身道具或装备。</p>
+            </section>
+
             <div class="detail-actions">
               <button type="button" class="m-btn sm" @click="editChar(selectedChar)">编辑</button>
               <button type="button" class="m-btn sm zhu" @click="imageStudioOpen = true">AI 生成形象</button>
@@ -359,6 +370,21 @@
     </V3Modal>
     <ImageStudioModal v-if="novel && selectedChar" v-model:show="imageStudioOpen" :novel-id="novel.id" target-kind="character" :target-id="selectedChar.id"
       :draft-context="{ targetKind: 'character', novel, character: selectedChar }" @confirmed="refreshCharacterPortrait" />
+    <ImageStudioModal v-if="novel && selectedChar" v-model:show="itemStudioOpen" :novel-id="novel.id" target-kind="item" :owner-character-id="selectedChar.id"
+      :draft-context="{ targetKind: 'item', novel, itemName: '', itemDescription: '' }" @confirmed="refreshEquipmentImages" />
+    <V3Modal v-model:show="equipmentDetailOpen" :title="equipmentEditing ? equipmentEditing.name : '道具详情'" size="small">
+      <div v-if="equipmentEditing" class="m-form-grid">
+        <img v-if="equipmentEditingUrl" :src="equipmentEditingUrl" :alt="equipmentEditing.name" class="equipment-detail-img" />
+        <V3Field label="名称"><V3Input v-model:value="equipmentEditName" /></V3Field>
+        <V3Field label="状态"><V3Select v-model:value="equipmentEditState" :options="Object.entries(equipmentStateLabels).map(([value, label]) => ({ value, label }))" /></V3Field>
+        <V3Field label="转移给"><V3Select v-model:value="equipmentEditOwner" :options="characters.filter(character => character.id !== selectedChar?.id).map(character => ({ value: character.id, label: character.name }))" placeholder="保留在当前角色（可选转移对象）" clearable /></V3Field>
+      </div>
+      <template #footer><button type="button" class="m-btn" @click="equipmentDetailOpen = false">关闭</button><button v-if="equipmentEditing" type="button" class="m-btn ghost danger" @click="removeEquipmentOwner">解除归属</button><button type="button" class="m-btn zhu" @click="saveEquipmentDetail">保存</button></template>
+    </V3Modal>
+    <V3Modal v-model:show="equipmentAssignOpen" title="分配已有道具" size="small">
+      <V3Field label="选择道具"><V3Select v-model:value="equipmentAssignId" :options="availableEquipment.map(item => ({ value: item.id, label: item.name }))" placeholder="选择本书已有道具或装备" /></V3Field>
+      <template #footer><button type="button" class="m-btn" @click="equipmentAssignOpen = false">取消</button><button type="button" class="m-btn zhu" :disabled="!equipmentAssignId" @click="assignExistingEquipment">分配</button></template>
+    </V3Modal>
     <V3Modal v-model:show="portraitPreviewOpen" :title="selectedChar ? `${selectedChar.name} · 人物原图` : '人物原图'" size="wide">
       <div class="portrait-preview-wrap">
         <p v-if="portraitLoading" class="m-muted">正在读取高清原图…</p>
@@ -417,7 +443,9 @@ import type { CharacterAvatarEra, CharacterAvatarGender } from '@/data/character
 import charactersArt from '@/assets/v3/empty/characters.webp'
 import { removeCharacterImage } from '@/services/imageGenerationFlow'
 import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
-import type { ImageAssetRef } from '@/types/image'
+import type { ImageAssetRef, ImageProjectManifest } from '@/types/image'
+import { characterCarriedItems, equipmentStateLabels, transferEquipmentOwner } from '@/v3/codex/characterEquipmentImages'
+import type { DataPanelItem, EquipmentState } from '@/types/novel'
 
 const route = useRoute()
 const router = useRouter()
@@ -463,11 +491,77 @@ const selectedId = ref('')
 const showDetail = ref(false)
 const showAddModal = ref(false)
 const imageStudioOpen = ref(false)
+const itemStudioOpen = ref(false)
+const equipmentManifest = ref<ImageProjectManifest>({ novelId: '', assets: [], placements: [], generations: [], updatedAt: '' })
+const equipmentUrls = ref(new Map<string, string>())
+let equipmentLoadSeq = 0
+const equipmentDetailOpen = ref(false), equipmentAssignOpen = ref(false)
+const equipmentEditing = ref<DataPanelItem | null>(null)
+const equipmentEditName = ref(''), equipmentEditState = ref<EquipmentState>('stored'), equipmentEditOwner = ref(''), equipmentAssignId = ref('')
 const characterPortraitAsset = ref<ImageAssetRef | null>(null)
 const portraitPreviewOpen = ref(false)
 const portraitLoading = ref(false)
 const portraitPreviewUrl = ref('')
 let portraitLoadSeq = 0
+
+const carriedItems = computed(() => selectedChar.value && novel.value
+  ? characterCarriedItems(novel.value, selectedChar.value, equipmentManifest.value)
+  : [])
+const availableEquipment = computed(() => novel.value?.dataPanels.filter(item => (item.category === '道具' || item.category === '装备') && !carriedItems.value.some(row => row.id === item.id)) || [])
+const equipmentEditingUrl = computed(() => {
+  const id = equipmentEditing.value?.id
+  const placed = id ? equipmentManifest.value.placements.find(item => item.targetKind === 'item' && item.targetId === id) : undefined
+  return placed ? equipmentUrls.value.get(placed.assetId) || '' : ''
+})
+function equipmentDescription(item: DataPanelItem) {
+  return item.fields.find(field => field.name === '说明')?.value || item.fields.map(field => `${field.name} ${field.value}`).join(' · ')
+}
+async function refreshEquipmentImages() {
+  if (!novelId.value) return
+  const seq = ++equipmentLoadSeq
+  const manifest = await readImageManifest(novelId.value)
+  const next = new Map<string, string>()
+  for (const asset of manifest.assets) {
+    const bytes = await getImageBlob(asset.sha256)
+    if (bytes) next.set(asset.assetId, URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: asset.mime })))
+  }
+  if (seq !== equipmentLoadSeq) { next.forEach(url => URL.revokeObjectURL(url)); return }
+  equipmentManifest.value = manifest
+  const previous = equipmentUrls.value
+  equipmentUrls.value = next
+  previous.forEach(url => URL.revokeObjectURL(url))
+}
+function openItemStudio() { itemStudioOpen.value = true }
+function openEquipmentDetail(item: DataPanelItem) {
+  equipmentEditing.value = item
+  equipmentEditName.value = item.name
+  equipmentEditState.value = item.equipmentState || 'stored'
+  equipmentEditOwner.value = ''
+  equipmentDetailOpen.value = true
+}
+async function saveEquipmentDetail() {
+  const item = equipmentEditing.value
+  if (!item || !novel.value || !equipmentEditName.value.trim()) return
+  try {
+    await novelStore.updateDataPanelItem(novelId.value, item.id, { name: equipmentEditName.value.trim(), equipmentState: equipmentEditState.value })
+    if (equipmentEditOwner.value) transferEquipmentOwner(novel.value, item.id, equipmentEditOwner.value)
+    await novelStore.saveNovelNow(novelId.value)
+    equipmentDetailOpen.value = false
+    await refreshEquipmentImages()
+    msg.success('道具信息已保存')
+  } catch (error) { msg.error(errorText(error, '道具信息保存失败')) }
+}
+async function removeEquipmentOwner() {
+  const item = equipmentEditing.value
+  if (!item || !novel.value) return
+  try { transferEquipmentOwner(novel.value, item.id, null); await novelStore.saveNovelNow(novelId.value); equipmentDetailOpen.value = false; await refreshEquipmentImages(); msg.success('已解除道具归属') }
+  catch (error) { msg.error(errorText(error, '解除归属失败')) }
+}
+async function assignExistingEquipment() {
+  if (!novel.value || !equipmentAssignId.value || !selectedChar.value) return
+  try { transferEquipmentOwner(novel.value, equipmentAssignId.value, selectedChar.value.id); await novelStore.saveNovelNow(novelId.value); equipmentAssignOpen.value = false; equipmentAssignId.value = ''; await refreshEquipmentImages(); msg.success('道具已分配给当前角色') }
+  catch (error) { msg.error(errorText(error, '分配道具失败')) }
+}
 
 function revokePortraitPreview() {
   if (portraitPreviewUrl.value) {
@@ -514,10 +608,11 @@ watch([novelId, selectedId], () => {
   portraitPreviewOpen.value = false
   revokePortraitPreview()
   void refreshCharacterPortrait()
+  void refreshEquipmentImages()
 }, { immediate: true })
 
 watch(portraitPreviewOpen, open => { if (!open) revokePortraitPreview() })
-onBeforeUnmount(() => revokePortraitPreview())
+onBeforeUnmount(() => { revokePortraitPreview(); equipmentUrls.value.forEach(url => URL.revokeObjectURL(url)) })
 
 function confirmRemoveCharacterImage(char: Character) {
   dialog.warning({
@@ -1612,6 +1707,18 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .knowledge-pill.suspects { background: var(--jin-soft); color: var(--jin); }
 .knowledge-pill.false_belief { background: var(--zi-soft); color: var(--zi); }
 .character-detail .detail-actions { margin-top: auto; padding-top: 16px; }
+.character-equipment { display: grid; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.character-equipment-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.character-equipment-head > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.equipment-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.equipment-badge { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 2px 8px 2px 3px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--panel-2); color: var(--ink-2); font: inherit; cursor: pointer; }
+.equipment-thumb-wrap { position: relative; display: inline-grid; place-items: center; width: 32px; height: 32px; color: var(--ink-3); }
+.equipment-thumb { width: 32px; height: 32px; border-radius: var(--r-s); object-fit: cover; }
+.equipment-hover-card { position: absolute; z-index: 4; left: 0; bottom: calc(100% + 8px); display: grid; gap: 5px; width: 220px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--paper); box-shadow: var(--shadow-2); opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity var(--motion-fast), transform var(--motion-fast); }
+.equipment-badge:hover .equipment-hover-card, .equipment-badge:focus-visible .equipment-hover-card, .equipment-badge:focus-within .equipment-hover-card { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.equipment-hover-card img { width: 200px; max-height: 150px; border-radius: var(--r-s); object-fit: cover; }
+.equipment-hover-card small { color: var(--ink-3); }
+.equipment-hover-card p { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.55; }
 @media (max-width: 1350px) { .character-workbench.with-detail .char-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1100px) { .character-workbench.with-detail { grid-template-columns: minmax(0, 1fr); } .character-detail { position: static; max-height: none; } .char-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .char-grid, .character-workbench.with-detail .char-grid { grid-template-columns: minmax(0, 1fr); } .character-detail { padding: 18px; } }
@@ -1650,5 +1757,6 @@ watch(selectedId, () => { if (viewMode.value === 'graph') nextTick(drawRelations
 .char-relationships { grid-column: 1 / -1; display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
 .portrait-preview-wrap { display: grid; place-items: center; min-height: 220px; }
 .portrait-preview-img { max-width: 100%; max-height: 72vh; border-radius: var(--r-s); object-fit: contain; box-shadow: var(--shadow-1); }
+.equipment-detail-img { width: 100%; max-height: 240px; border: 1px solid var(--line); border-radius: var(--r-s); object-fit: contain; background: var(--panel-2); }
 @media (max-width: 760px) { .char-form { grid-template-columns: 1fr; gap: 20px; } .avatar-grid { max-height: 320px; grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>

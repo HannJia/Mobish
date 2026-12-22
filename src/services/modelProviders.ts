@@ -110,6 +110,9 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
   { id: 'openrouter', label: 'OpenRouter', region: 'overseas', baseUrl: 'https://openrouter.ai/api/v1',
     modelHint: '例如 deepseek/deepseek-chat', searchNote: '聚合多家模型，联网使用 OpenRouter 的网页搜索插件（另行计费）。',
     consoleUrl: 'https://openrouter.ai/keys' },
+  { id: 'opencode-go', label: 'OpenCode Go', region: 'overseas', baseUrl: 'https://opencode.ai/zen/go/v1',
+    modelHint: '点击“获取模型”选择 OpenCode Go 目录中的模型', searchNote: '使用 OpenCode 控制台生成的 API 密钥直接调用官方兼容接口（无需登录账号）；若控制台给出其他 Go 端点地址可手动修改；联网时使用你配置的搜索服务。',
+    needsSearchService: true, consoleUrl: 'https://opencode.ai/auth' },
   { id: 'ollama', label: 'Ollama（本机）', region: 'local', baseUrl: 'http://127.0.0.1:11434/v1',
     modelHint: '先在 Ollama 下载模型，再点“获取模型”', searchNote: '本机运行，不需要 API 密钥，密钥可以留空；联网时使用你配置的搜索服务。', needsSearchService: true,
     consoleUrl: 'https://ollama.com/download' },
@@ -140,7 +143,7 @@ export function detectModelProvider(baseUrl: string): ModelProviderPreset | null
     ['moonshot.cn', 'kimi'], ['moonshot.ai', 'kimi'], ['bigmodel.cn', 'zhipu'], ['z.ai', 'zhipu'],
     ['volces.com', 'doubao'], ['api.openai.com', 'openai'], ['api.anthropic.com', 'claude'],
     ['generativelanguage.googleapis.com', 'gemini'], ['api.siliconflow.cn', 'siliconflow'], ['api.minimaxi.com', 'minimax'],
-    ['api.hunyuan.cloud.tencent.com', 'hunyuan'], ['openrouter.ai', 'openrouter'],
+    ['api.hunyuan.cloud.tencent.com', 'hunyuan'], ['openrouter.ai', 'openrouter'], ['opencode.ai', 'opencode-go'],
   ]
   if (host === '127.0.0.1' || host === 'localhost') {
     const port = (() => { try { return new URL(baseUrl).port } catch { return '' } })()

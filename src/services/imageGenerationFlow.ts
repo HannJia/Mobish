@@ -28,6 +28,8 @@ export interface ImagePromptContext {
   sourceLabel?: string
   sceneNotes?: string
   targetLabel?: string
+  itemName?: string
+  itemDescription?: string
   [key: string]: unknown
 }
 
@@ -69,6 +71,14 @@ function pickPromptSource(context: ImagePromptContext): string {
   const novel = context.novel || {}
   const character = context.character || {}
   const chapter = context.chapter || {}
+  if (context.targetKind === 'item') {
+    return [
+      `道具/装备名称：${clean(context.itemName || context.sourceLabel, 120)}`,
+      context.itemDescription ? `简述：${clean(context.itemDescription, 600)}` : '',
+      novel.title ? `作品：${clean(novel.title, 80)}` : '',
+      novel.genreLabel || novel.genre ? `题材：${clean(novel.genreLabel || novel.genre, 100)}` : '',
+    ].filter(Boolean).join('\n')
+  }
   if (context.targetKind === 'scene') {
     const lines = [
       novel.title ? `作品：《${clean(novel.title, 80)}》` : '',
@@ -120,6 +130,8 @@ export function buildFallbackImagePrompt(context: ImagePromptContext): string {
       ? '人物形象'
       : context.targetKind === 'scene'
         ? '场景配图'
+        : context.targetKind === 'item'
+          ? '道具或装备设定图'
         : '作品图片'
   const pieces = [
     `为${target}创作一幅契合小说世界观的画面。`,
@@ -132,6 +144,9 @@ export function buildFallbackImagePrompt(context: ImagePromptContext): string {
       : '',
     context.targetKind === 'scene'
       ? `章节：${clean(chapter.title || context.sourceLabel, 120)}。正文片段：${clean(context.selectedText || context.excerpt, 1500)}。${clean(context.sceneNotes, 500)}`
+      : '',
+    context.targetKind === 'item'
+      ? `道具/装备名称：${clean(context.itemName || context.sourceLabel, 120)}。简述：${clean(context.itemDescription, 700)}。请表现独立物品设定图，不出现人物持有动作。`
       : '',
     '画面中不要生成任何文字、书名、签名或水印。',
   ]
@@ -270,6 +285,13 @@ export async function confirmSceneImage(novelId: string, targetId: string, asset
     excerpt: clean(meta.excerpt, 1500),
     sourceLabel: meta.sourceLabel,
     ...(meta.recordId ? { sourceVersionId: meta.recordId } : {}),
+  }))
+}
+
+export async function confirmItemImage(novelId: string, itemPanelId: string, assetId: string, sourceLabel?: string, recordId?: string) {
+  await bindImagePlacement(novelId, placement('item', itemPanelId, assetId, {
+    sourceLabel: clean(sourceLabel, 120),
+    ...(recordId ? { sourceVersionId: recordId } : {}),
   }))
 }
 

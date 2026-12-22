@@ -1066,3 +1066,11 @@ describe('模型连接测试结果持久化', () => {
     expect(wrapper.find('.about-community-qr img').exists()).toBe(true)
   })
 })
+
+
+it('shows the local rail navigation settings inside the appearance section', async () => {
+  await router.replace({ query: { section: 'look' } })
+  const wrapper = mountSettings()
+  await flushPromises()
+  expect(wrapper.find('rail-nav-settings-stub').exists()).toBe(true)
+})

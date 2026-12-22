@@ -7,6 +7,20 @@
         <button type="button" class="m-btn zhu" @click="goSettings">前往设置分配图像模型</button>
       </div>
       <template v-else>
+        <div v-if="props.targetKind === 'custom'" class="m-form-grid">
+          <V3Field label="目标类型">
+            <V3Select v-model:value="selectedTargetKind" :options="[
+              { label: '封面', value: 'cover' }, { label: '人物', value: 'character' },
+              { label: '场景', value: 'scene' }, { label: '道具/装备', value: 'item' }, { label: '自定义', value: 'custom' },
+            ]" :disabled="busy" />
+          </V3Field>
+        </div>
+        <div v-if="effectiveTargetKind === 'item'" class="m-form-grid image-item-fields">
+          <V3Field label="道具/武器名称 *"><V3Input v-model:value="itemName" :disabled="busy" placeholder="例如：玄铁短刃" /></V3Field>
+          <V3Field label="类型"><V3Select v-model:value="itemCategory" :options="[{ label: '道具', value: '道具' }, { label: '装备', value: '装备' }]" :disabled="busy" /></V3Field>
+          <V3Field label="简短描述"><V3Input v-model:value="itemDescription" :disabled="busy" placeholder="材质、形制或用途" /></V3Field>
+          <V3Field label="初始归属角色"><V3Select v-model:value="ownerCharacterId" :options="novels?.getNovel(props.novelId)?.characters.map(character => ({ label: character.name, value: character.id })) || []" clearable :disabled="busy" /></V3Field>
+        </div>
         <div class="studio-toolbar">
           <div class="m-seg" role="tablist" aria-label="生成方式">
             <button type="button" role="tab" :aria-selected="mode === 'text'" :class="{ on: mode === 'text' }" :disabled="busy" @click="mode = 'text'">文生图</button>
@@ -105,21 +119,28 @@ import {
   confirmCharacterImage,
   confirmSceneImage,
   confirmCustomImage,
+  confirmItemImage,
   type ImagePromptContext,
 } from '@/services/imageGenerationFlow'
+import { useNovelStore } from '@/stores/novel'
+import { ensureEquipmentItemPanel } from '@/v3/codex/characterEquipmentImages'
 
 defineOptions({ name: 'ImageStudioModal' })
 
 const props = withDefaults(defineProps<{
   show: boolean
   novelId: string
-  targetKind: 'cover' | 'character' | 'scene' | 'custom'
+  targetKind: 'cover' | 'character' | 'scene' | 'item' | 'custom'
   targetId?: string
   title?: string
   initialPrompt?: string
   sourceLabel?: string
   chapterId?: string
   excerpt?: string
+  itemName?: string
+  itemDescription?: string
+  ownerCharacterId?: string
+  itemCategory?: '装备' | '道具'
   draftContext?: ImagePromptContext
 }>(), {
   targetId: '',
@@ -128,6 +149,10 @@ const props = withDefaults(defineProps<{
   sourceLabel: '',
   chapterId: '',
   excerpt: '',
+  itemName: '',
+  itemDescription: '',
+  ownerCharacterId: '',
+  itemCategory: '道具',
   draftContext: undefined,
 })
 
@@ -140,6 +165,8 @@ const emit = defineEmits<{
 const visible = computed({ get: () => props.show, set: value => emit('update:show', value) })
 const config = useConfigStore()
 const router = useRouter()
+let novels: ReturnType<typeof useNovelStore> | undefined
+try { novels = useNovelStore() } catch { novels = undefined }
 const message = useMessage()
 const imageModel = computed(() => {
   const model = config.getModelForTask('image')
@@ -160,7 +187,15 @@ const selectedIndex = ref(-1)
 const lastRecordId = ref<string | undefined>()
 const candidateUrls = ref<Array<{ url: string; assetId: string }>>([])
 const candidateAssets = ref<Array<{ assetId: string }>>([])
+const selectedTargetKind = ref<'cover' | 'character' | 'scene' | 'item' | 'custom'>('custom')
+const itemName = ref('')
+const itemDescription = ref('')
+const ownerCharacterId = ref('')
+const itemCategory = ref<'装备' | '道具'>('道具')
 let controller: AbortController | undefined
+
+const effectiveTargetKind = computed(() => props.targetKind === 'custom' ? selectedTargetKind.value : props.targetKind)
+const currentItemName = computed(() => itemName.value.trim() || props.itemName.trim() || props.sourceLabel.trim())
 
 const sizeOptions = [
   { label: '方图 1024×1024', value: '1024x1024' },
@@ -173,15 +208,17 @@ const titleForTarget = computed(() => ({
   cover: '生成作品封面',
   character: '生成人物形象',
   scene: '生成场景配图',
+  item: '生成道具/装备设定图',
   custom: '生成作品图片',
-})[props.targetKind])
+})[effectiveTargetKind.value])
 
 const confirmLabel = computed(() => ({
   cover: '设为本书封面',
   character: '设为人物形象并更新头像',
   scene: '保存为场景配图',
+  item: '保存道具/装备图片',
   custom: '保存到本书图片',
-})[props.targetKind])
+})[effectiveTargetKind.value])
 
 function toBlob(bytes: Uint8Array, mime: string) {
   return new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mime })
@@ -207,7 +244,12 @@ function reset() {
   clearReference()
   mode.value = 'text'
   prompt.value = props.initialPrompt || ''
-  size.value = props.targetKind === 'cover' ? '1024x1536' : props.targetKind === 'scene' ? '1536x1024' : '1024x1024'
+  selectedTargetKind.value = props.targetKind === 'custom' ? 'custom' : props.targetKind
+  itemName.value = props.itemName || (props.targetKind === 'item' ? props.sourceLabel : '')
+  itemDescription.value = props.itemDescription || ''
+  ownerCharacterId.value = props.ownerCharacterId || ''
+  itemCategory.value = props.itemCategory || '道具'
+  size.value = effectiveTargetKind.value === 'cover' ? '1024x1536' : effectiveTargetKind.value === 'scene' ? '1536x1024' : '1024x1024'
   count.value = 1
   busy.value = false
   confirming.value = false
@@ -247,13 +289,15 @@ async function organize() {
   try {
     prompt.value = await draftImagePromptWithAi({
       ...props.draftContext,
-      targetKind: props.targetKind,
+      targetKind: effectiveTargetKind.value,
       novel: props.draftContext?.novel,
       character: props.draftContext?.character,
       chapter: props.draftContext?.chapter,
       selectedText: props.draftContext?.selectedText || props.excerpt,
       excerpt: props.excerpt || props.draftContext?.excerpt,
       sourceLabel: props.sourceLabel || props.draftContext?.sourceLabel,
+      itemName: currentItemName.value,
+      itemDescription: itemDescription.value,
     }, controller.signal)
   } catch (error) {
     message.error((error as Error).message)
@@ -272,19 +316,23 @@ async function generate() {
     message.warning('图生图模式请先选择一张参考图。')
     return
   }
+  if (effectiveTargetKind.value === 'item' && !currentItemName.value) {
+    message.warning('请先填写道具或装备名称')
+    return
+  }
   busy.value = true
   busyLabel.value = '正在生成图片，请稍候…'
   controller = new AbortController()
   try {
     const result = await runBookImageGeneration({
       novelId: props.novelId,
-      targetKind: props.targetKind,
-      targetId: props.targetId || props.novelId,
+      targetKind: effectiveTargetKind.value,
+      targetId: props.targetId || (effectiveTargetKind.value === 'item' ? `item-preview-${props.novelId}` : props.novelId),
       prompt: prompt.value.trim(),
       size: size.value,
       count: count.value,
       referenceImage: mode.value === 'edit' ? referenceBytes.value : undefined,
-      sourceLabel: props.sourceLabel,
+      sourceLabel: currentItemName.value || props.sourceLabel,
       chapterId: props.chapterId,
       excerpt: props.excerpt,
       signal: controller.signal,
@@ -320,17 +368,29 @@ async function confirm() {
   if (!asset || confirming.value) return
   confirming.value = true
   try {
-    if (props.targetKind === 'cover') {
+    if (effectiveTargetKind.value === 'cover') {
       await confirmCoverImage(props.novelId, asset.assetId, lastRecordId.value)
-    } else if (props.targetKind === 'character') {
+    } else if (effectiveTargetKind.value === 'character') {
       await confirmCharacterImage(props.novelId, props.targetId || '', asset.assetId, lastRecordId.value)
-    } else if (props.targetKind === 'scene') {
+    } else if (effectiveTargetKind.value === 'scene') {
       await confirmSceneImage(props.novelId, props.targetId || props.novelId, asset.assetId, {
         chapterId: props.chapterId,
         excerpt: props.excerpt,
         sourceLabel: props.sourceLabel,
         recordId: lastRecordId.value,
       })
+    } else if (effectiveTargetKind.value === 'item') {
+      const novel = novels?.getNovel(props.novelId)
+      if (!novel) throw new Error('作品不存在，无法保存道具图片')
+      const existing = props.targetId ? novel.dataPanels.find(item => item.id === props.targetId && (item.category === '道具' || item.category === '装备')) : undefined
+      const item = existing || ensureEquipmentItemPanel(novel, {
+        name: currentItemName.value,
+        description: itemDescription.value,
+        category: itemCategory.value,
+        ownerCharacterId: ownerCharacterId.value || null,
+      })
+      if (!existing) await novels?.saveNovelNow(props.novelId)
+      await confirmItemImage(props.novelId, item.id, asset.assetId, item.name, lastRecordId.value)
     } else {
       await confirmCustomImage(props.novelId, asset.assetId, props.sourceLabel)
     }
