@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChapterOutline, ChapterPlan, Novel } from '@/types/novel'
 import type { CreationDraft } from '@/types/reconstruction'
 import { buildV3DenseVisualFixture } from '@/test/v3DenseVisualFixture'
-import { effectiveWithheldReveals, formatChapterOutline, getChapterOutlineView } from './chapterOutline'
+import { effectiveWithheldReveals, formatChapterOutline, getChapterOutlineView, unwrittenPlansByVolume } from './chapterOutline'
 import { formatChapterPlanContext } from './storyPlanning'
 import { buildWritingContext } from './context'
 import { buildPlotSkeletonFromOutline, createCreationDraftFromNovel, syncCreationDraftPlanning } from './reconstructionCreation'
@@ -47,6 +47,14 @@ function guidance(novel: Novel, index: number, draft: CreationDraft): string {
 }
 
 describe('chapter outline reading', () => {
+  it('空白正文优先，跳过归档、区间和重复计划，未分卷计划按全书章号排序', () => {
+    const novel = fixture()
+    novel.chapters = [{ ...novel.chapters[0], chapterIndex: 0, content: '' }]
+    novel.volumes = []
+    novel.chapterPlans = [plan(0), plan(4), { ...plan(1), status: 'archived' }, { ...plan(2), targetChapterEnd: 5 },
+      plan(3), { ...plan(3), id: 'duplicate' }]
+    expect(unwrittenPlansByVolume(novel).get(undefined)?.map(item => item.id)).toEqual(['plan-3', 'plan-4'])
+  })
   it('keeps legacy plan text byte-identical', () => {
     const novel = fixture()
     novel.chapterPlans = [plan(0)]

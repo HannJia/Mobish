@@ -71,6 +71,7 @@
           <button class="m-btn" type="button" :aria-expanded="controlOpen" @click="controlOpen = !controlOpen">{{ controlOpen ? '收起任务控制' : latestRun ? '任务控制' : '设置并开始任务' }}</button>
         </div>
       </section>
+      <RunRecordDetails v-if="latestRun" :record="autonomousRecord(latestRun)" />
       <p v-if="latestRun?.error" class="run-note" role="status">{{ latestRun.error }}</p>
       <section v-if="checkpointPendingCanon.total" class="ckpt-canon-reminder" role="status" aria-label="检查点待确认记忆候选">
         <p>{{ checkpointPendingCanon.summary }}</p>
@@ -141,6 +142,8 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import ChapterList from '@/v3/chapters/ChapterTasks.vue'
 import V3Icon from '../components/V3Icon.vue'
 import { toast, toastError } from '../shell'
+import RunRecordDetails from '../components/RunRecordDetails.vue'
+import { autonomousRecord } from '@/services/runRecord'
 import { PIPELINE_STEPS, checkpointOf, deriveBudget, deriveCheckpointPendingCanon, deriveLedger, derivePipeline, focusPipeline, lengthRange, phaseLabel, stopConditions, type PipelineRow } from '../selectors/autoRun'
 import { isAutonomousRunActive } from '@/services/reconstructionAutonomous'
 import { resolveChapterLengthPolicy, type ChapterLengthPolicy } from '@/services/chapterLength'

@@ -78,6 +78,50 @@ describe.each(['sql', 'kernel'] as const)('initial story creation (%s)', backend
       writingMode: 'manual', knowledgeEnabled: false, knowledgeBaseIds: [], writingStyle: novels.defaultWritingStyle(), settings: novels.defaultSettings() }
   }
 
+  it('saves a confirmed outline and one empty writing chapter atomically and reopens it', async () => {
+    const { prepareQuickStory } = await import('./quickStoryCreation')
+    const { previewQuickOutline } = await import('./quickOutline')
+    const { requireConfirmedStory } = await import('./reconstructionPlanning')
+    const { contractCards, contractCardConfirmed } = await import('./storyContract')
+    const now = '2026-12-24T10:00:00.000Z'
+    const text = '书名：夜渡\n类型：悬疑\n核心冲突：谁换了船票\n主角：小江\n第一卷 河岸\n第一章：渡口\n小江验票。\n第二章：雾起\n第二卷 夜路\n第一章：重逢\n结局：见到姐姐'
+    const input = { ...form(), creationInput: { method: 'outline' as const, savedAt: now,
+      outline: { source: 'paste' as const, text, originalText: text + '\n', savedAt: now, capturedAt: now } } }
+    const preview = previewQuickOutline(text)
+    expect(() => prepareQuickStory(input, { ...preview, source: 'old' }, now, 'quick')).toThrow('重新预览')
+    const { novel, workspace: state } = prepareQuickStory(input, preview, now, 'quick')
+    expect(novels.getNovel('quick')).toBeUndefined()
+    failure = true
+    await expect(workspace.persistInitialCreation(novel, state)).rejects.toThrow('测试磁盘失败')
+    expect((await repository.readStoryAggregate('quick')).novel).toBeNull()
+    failure = false
+    await workspace.persistInitialCreation(novel, state)
+    const saved = await repository.readStoryAggregate('quick')
+    const draft = saved.workspace.creationDraft!
+    requireConfirmedStory(draft)
+    expect(contractCards.every(item => contractCardConfirmed(draft.contract, item.id))).toBe(true)
+    expect(draft.stage).toBe('ready')
+    expect(draft.initialInput?.outline?.originalText).toBe(text + '\n')
+    expect(draft.skeletons).toHaveLength(1)
+    expect(draft.skeletons[0]).toMatchObject({ ending: '见到姐姐', approval: 'approved' })
+    expect(saved.novel?.outline).toBe(text)
+    expect(saved.novel?.chapterPlanConfirmed).toBe(true)
+    expect(saved.novel?.chapters).toMatchObject([{ title: '渡口', content: '' }])
+    expect(saved.novel?.chapterPlans?.map(p => p.title)).toEqual(['渡口', '雾起', '重逢'])
+    expect(draft.chapterPlans.map(p => p.volumeId)).toEqual([draft.volumes[0].id, draft.volumes[0].id, draft.volumes[1].id])
+    expect(draft.chapterPlans.every(p => p.approval === 'approved')).toBe(true)
+  })
+
+  it('只有灵感对话里说过的作品形式才写进契约', async () => {
+    const { prepareStoryCreation } = await import('./storyCreation')
+    const format = (...[input, method]: [CreateWizardForm['format'], 'inspiration' | 'custom' | 'blank']) =>
+      prepareStoryCreation({ ...form(), format: input }, [], method, '2026-12-25T00:00:00.000Z', 'format').workspace.creationDraft?.contract.format
+    expect(format('complete', 'inspiration')).toBe('complete')
+    expect(format('serial', 'inspiration')).toBe('serial')
+    expect(format(undefined, 'inspiration')).toBe('undecided')
+    expect([format('complete', 'custom'), format('complete', 'blank')]).toEqual(['undecided', 'undecided'])
+  })
+
   it.each([
     ['empty', undefined, undefined],
     ['label', { label: '1992 年开篇' }, undefined],

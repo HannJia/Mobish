@@ -17,6 +17,10 @@
         <p v-else-if="route.params.jobId && !job">找不到这条拆书记录。</p>
         <template v-else-if="!job">
           <header class="page-title"><h2>新建拆书</h2><p>选原文、定范围，拆出可以回到原句的写法。<RouterLink class="own-book-link" to="/import">这是你自己写的书？导入为作品继续写 →</RouterLink></p></header>
+          <div class="m-seg mode" role="group" aria-label="拆书方式">
+            <button type="button" :class="{ on: !deep }" :aria-pressed="!deep" @click="switchMode(false)">自由技法精读</button>
+            <button type="button" :class="{ on: deep }" :aria-pressed="deep" @click="switchMode(true)">网文结构精拆</button>
+          </div>
           <section class="breakdown-panel">
             <div class="bd-sec-head"><h3>原文</h3><GuideBeacon :visible="breakdownBeacons.includes('breakdown.source')" beacon-id="breakdown.source" /></div>
             <div class="actions" data-guide="breakdown.source">
@@ -40,7 +44,8 @@
             <p v-if="importing" role="status">正在读取文件…</p>
             <p v-if="source" class="m-muted">《{{ source.title }}》 · {{ source.sections.length }} 处目录</p>
           </section>
-          <section v-if="source" class="breakdown-panel">
+          <DeepSetup v-if="deep && source" :key="source.version" :source="source" @error="fail" />
+          <section v-else-if="source" class="breakdown-panel">
             <h3>分析范围</h3>
             <label class="field">按范围读取
               <select class="m-in" v-model="scope">
@@ -81,7 +86,10 @@
             <div><h2>{{ job.title }}</h2><p>{{ job.topic }} · {{ job.model.label }}</p></div>
             <button type="button" class="m-btn sm ghost danger" :disabled="running || store.busy" :title="running ? '请先暂停分析' : ''" @click="askRemove">删除记录</button>
           </header>
-          <section class="breakdown-panel">
+          <RunRecordDetails :record="breakdownRecord(job, source)" />
+          <DeepResults v-if="job.deep && source" :key="job.id + job.source.version" :source="source" :job="job"
+            :changed="sourceChanged" @error="fail" @refresh="refresh" @upload="importSource" />
+          <section v-if="!job.deep" class="breakdown-panel">
             <div class="actions"><strong>{{ statusText(job) }}</strong><span>{{ completedSections.size }} / {{ job.selected.length }} 处目录 · {{ finishedParts }} / {{ job.units.length }} 个单元</span></div>
             <progress :value="finishedParts" :max="job.units.length" aria-label="拆书进度"></progress>
             <p class="m-muted">已调用 {{ job.attempts }} / {{ job.calls }} 次 · 已占用 {{ job.usage.charged.toLocaleString() }} / {{ job.tokens.toLocaleString() }} tokens（输入 {{ job.usage.input }}，输出 {{ job.usage.output }}{{ job.usage.estimated ? '，含预留' : '' }}）</p>
@@ -108,7 +116,7 @@
             </template>
           </section>
 
-          <template v-if="source">
+          <template v-if="source && !job.deep">
             <div class="breakdown-results">
               <div>
                 <header class="result-heading"><h3>拆书成果</h3><button type="button" class="m-btn pri" :disabled="!checkedCards.length || running || store.busy || sourceChanged" @click="openHandoff">使用选中成果（{{ checkedCards.length }}）</button></header>
@@ -174,6 +182,10 @@
 </template>
 
 <script setup lang="ts">
+import DeepSetup from './DeepSetup.vue'
+import DeepResults from './DeepResults.vue'
+import { breakdownRecord, withRetryMargin } from '@/services/runRecord'
+import RunRecordDetails from '../components/RunRecordDetails.vue'
 import V3Icon from '@/v3/components/V3Icon.vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -182,7 +194,7 @@ import { useDialog } from '@/v3/feedback'
 import { BOOK_IMPORT_TEXT_CHARACTERS, readKnowledgeFile } from '@/services/knowledgeImport'
 import { canUseKnowledgeEntry } from '@/services/knowledgeVisibility'
 import { loadBreakdownSource } from '@/services/bookBreakdownDb'
-import { BREAKDOWN_TOPICS, knowledgeBreakdownSource, makeBreakdownSource, manuscriptBreakdownSource, openingSections, type BreakdownSource } from '@/services/bookBreakdownSource'
+import { BREAKDOWN_TOPICS, knowledgeBreakdownSource, makeBreakdownSource, manuscriptBreakdownSource, openingSections, quoteContext, type BreakdownSource } from '@/services/bookBreakdownSource'
 import type { BreakdownCard, BreakdownHandoff, BreakdownJob, BreakdownScope } from '@/services/bookBreakdownAnalysis'
 import { useBookBreakdownStore } from '@/stores/bookBreakdown'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -204,6 +216,16 @@ const sessions = useInspirationSessionsStore()
 const originOptions = [{ id: 'file', label: '本地文件' }, { id: 'knowledge', label: '知识库资料' }, { id: 'manuscript', label: '我的章节' }] as const
 const originKind = ref<BreakdownSource['origin']['kind']>('file')
 const source = shallowRef<BreakdownSource>()
+const deep = ref(false)
+function switchMode(value: boolean) {
+  if (value === deep.value) return
+  deep.value = value
+  const old = source.value
+  if (!old) return
+  if (old.origin.kind === 'file') setSource(makeBreakdownSource(old.title, old.text, old.origin, undefined, value))
+  else if (old.origin.kind === 'knowledge') selectLibrary()
+  else selectManuscript()
+}
 const loading = ref(true)
 const importing = ref(false)
 const error = ref('')
@@ -250,7 +272,7 @@ const selectedKeys = computed(() => {
 })
 const selectedKeySet = computed(() => new Set(selectedKeys.value))
 const taskTopic = computed(() => topic.value === '自定义问题' ? question.value : topic.value)
-const estimate = computed(() => !job.value && source.value ? store.estimate(source.value, selectedKeys.value, chosenBlock.value, taskTopic.value) : null)
+const estimate = computed(() => !deep.value && !job.value && source.value ? store.estimate(source.value, selectedKeys.value, chosenBlock.value, taskTopic.value) : null)
 const validBudget = computed(() => [calls.value, tokens.value].every(value => Number.isSafeInteger(value) && value > 0))
 const canCreate = computed(() => validBudget.value && !!estimate.value?.calls && !!taskTopic.value && !!store.model && !store.runningId && !store.busy)
 const canResume = computed(() => validBudget.value && !!source.value && !sourceChanged.value && !store.runningId && !store.busy)
@@ -293,7 +315,10 @@ function setSource(next?: BreakdownSource) {
   volume.value = volumes.value[0] || ''
   if (scope.value === 'volume' && !volume.value) scope.value = 'opening'
 }
+let uploadId = 0
+function cancelImport() { uploadId++; importing.value = false }
 function chooseOrigin(kind: typeof originKind.value) {
+  cancelImport()
   originKind.value = kind
   libraryChoice.value = ''
   manuscriptChoice.value = ''
@@ -305,44 +330,49 @@ async function importSource(event: Event) {
   const file = input.files?.[0]
   if (!file) return
   input.value = ''
+  const request = ++uploadId, currentJob = job.value
   importing.value = true
   error.value = ''
   try {
     const text = await readKnowledgeFile(file, { maxCharacters: BOOK_IMPORT_TEXT_CHARACTERS })
-    const currentJob = job.value
-    const next = makeBreakdownSource(currentJob?.title || file.name, text, { kind: 'file' })
+    if (request !== uploadId || currentJob !== job.value) return
+    const next = makeBreakdownSource(currentJob?.title || file.name, text, { kind: 'file' }, undefined, currentJob ? !!currentJob.deep : deep.value)
     if (!next.sections.length) throw new Error('文件没有可拆解的正文。')
     if (currentJob?.source.origin.kind === 'file') await store.refreshSource(currentJob, next)
     else if (originKind.value === 'file' && !currentJob) setSource(next)
-  } catch (value) { fail(value) }
-  finally { importing.value = false }
+  } catch (value) { if (request === uploadId) fail(value) }
+  finally { if (request === uploadId) importing.value = false }
 }
 function selectLibrary() {
   error.value = ''
   const [baseId, entryId] = libraryChoice.value ? JSON.parse(libraryChoice.value) as string[] : []
   const entry = visibleBases.value.find(base => base.id === baseId)?.entries.find(item => item.id === entryId)
-  setSource(entry ? knowledgeBreakdownSource(baseId, entry) : undefined)
+  setSource(entry ? knowledgeBreakdownSource(baseId, entry, deep.value) : undefined)
 }
 function selectManuscript() {
   error.value = ''
   const novel = availableNovels.value.find(item => item.id === manuscriptChoice.value)
-  const next = novel && manuscriptBreakdownSource(novel)
+  const next = novel && manuscriptBreakdownSource(novel, deep.value)
   if (next && !next.sections.length) fail(new Error('这部作品还没有可拆解的正文。'))
   setSource(next)
 }
 
 watch(estimate, value => {
   if (!value) return
-  calls.value = Math.max(1, value.calls)
-  tokens.value = Math.max(3000, value.tokens)
+  calls.value = Math.max(1, withRetryMargin(value.calls))
+  tokens.value = Math.max(3000, withRetryMargin(value.tokens))
 })
 watch([() => job.value?.id, () => job.value?.source.version, loading], async ([id, version, pending], _, onCleanup) => {
   let active = true
   onCleanup(() => { active = false })
   excerpt.value = undefined
   if (pending) return
+  cancelImport()
   error.value = ''
-  if (!id || !job.value || !version) return
+  if (!id || !job.value || !version) {
+    if (!id) { chooseOrigin('file'); deep.value = false }
+    return
+  }
   selectedCards.value = []
   displayLimit.value = 30
   calls.value = job.value.calls
@@ -441,8 +471,7 @@ async function showEvidence(card: BreakdownCard, index: number, version = job.va
     store.authorize(current)
     if (!original || original.text.slice(evidence.start, evidence.end) !== evidence.quote) throw new Error('此引文需要重新核对。')
     const section = original.sections.find(item => item.key === evidence.sectionKey)
-    excerpt.value = { ...evidence, version, heading: [section?.volume, section?.title].filter(Boolean).join(' / '),
-      before: original.text.slice(Math.max(0, evidence.start - 200), evidence.start), after: original.text.slice(evidence.end, evidence.end + 200) }
+    excerpt.value = { ...evidence, version, heading: [section?.volume, section?.title].filter(Boolean).join(' / '), ...quoteContext(original, evidence, 200) }
   } catch (value) { fail(value) }
 }
 function changeHandoffKind() {
@@ -521,6 +550,7 @@ async function confirmHandoff() {
 </script>
 
 <style scoped>
+.mode { margin-bottom: var(--space-md); }
 .own-book-link { margin-left: 10px; color: var(--zhu); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .own-book-link:hover { text-decoration: underline; }
 .breakdown-page { position: absolute; inset: 0; overflow: auto; background: var(--desk); color: var(--ink); }

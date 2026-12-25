@@ -9,6 +9,7 @@ import type { ProjectKernelRequest } from '@/types/projectKernel'
 import type { Novel } from '@/types/novel'
 import type { StoredReviewCoverage } from './chapterReviewCoverage'
 import { createAiRun } from './reconstructionAiRun'
+import { chaptersAfterRevision } from './revisionImpact'
 import { confirmTestContractCards } from '@/test/contractCardsFixture'
 
 // 这些用例做真实的磁盘写入（含 fsync）和子进程调用；单独运行最慢约 4 秒，
@@ -2135,6 +2136,7 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     const reports = saved.workspace.impactReports || [], impact = reports[reports.length - 1]
     expect(impact?.reviewChapterIds).toContain(affected.id)
     expect(impact?.reviewChapterIds).not.toContain(unrelated.id)
+    expect(chaptersAfterRevision(saved.novel!, reports, revision)?.map(item => item.id)).toEqual([affected.id])
   })
 
   it('preserves author edits and later saves when a revision is accepted during writing', async () => {

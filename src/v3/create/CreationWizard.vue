@@ -43,7 +43,8 @@
           <span class="entry-seal" aria-hidden="true">墨</span>
           <div>
             <h2>{{ setupMethod ? creationSetupLabels[setupMethod] : '' }}</h2>
-            <p>保存创建输入后，依次编辑作品契约、比较骨架候选并确认规划。</p>
+            <p v-if="setupMethod === 'outline'">按你的大纲整理成一份故事骨架，预览确认后直接进入写作台。</p>
+            <p v-else>保存创建输入后，依次编辑作品契约、比较骨架候选并确认规划。</p>
           </div>
         </header>
 
@@ -89,11 +90,13 @@
           <p class="entry-origin-status" role="status">{{ storyOriginDay === null ? '未填写起始日：创建后保持未知，不自动确认故事日 0。' : `创建时确认你填写的故事日 ${storyOriginDay}` }}</p>
         </section>
 
+        <QuickOutlinePreview v-if="quickOpen && quickPreview && outlineSaved && !createdNovelId"
+          :preview="quickPreview" :saving="creating" @close="quickOpen = false" @confirm="handleCreate(undefined, quickPreview)" />
         <footer class="entry-panel-footer">
           <p v-if="createdNovelId" role="status" class="entry-saved-note">作品和输入已保存；再次点击只会打开这部作品。</p>
-          <button id="entry-create-btn" data-guide="create.save" type="button" class="m-btn zhu lg" :aria-busy="creating"
+          <button id="entry-create-btn" data-guide="create.save" type="button" class="m-btn lg" :class="{ zhu: setupMethod !== 'outline' || createdNovelId }" :aria-busy="creating"
             :disabled="creating || (!createdNovelId && (!canProceed || outlineReading))" @click="handleCreate()">
-            {{ createdNovelId ? '打开已创建的作品' : creating ? '正在创建…' : '保存输入并创建，进入作品契约' }}
+            {{ createdNovelId ? '打开已创建的作品' : creating ? '正在创建…' : setupMethod === 'outline' ? '逐步创建，进入作品契约' : '保存输入并创建，进入作品契约' }}
           </button>
         </footer>
       </section>
@@ -220,20 +223,27 @@
         <!-- 目标字数 -->
         <section class="form-section paper-panel">
           <h3 class="section-title">目标字数（万字）</h3>
+          <p class="section-hint">可以不填，之后在作品契约里再定。</p>
           <div class="word-count-row">
             <V3Number
-              v-model:value="form.targetWordCountMin"
+              :value="form.targetWordCountMin || null"
               :min="1"
-              :max="form.targetWordCountMax || 500"
+              :max="form.targetWordCountMax || 999"
+              clearable
               placeholder="最少"
+              aria-label="最少字数（万字）"
+              @update:value="form.targetWordCountMin = $event ?? 0"
               class="word-input"
             />
             <span class="word-sep">~</span>
             <V3Number
-              v-model:value="form.targetWordCountMax"
+              :value="form.targetWordCountMax || null"
               :min="form.targetWordCountMin || 1"
               :max="999"
+              clearable
               placeholder="最多"
+              aria-label="最多字数（万字）"
+              @update:value="form.targetWordCountMax = $event ?? 0"
               class="word-input"
             />
             <span class="word-unit">万字</span>
@@ -243,6 +253,7 @@
         <!-- 写作风格 -->
         <section class="form-section paper-panel">
           <h3 class="section-title">写作风格</h3>
+          <p class="section-hint">可以不选，之后在作品契约里再定。再点一次取消选择。</p>
           <div class="style-dimensions">
             <div
               v-for="dim in styleDimensions"
@@ -256,7 +267,8 @@
                   :key="opt.value"
                   class="dim-btn"
                   :class="{ 'dim-btn--active': (form.writingStyle as any)[dim.key] === opt.value }"
-                  @click="(form.writingStyle as any)[dim.key] = opt.value"
+                  :aria-pressed="(form.writingStyle as any)[dim.key] === opt.value"
+                  @click="(form.writingStyle as any)[dim.key] = (form.writingStyle as any)[dim.key] === opt.value ? '' : opt.value"
                 >
                   {{ opt.label }}
                 </button>
@@ -525,7 +537,7 @@
 
 
 
-<aside class="wizard-overview"><section class="wizard-current-settings paper-panel"><h2>本书设定</h2><p>根据当前选择整理，随填写即时更新。</p><dl><div><dt>小说类型</dt><dd>{{ selectedGenre?.label || '尚未选择' }}<small>{{ selectedGenre?.children.find(sub => sub.value === form.subGenre)?.label }}</small></dd></div><div><dt>目标字数</dt><dd>{{ form.targetWordCountMin }} 万 — {{ form.targetWordCountMax }} 万字</dd></div><div><dt>写作风格</dt><dd>{{ currentStyleSummary || '尚未选择' }}</dd></div><div v-if="form.settings.protagonist.name"><dt>主角</dt><dd>{{ form.settings.protagonist.name }}</dd></div><div v-if="form.settings.coreConflict.coreSuspense"><dt>核心悬念</dt><dd>{{ form.settings.coreConflict.coreSuspense }}</dd></div></dl></section>      <section class="reference-import-panel paper-panel">
+<aside class="wizard-overview"><section class="wizard-current-settings paper-panel"><h2>本书设定</h2><p>根据当前选择整理，随填写即时更新。</p><dl><div><dt>小说类型</dt><dd>{{ selectedGenre?.label || '尚未选择' }}<small>{{ selectedGenre?.children.find(sub => sub.value === form.subGenre)?.label }}</small></dd></div><div><dt>目标字数</dt><dd>{{ wordTargetText(form.targetWordCountMin, form.targetWordCountMax, '万字') || '尚未填写' }}</dd></div><div><dt>写作风格</dt><dd>{{ currentStyleSummary || '尚未选择' }}</dd></div><div v-if="form.settings.protagonist.name"><dt>主角</dt><dd>{{ form.settings.protagonist.name }}</dd></div><div v-if="form.settings.coreConflict.coreSuspense"><dt>核心悬念</dt><dd>{{ form.settings.coreConflict.coreSuspense }}</dd></div></dl></section>      <section class="reference-import-panel paper-panel">
         <div class="reference-import-header">
           <div>
             <h3 class="section-title">参考小说设定</h3>
@@ -622,10 +634,15 @@ import { prepareStoryCreation, suggestStoryCreationTitles } from '@/services/sto
 import type { CreateWizardForm } from '@/types/novel'
 import InspirationChat from '@/components/InspirationChat.vue'
 import { findQuickNote } from '@/services/quickNotes'
+import { followRhythm } from '@/v3/breakdown/structureHandoff'
 import CreationModePicker from '@/v3/create/CreationModePicker.vue'
+import QuickOutlinePreview from './QuickOutlinePreview.vue'
+import { previewQuickOutline, type QuickOutline } from '@/services/quickOutline'
+import { prepareQuickStory } from '@/services/quickStoryCreation'
 import CreationOutlineInput from '@/components/CreationOutlineInput.vue'
 import { creationSetupLabels, type CreationSetupMethod, type CreationOutlineInput as OutlineInput, type CreationEntryInput } from '@/types/creationEntry'
 import { assertCreationEntryInput, creationOutlineInputSignature } from '@/services/creationEntryInput'
+import { wordTargetText } from '@/utils/format'
 import type { InspirationMessage, InspirationSettingsDraft } from '@/services/inspiration'
 import type { TitleSuggestion } from '@/services/titleSuggestions'
 
@@ -647,7 +664,8 @@ const previewData = ref<Record<string, any> | null>(null)
 const choosingCreationOptions = ref(true)
 const setupMethod = ref<CreationSetupMethod | null>(null)
 // 从灵感速记进来：预选灵感对话，新开一个会话并把速记内容带进输入框。
-const quickNoteIdea = findQuickNote(knowledgeStore.knowledgeBases, String(useRoute().query.quickNote || ''))?.content || ''
+const { quickNote, rhythm } = useRoute().query
+const quickNoteIdea = findQuickNote(knowledgeStore.knowledgeBases, String(quickNote || ''))?.content || ''
 if (quickNoteIdea) setupMethod.value = 'inspiration'
 const outlineInput = ref<OutlineInput>(), savedOutlineInput = ref<OutlineInput>(), outlineReading = ref(false)
 const outlineSaved = computed(() => !!savedOutlineInput.value && creationOutlineInputSignature(outlineInput.value) === creationOutlineInputSignature(savedOutlineInput.value))
@@ -700,12 +718,21 @@ function startCreation() {
   }
   previousCreationState.value = null
 }
-function saveOutlineInput(value: OutlineInput) {
+const quickOpen = ref(false), quickPreview = ref<QuickOutline>()
+function saveOutlineInput(value: OutlineInput, quick = false) {
   const changed = creationOutlineInputSignature(savedOutlineInput.value) !== creationOutlineInputSignature(value)
   savedOutlineInput.value = JSON.parse(JSON.stringify(value))
   if (changed) {
     resetTitleOptions()
-    void loadTitleOptions(true)
+    quickPreview.value = undefined
+  }
+  if (quick) {
+    try {
+      quickPreview.value ||= previewQuickOutline(value.text, form.workingTitle)
+      quickOpen.value = true
+    } catch (cause) {
+      message.error(errorText(cause, '大纲预览失败'))
+    }
   }
 }
 
@@ -721,7 +748,7 @@ function resetInspirationMeta() {
 function updateInspirationDraft(settings: InspirationSettingsDraft) {
   if (!showInspiration.value || creating.value) return
   const { workingTitle, storyTimeOrigin, openingTimeSuggestion, titleSuggestions: _titleSuggestions, ...draft } = settings
-  Object.assign(form, draft, { workingTitle: titleEdited.value ? form.workingTitle : workingTitle || '', writingMode: form.writingMode,
+  Object.assign(form, draft, { format: draft.format, workingTitle: titleEdited.value ? form.workingTitle : workingTitle || '', writingMode: form.writingMode,
     knowledgeEnabled: form.knowledgeEnabled, knowledgeBaseIds: form.knowledgeBaseIds })
   if (!originEdited.value) {
     storyOriginDay.value = storyTimeOrigin?.day ?? null
@@ -744,11 +771,11 @@ function resetTitleOptions() {
   titleBusy.value = false
 }
 
-async function loadTitleOptions(automatic = false) {
+async function loadTitleOptions() {
   if (titleBusy.value) return
   const model = configStore.getModelForTask('chat') || configStore.getModelForTask('outline')
   if (!model?.apiKey.trim()) {
-    if (!automatic) titleError.value = '请先在设置中配置对话或大纲模型。'
+    titleError.value = '请先在设置中配置对话或大纲模型。'
     return
   }
   const request = new AbortController()
@@ -963,6 +990,7 @@ const originEdited = ref(false)
 const titleEdited = ref(false)
 function setWorkingTitle(value: string) {
   form.workingTitle = value
+  if (quickPreview.value) quickPreview.value.fields.title = value
   titleEdited.value = true
 }
 const form = reactive<CreateWizardForm>({
@@ -973,8 +1001,8 @@ const form = reactive<CreateWizardForm>({
   genre: '',
   subGenre: '',
   tags: [],
-  targetWordCountMin: 80,
-  targetWordCountMax: 120,
+  targetWordCountMin: 0,
+  targetWordCountMax: 0,
   writingStyle: novelStore.defaultWritingStyle(),
   settings: novelStore.defaultSettings(),
 })
@@ -991,6 +1019,9 @@ const selectedGenre = computed(() =>
 )
 const currentStyleSummary = computed(() => styleDimensions.map(dimension => dimension.options.find(option => option.value === (form.writingStyle as unknown as Record<string, string>)[dimension.key])?.label).filter(Boolean).slice(0, 4).join('、'))
 
+// 字数可以都不填；输入框会把范围收在 1–999，只剩「填了最小值、没填最大值」要提醒。
+const wordTargetValid = computed(() => form.targetWordCountMin <= form.targetWordCountMax)
+
 /** 「下一步」不可用的原因（自选设定）；能继续时为空。 */
 const proceedIssue = computed(() => {
   if (setupMethod.value !== 'custom' || canProceed.value) return ''
@@ -998,9 +1029,7 @@ const proceedIssue = computed(() => {
   const ask = currentStep.value > 0 ? '请在第一步' : '请'
   if (!genre) return ask + '选择小说大类'
   if (!genre.children.some(item => item.value === form.subGenre)) return `${ask}选择「${genre.label}」的子类`
-  if (!(form.targetWordCountMin >= 1 && form.targetWordCountMax >= form.targetWordCountMin && form.targetWordCountMax <= 999)) {
-    return ask + '把目标字数填在 1–999 万字之间，最小值不大于最大值'
-  }
+  if (!wordTargetValid.value) return ask + '补上目标字数的最大值，或者两项都清空'
   return '起始故事日需在 0 到 1 亿之间，不确定可以清空'
 })
 
@@ -1014,7 +1043,7 @@ const canProceed = computed(() => {
   if (setupMethod.value === 'outline') return outlineSaved.value && !outlineReading.value
   if (setupMethod.value === 'inspiration') return inspirationHistory.value.some(item => item.role === 'user' && item.content.trim())
   return Boolean(genre?.children.some(item => item.value === form.subGenre))
-    && form.targetWordCountMin >= 1 && form.targetWordCountMax >= form.targetWordCountMin && form.targetWordCountMax <= 999
+    && wordTargetValid.value
 })
 
 // 选择大类
@@ -1295,7 +1324,7 @@ function handleBack() {
 }
 
 // 创建小说
-async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
+async function handleCreate(inspirationTitles?: TitleSuggestion[], quick?: QuickOutline) {
   if ((!showSettings.value && !showEntry.value && !showInspiration.value) || !setupMethod.value || (!createdNovelId.value && !canProceed.value) || creating.value) return
   creating.value = true
   try {
@@ -1308,9 +1337,10 @@ async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
         } : {}),
         ...(setupMethod.value === 'outline' ? { outline: savedOutlineInput.value } : {}) }
       assertCreationEntryInput(input)
-      const prepared = prepareStoryCreation({ ...form, creationInput: input,
-        storyTimeOrigin: { day: storyOriginDay.value ?? undefined, label: storyOriginLabel.value.trim() } },
-        setupMethod.value === 'inspiration' ? inspirationHistory.value : [], setupMethod.value, now, creationId)
+      const captured = { ...form, creationInput: input,
+        storyTimeOrigin: { day: storyOriginDay.value ?? undefined, label: storyOriginLabel.value.trim() } }
+      const prepared = quick ? prepareQuickStory(captured, quick, now, creationId)
+        : prepareStoryCreation(captured, setupMethod.value === 'inspiration' ? inspirationHistory.value : [], setupMethod.value, now, creationId)
       await reconstructionWorkspaceStore.persistInitialCreation(prepared.novel, prepared.workspace)
       try { useOnboardingStore().recordAchievement('first_book_created') } catch { /* ignore */ }
       // Commit identity before publishing or navigating: a retry must reuse this saved novel.
@@ -1319,14 +1349,19 @@ async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
       if (setupMethod.value === 'inspiration' && activeInspirationSessionId.value) {
         try { localStorage.setItem(LAST_CREATED_INSPIRATION_SESSION_KEY, activeInspirationSessionId.value) } catch { /* ignore storage restrictions */ }
       }
-      message.success('小说已创建，请检查并确认作品契约')
+      message.success(quick ? '已按原纲创建作品' : '小说已创建，请检查并确认作品契约')
+      if (rhythm) {
+        try { await followRhythm(String(rhythm), prepared.novel.id) }
+        catch (error) { message.warning('节奏参考没有带到新书：' + errorText(error, '保存失败') + '可以在拆书页重新带到逐章细纲。') }
+      }
     }
     if (committedCreation) {
       novelStore.publishCreatedNovel(committedCreation.novel)
       reconstructionWorkspaceStore.publishCreatedWorkspace(committedCreation.novel.id, committedCreation.workspace)
       void knowledgeStore.flushPendingSaves()
     }
-    const failure = await router.push('/generate/' + createdNovelId.value)
+    const first = committedCreation?.novel.chapters[0]
+    const failure = await router.push(first ? '/write/' + createdNovelId.value + '/' + first.id : '/generate/' + createdNovelId.value)
     if (failure) throw new Error('页面未能打开，请点击“打开已创建的作品”重试。')
   } catch (error) {
     const detail = errorText(error, '操作失败')
@@ -1765,6 +1800,6 @@ async function handleCreate(inspirationTitles?: TitleSuggestion[]) {
   border-top: 1px solid var(--line-2);
   backdrop-filter: blur(12px);
   transition: background-color 0.25s ease; border-color: var(--line); background: var(--panel); }
-@media (max-width: 1100px) {.wizard-body { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1100px) {.wizard-body { grid-template-columns: minmax(0, 1fr); } .wizard-overview { grid-column: 1; grid-row: auto; position: static; } }
 
 </style>

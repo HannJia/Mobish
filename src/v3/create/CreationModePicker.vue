@@ -16,14 +16,17 @@
     <fieldset class="choice-group origin-choice" data-guide="create.origin">
       <legend>作品创建起点</legend>
       <div class="choice-grid">
-        <label v-for="option in setupOptions" :key="option.value" class="mode-option"
-          :class="{ selected: isSelected(option.value) }">
-          <input type="radio" name="creation-setup-method" :value="option.value"
-            :checked="isSelected(option.value)" :disabled="disabled"
-            @change="choose(option.value)" />
-          <span class="mode-icon" aria-hidden="true"><V3Icon :name="option.icon" size="l" /></span>
-          <span><strong>{{ option.label }}</strong><small>{{ option.description }}</small></span>
-        </label>
+        <div v-for="option in setupOptions" :key="option.value" class="origin-card">
+          <label class="mode-option" :class="{ selected: isSelected(option.value) }">
+            <input type="radio" name="creation-setup-method" :value="option.value"
+              :checked="isSelected(option.value)" :disabled="disabled"
+              @change="choose(option.value)" />
+            <span class="mode-icon" aria-hidden="true"><V3Icon :name="option.icon" size="l" /></span>
+            <span><strong>{{ option.label }}</strong><small>{{ option.description }}</small></span>
+          </label>
+          <button v-if="option.value === 'outline'" type="button" class="m-btn sm outline-start"
+            :disabled="disabled || !writingMode" @click="choose('outline'); emit('start')">直接导入或粘贴</button>
+        </div>
       </div>
     </fieldset>
     <div class="choice-actions">
@@ -69,7 +72,7 @@ const writingOptions = [
 ]
 const setupOptions = [
   { value: 'inspiration' as const, label: '灵感对话 · 输入你的想法', icon: 'bulb' as const, description: '写下一个想法即可开始契约，也可继续已有灵感讨论。' },
-  { value: 'outline' as const, label: '已有大纲文件 / 粘贴', icon: 'sliders' as const, description: '本地读取 TXT、Markdown、DOCX，预览编辑并保存为候选。' },
+  { value: 'outline' as const, label: '已有大纲文件 / 粘贴', icon: 'sliders' as const, description: '导入 TXT、Markdown、DOCX 或粘贴大纲，按原纲快速创书。' },
   { value: 'import' as const, label: '导入已有作品续写', icon: 'file' as const, description: '导入自己写了一半的小说（TXT、Markdown、DOCX、EPUB、PDF、HTML），自动分章后接着写下一章。' },
   { value: 'blank' as const, label: '空白模板', icon: 'edit' as const, description: '无需模型或预设题材，从空白作品契约手工设计。' },
   { value: 'custom' as const, label: '自选设定', icon: 'sliders' as const, description: '保留详细类型、人物、世界和风格设置，再确认作品契约。' },
@@ -107,9 +110,12 @@ const setupOptions = [
 .origin-choice .mode-icon { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; background: var(--panel-2); color: var(--ink-2); }
 .origin-choice .mode-icon :deep(svg) { width: 22px; height: 22px; }
 .origin-choice strong { color: var(--ink); font: 600 17px/1.5 var(--f-serif); }.mode-option small { margin-top: 6px; display: block; color: var(--ink-3); font-size: 12px; line-height: 1.7; }
-.origin-choice .mode-option:last-child { grid-column: 1 / -1; grid-template-columns: 30px minmax(0, 1fr); padding: 12px 18px; align-items: center; gap: 12px; }
-.origin-choice .mode-option:last-child .mode-icon { width: 30px; height: 30px; }.origin-choice .mode-option:last-child > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
-.origin-choice .mode-option:last-child strong { font-size: 14px; }.origin-choice .mode-option:last-child small { margin: 0; }
+.origin-card { position: relative; display: grid; min-width: 0; }
+.outline-start { position: absolute; top: 24px; right: 48px; }
+.origin-card:last-child { grid-column: 1 / -1; }
+.origin-card:last-child .mode-option { grid-template-columns: 30px minmax(0, 1fr); padding: 12px 18px; align-items: center; gap: 12px; }
+.origin-card:last-child .mode-icon { width: 30px; height: 30px; }.origin-card:last-child .mode-option > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
+.origin-card:last-child strong { font-size: 14px; }.origin-card:last-child small { margin: 0; }
 .choice-number { display: none; }.writing-choice { order: 3; margin-top: 22px; }.writing-choice legend { margin-bottom: 8px; font: 600 12px var(--f-ui); color: var(--ink-3); }
 .writing-choice .choice-grid { gap: 10px; }.writing-choice .mode-option { grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 10px 14px; }
 .writing-choice .mode-icon { display: none; }.writing-choice strong { font-size: 12px; }.writing-choice small { margin-top: 3px; font-size: 12px; }
@@ -117,7 +123,10 @@ const setupOptions = [
 #start-creation-btn { height: 34px; padding: 0 14px; border: 1px solid var(--ink); border-radius: 6px; background: var(--ink); color: var(--paper); font: 13px var(--f-ui); }
 @media (max-width: 1100px) {.origin-choice .choice-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
 @media (max-width: 1100px) {.origin-choice .mode-option { grid-template-columns: 44px minmax(0, 1fr); padding: 18px 22px; gap: 16px; } }
-@media (max-width: 1100px) {.origin-choice .mode-option:last-child { grid-template-columns: 30px minmax(0, 1fr); } }
+@media (max-width: 1100px) {
+  .origin-card:has(.outline-start) .mode-option { padding-bottom: 58px; }
+  .outline-start { top: auto; right: auto; bottom: 16px; left: 82px; }
+}
 @media (max-width: 700px) {.writing-choice .choice-grid { grid-template-columns: minmax(0, 1fr); } }
 
 </style>

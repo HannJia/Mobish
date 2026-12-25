@@ -14,6 +14,7 @@ import { getCurrentChapterSummary } from './derivedSources'
 import { customFieldLines, isCharacterFieldVisible } from './characterFields'
 import { contractContent } from './storyContract'
 import { sha256 } from './cloudSyncModel'
+import { wordTargetText } from '@/utils/format'
 
 export interface AgentCharacterProposal { name: string; gender?: '男' | '女'; identity?: string; personality?: string; description?: string; evidence?: string }
 export interface AgentEventProposal { title: string; type: '主线' | '支线' | '伏笔' | '转折' | '战斗' | '其他'; description: string; characters?: string[]; evidence?: string }
@@ -110,7 +111,7 @@ async function workOverview(call: AgentToolCall, deps: AgentToolDeps): Promise<A
     title: novel.title,
     genre: [novel.genreLabel, novel.subGenreLabel].filter(Boolean).join(' / '),
     tags: novel.tags,
-    target_words: `${novel.targetWordCountMin}–${novel.targetWordCountMax} 万字`,
+    target_words: wordTargetText(novel.targetWordCountMin, novel.targetWordCountMax, '万字') || undefined,
     synopsis: novel.synopsis,
     writing_style: novel.writingStyle,
     contract: draft?.contract ? contractContent(draft.contract) : undefined,

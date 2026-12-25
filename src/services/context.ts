@@ -610,6 +610,7 @@ export function buildReviewContext(
   return {
     // 保密设定单独放在设定栏末尾：大纲栏会按预算截断，不能指望它带到。
     settings: [limitText(JSON.stringify(settings), 1200), formatSecretSettingsContext(novel, currentChapter.chapterIndex + 1)].filter(Boolean).join('\n\n'),
+    // 已存的审校按这份资料算标识，写法不能变；发给模型的文字说明见 projectChapterReview 的 styleText。
     style: limitText(JSON.stringify(novel.writingStyle), 500),
     characters: limitText(characters, budget.characters),
     outline: limitText(writingContext.outlineContext, budget.outline + budget.volume),

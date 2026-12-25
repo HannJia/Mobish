@@ -130,6 +130,26 @@ describe('独立联网搜索服务设置', () => {
     expect(store.webSearchService).toMatchObject({ provider: 'bocha', count: 10, freeFallback: true })
   })
 
+  it('模型等待时间在本机重开、恢复云端配置后保持独立', async () => {
+    browser()
+    const store = useConfigStore()
+    const timeouts = { first: 520, idle: 260, total: 1200 }
+    store.updateEmbeddingConfig({ timeoutSeconds: 340 })
+    store.addModel({ name: '测试', baseUrl: 'https://example.test', apiKey: 'k', modelName: 'demo',
+      temperature: 0.7, topP: 1, maxTokens: 4096, timeouts })
+    await store.saveConfig()
+    const { settings } = splitConfig(store.exportConfig(), 'fanqie')
+    expect(settings.models[0]).not.toHaveProperty('timeouts')
+    expect(settings.embedding).not.toHaveProperty('timeoutSeconds')
+    setActivePinia(createPinia())
+    const reopened = useConfigStore()
+    await reopened.loadConfig()
+    expect(reopened.models[0].timeouts).toEqual(timeouts)
+    await reopened.importConfig({ models: [{ ...settings.models[0], apiKey: 'k' }], assignments: {}, embedding: settings.embedding }, () => true)
+    expect(reopened.embedding.timeoutSeconds).toBe(340)
+    expect(reopened.models[0].timeouts).toEqual(timeouts)
+  })
+
   it('云端配置不带本机联网方式和搜索服务，旧版本能读', async () => {
     browser()
     const store = useConfigStore()

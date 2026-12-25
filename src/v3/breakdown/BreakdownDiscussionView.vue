@@ -29,7 +29,7 @@ const knowledge = useKnowledgeStore()
 const breakdown = useBookBreakdownStore()
 const ready = ref(false)
 const error = ref('')
-const form = ref<CreateWizardForm>({ genre: '', subGenre: '', tags: [], targetWordCountMin: 80, targetWordCountMax: 120,
+const form = ref<CreateWizardForm>({ genre: '', subGenre: '', tags: [], targetWordCountMin: 0, targetWordCountMax: 0,
   settings: novels.defaultSettings(), writingStyle: novels.defaultWritingStyle(), writingMode: 'manual' })
 const receipt = computed(() => breakdown.jobs.flatMap(job => job.handoffs.map(handoff => ({ job, handoff })))
   .find(item => item.handoff.id === route.query.from && item.handoff.destinationId === route.params.sessionId))

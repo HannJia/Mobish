@@ -34,6 +34,13 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+const reply = (content: string) => new Response([
+  'data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] }),
+  'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+  'data: [DONE]',
+  '',
+].join('\n\n'), { headers: { 'Content-Type': 'text/event-stream' } })
+
 it('runs the batch button through real review requests and SQL commits, restores reports and detects edited sources', async () => {
   const requests: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -42,13 +49,7 @@ it('runs the batch button through real review requests and SQL commits, restores
     const payload = JSON.parse(String(init?.body))
     expect(payload.stream).toBe(true)
     requests.push(payload.messages[1].content)
-    const body = [
-      'data: ' + JSON.stringify({ choices: [{ delta: { content: report }, finish_reason: null }] }),
-      'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
-      'data: [DONE]',
-      '',
-    ].join('\n\n')
-    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+    return reply(report)
   }))
   useConfigStore().addModel({ name: '离线审校替身', baseUrl: endpoint, apiKey: '', modelName: 'synthetic-review',
     maxTokens: 4096, temperature: 0, topP: 1, contextWindow: 32000 })
@@ -72,6 +73,9 @@ it('runs the batch button through real review requests and SQL commits, restores
   const batch = wrapper!.findAll('button').find(button => button.text() === '批量审校 2 章')!
   expect(batch.attributes('disabled')).toBeUndefined()
   await batch.trigger('click')
+  expect(requests).toHaveLength(0)
+  expect(wrapper!.get('[role="dialog"]').text()).toContain('预计调用 2 次')
+  await wrapper!.findAll('button').find(button => button.text() === '开始审校')!.trigger('click')
   await vi.waitFor(() => {
     expect(wrapper!.find('.batch-error').exists()).toBe(false)
     expect(workspace.getChapterReviews(created.id)).toHaveLength(2)

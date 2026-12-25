@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AUTONOMOUS_IDLE_TIMEOUT_MS, buildAutonomousChapterReview, extractAutonomousChapterCandidates } from './reconstructionAutonomousReview'
+import { buildAutonomousChapterReview, extractAutonomousChapterCandidates } from './reconstructionAutonomousReview'
 import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates } from './reconstructionCandidates'
 import { callAI } from './ai'
 import type { Chapter, Novel } from '@/types/novel'
@@ -67,10 +67,10 @@ describe('autonomous structured review', () => {
     expect(vi.mocked(callAI).mock.calls[0][0].requestLifecycle).toBe(lifecycle)
   })
 
-  it('streams candidate extraction with an output idle timeout instead of the 300 second total limit', async () => {
+  it('streams candidate extraction using the selected model and streaming deadlines', async () => {
     vi.mocked(callAI).mockResolvedValue({ content: JSON.stringify({ events: [], characters: [], knowledgeChanges: [], relationshipChanges: [] }), finishReason: 'stop' } as never)
     await extractAutonomousChapterCandidates({ novel, chapter, model })
-    expect(vi.mocked(callAI).mock.calls[0][0]).toMatchObject({ stream: true, idleTimeoutMs: AUTONOMOUS_IDLE_TIMEOUT_MS })
+    expect(vi.mocked(callAI).mock.calls[0][0]).toMatchObject({ stream: true, model, onChunk: expect.any(Function) })
   })
 
   it.each(['not json', '{"events":[]}', '{"events":[],"characters":[]}', '{"events":[],"characters":[],"knowledgeChanges":{},"relationshipChanges":[]}'])('reports malformed extraction as a failure: %s', async content => {

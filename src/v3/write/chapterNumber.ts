@@ -41,3 +41,9 @@ export function chapterLabel(chapterIndex: number, title = ''): string {
   const name = chapterTitleForDisplay(title, chapterIndex, '')
   return `第${chapterIndex + 1}章${name ? ' ' + name : ''}`
 }
+
+/** 「第 3、4 章」。章数多时只列前几章，再写总数。 */
+export function chapterNumbers(chapters: Array<{ chapterIndex: number }>, limit = 8): string {
+  const shown = chapters.slice(0, limit).map(chapter => chapter.chapterIndex + 1).join('、')
+  return chapters.length > limit ? `第 ${shown} 等 ${chapters.length} 章` : `第 ${shown} 章`
+}

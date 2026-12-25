@@ -2,7 +2,7 @@
   <Teleport defer to="#v3-crumb"><router-link class="crumb-link" to="/">书架</router-link><span class="crumb-sep">/</span><span class="crumb-b">审校中心</span></Teleport>
   <Teleport defer to="#v3-tools">
     <button v-if="batchBusy" class="m-btn sm" type="button" :disabled="batchStopping" title="当前这一章审完前就会中止，已完成的章节保留" @click="stopBatchReview">{{ batchStopping ? '正在停止…' : `停止审校 ${batchIndex}/${batchTotal}` }}</button>
-    <button v-else class="m-btn sm" type="button" :disabled="!reviewModel || !allTargets.length" :title="reviewModel ? '' : '尚未配置审校模型'" @click="runBatchReview(allTargets)">{{ allTargets.length ? `批量审校 ${allTargets.length} 章` : '批量审校' }}</button>
+    <button v-else class="m-btn sm" type="button" :disabled="!reviewModel || !allTargets.length" :title="reviewModel ? '' : '尚未配置审校模型'" @click="planBatch(allTargets)">{{ allTargets.length ? `批量审校 ${allTargets.length} 章` : '批量审校' }}</button>
   </Teleport>
   <Teleport defer to="#v3-status"><span class="status-it">{{ snapshot.totals.reviewed }}/{{ snapshot.totals.chapters }} 章已审校</span><span class="status-it">{{ snapshot.totals.blockers }} 条阻塞</span><span class="status-it">{{ snapshot.totals.pendingDecisions }} 项待处理</span></Teleport>
 
@@ -38,20 +38,34 @@
           <b>{{ staleRows.length }} 章审校已失效</b>
           <p>{{ staleChapterText }}曾经审校过，之后正文、审校依据或剧情设定发生了变化（{{ staleReasons }}）。重新审校后才恢复有效。<template v-if="lockedStale">另有 {{ lockedStale }} 章已锁定，需先解锁。</template></p>
         </div>
-        <button class="m-btn" type="button" :disabled="batchBusy || !reviewModel || !staleTargets.length" :title="reviewModel ? '' : '尚未配置审校模型'" @click="runBatchReview(staleTargets)">批量重审 {{ staleTargets.length }} 章</button>
+        <button class="m-btn" type="button" :disabled="batchBusy || !reviewModel || !staleTargets.length" :title="reviewModel ? '' : '尚未配置审校模型'" @click="planBatch(staleTargets)">批量重审 {{ staleTargets.length }} 章</button>
       </section>
       <p v-if="batchError" class="batch-error" role="alert">{{ batchError }}</p>
+      <p v-else-if="batchBusy" class="batch-note" role="status">正在审校，已到第 {{ batchIndex }}/{{ batchTotal }} 章。离开审校中心会停止，正在进行的这次请求下次要重新发。</p>
+      <p v-else-if="batch && !batch.finished && allTargets.length" class="batch-note" role="status">上一轮批量审校没有做完，现在没有在运行。已用 {{ batch.calls }} 次 · {{ batch.tokens.toLocaleString() }} Token，审完的章节都已保存。点「批量审校」接着审，用量继续累计。</p>
 
+      <RunRecordDetails v-if="reviewRun.steps.length" :record="reviewRun" />
       <h2 class="h-sec queue-title">待处理问题</h2>
-      <div v-if="snapshot.queue.length" class="qwrap">
+      <div v-if="snapshot.queue.length" class="queue-tools">
+        <button v-for="order in queueOrders" :key="order.value" type="button" class="m-chip" :class="{ on: queueOrder === order.value }" :aria-pressed="queueOrder === order.value" @click="queueOrder = order.value">{{ order.label }}</button>
+        <label class="m-check"><input v-model="blockingOnly" type="checkbox">只看阻塞定稿</label>
+      </div>
+      <p v-if="snapshot.queue.length && !queue.length" class="empty-card">没有阻塞定稿的问题。</p>
+      <div v-else-if="queue.length" class="qwrap">
         <table class="qtable">
           <thead><tr><th>级别</th><th>章</th><th>类型</th><th>问题</th><th /></tr></thead>
           <tbody>
-            <tr v-for="item in snapshot.queue" :key="item.id">
+            <tr v-for="item in queue" :key="item.id">
               <td><span class="m-tag" :class="levelTag[item.level].tone">{{ levelTag[item.level].label }}</span></td>
               <td class="num"><button type="button" class="chapter-link" :aria-label="'打开第' + (item.chapterIndex + 1) + '章'" @click="openChapter(item.chapterId)">{{ item.chapterIndex + 1 }}</button></td>
               <td>{{ item.category }}</td>
-              <td><strong>{{ item.title }}</strong><small v-if="item.detail">{{ item.detail }}</small></td>
+              <td>
+                <strong>{{ item.title }}</strong>
+                <span v-if="item.repeats > 1" class="m-tag dai">{{ item.repeats }} 章同类问题</span>
+                <span v-if="item.deferred" class="m-tag line">已延后</span>
+                <small v-if="item.detail">{{ item.detail }}</small>
+                <small v-if="item.quote">原文：“{{ item.quote }}”</small>
+              </td>
               <td class="act">
                 <button v-if="item.kind === 'review'" class="m-btn sm" type="button" :disabled="batchBusy || taskStatus[item.chapterId] === 'running' || !reviewModel" :title="reviewModel ? '' : '尚未配置审校模型'" @click="reviewOne(item.chapterId)">{{ reviewLabel(item.chapterId) }}</button>
                 <button v-else class="m-btn sm" type="button" @click="openQueueItem(item)">处理</button>
@@ -70,9 +84,27 @@
       <div class="author-stats"><span>采纳修改 <b class="num">{{ authorProcessing.accepted }}</b></span><span>有意设计 <b class="num">{{ authorProcessing.intentional }}</b></span><span>延后 <b class="num">{{ authorProcessing.deferred }}</b></span><span>驳回误报 <b class="num">{{ authorProcessing.rejected }}</b></span></div>
     </aside>
   </div>
+
+  <V3Modal :show="!!batchPlan" size="small" :title="batchPlan ? `批量审校 ${batchPlan.ids.length} 章` : ''" @update:show="batchPlan = undefined">
+    <div v-if="batchPlan" class="batch-plan">
+      <p>预计调用 {{ batchPlan.calls }} 次，最多预留约 {{ batchPlan.tokens.toLocaleString() }} Token。已审完的章节和分段不会重复请求。</p>
+      <p v-if="batchPlan.used" class="m-muted">上一轮没有做完，已用 {{ batchPlan.used.calls }} 次 · {{ batchPlan.used.tokens.toLocaleString() }} Token，这次接着累计。</p>
+      <div class="m-form-grid">
+        <V3Field label="累计调用上限"><V3Number v-model:value="batchCalls" :min="1" :precision="0" /></V3Field>
+        <V3Field label="累计 Token 上限"><V3Number v-model:value="batchTokens" :min="1" :precision="0" /></V3Field>
+      </div>
+      <p class="m-muted">到达上限会自动暂停，提高上限后可以继续。</p>
+    </div>
+    <template #footer>
+      <button type="button" class="m-btn" @click="batchPlan = undefined">取消</button>
+      <button type="button" class="m-btn pri" @click="startBatch">{{ batchPlan?.used ? '继续审校' : '开始审校' }}</button>
+    </template>
+  </V3Modal>
 </template>
 
 <script setup lang="ts">
+import { reviewStep, runAdvice, withRetryMargin, type RunRecord } from '@/services/runRecord'
+import RunRecordDetails from '../components/RunRecordDetails.vue'
 import { errorText } from '@/services/userFacingError'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -83,8 +115,14 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { buildReviewContextVersion } from '@/services/reconstructionReviewVersion'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import { requestCoveredContentReview } from '@/services/chapterReview'
+import { estimateReviewBatch, loadReviewBatch, reviewBatchLifecycle, saveReviewBatch, type ReviewBatch } from '@/services/reviewBatch'
+import type { AiRequestLifecycle } from '@/services/ai'
 import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import V3Icon from '../components/V3Icon.vue'
+import V3Modal from '../components/V3Modal.vue'
+import V3Field from '../components/form/V3Field.vue'
+import V3Number from '../components/form/V3Number.vue'
+import { chapterNumbers } from '../write/chapterNumber'
 import AdjacentChapterReview from '../review/AdjacentChapterReview.vue'
 import { deriveReviewCenter, type ReviewCenterRow, type ReviewCenterSnapshot, type ReviewHeat, type ReviewQueueItem, type ReviewQueueLevel } from '../selectors/reviewCenter'
 
@@ -106,6 +144,23 @@ const snapshot = computed<ReviewCenterSnapshot>(() => {
 })
 const rows = computed(() => snapshot.value.rows)
 
+const queueOrders = [{ value: 'level', label: '严重的在前' }, { value: 'repeats', label: '反复出现的在前' }, { value: 'chapter', label: '按章节' }] as const
+const queueOrder = ref<typeof queueOrders[number]['value']>('level'), blockingOnly = ref(false)
+const queue = computed(() => {
+  // 快照已按严重程度排好；其余排序是稳定排序，同值保持严重的在前。
+  const items = snapshot.value.queue.filter(item => !blockingOnly.value || item.level === 'blocker')
+  if (queueOrder.value === 'repeats') items.sort((left, right) => right.repeats - left.repeats)
+  if (queueOrder.value === 'chapter') items.sort((left, right) => left.chapterIndex - right.chapterIndex)
+  return items
+})
+const batch = ref<ReviewBatch>()
+const reviewRun = computed<RunRecord>(() => {
+  const steps = rows.value.filter(r => r.chapter.content.trim() && !r.workflow.locked)
+    .map(r => reviewStep(r.chapter, r.workflow.reviewCurrent))
+  const { calls, callLimit, tokens, tokenLimit } = batch.value ?? {}
+  return { kind: '批量审校', id: novelId.value, steps, calls, callLimit, tokens, tokenLimit, checkpoint: (steps.find(s => s.status === 'failed') ?? steps.find(s => s.status !== 'done'))?.id,
+    advice: runAdvice(batchError.value) }
+})
 const heatLabel: Record<ReviewHeat, string> = { idea: '构思', outlined: '章纲', drafting: '待审校', reviewing: '审校中', revision: '待修订', ready: '可定稿', stale: '审校失效', final: '定稿' }
 const heatOrder: ReviewHeat[] = ['final', 'ready', 'revision', 'stale', 'reviewing', 'drafting', 'outlined', 'idea']
 const levelTag: Record<ReviewQueueLevel, { tone: string; label: string }> = {
@@ -174,12 +229,9 @@ function cellTitle(row: ReviewCenterRow) {
 const staleRows = computed(() => rows.value.filter(row => row.reviewStale))
 const staleTargets = computed(() => staleRows.value.filter(row => !row.workflow.locked))
 const lockedStale = computed(() => staleRows.value.length - staleTargets.value.length)
-// 需要（重新）审校：从未审校，或审核已失效；已定稿且审核仍有效的章、已有当前审校结果的章不重复请求模型。
-const allTargets = computed(() => rows.value.filter(row => row.chapter.content.trim() && !row.workflow.locked && (row.status === 'needs_review' || row.reviewStale)))
-const staleChapterText = computed(() => {
-  const numbers = staleRows.value.map(row => row.chapter.chapterIndex + 1)
-  return numbers.length > 8 ? `第 ${numbers.slice(0, 8).join('、')} 等 ${numbers.length} 章` : `第 ${numbers.join('、')} 章`
-})
+// 需要（重新）审校：从未审校、上次中断没审完，或审核已失效；已定稿且审核仍有效的章、已有当前审校结果的章不重复请求模型。
+const allTargets = computed(() => rows.value.filter(row => row.chapter.content.trim() && !row.workflow.locked && (row.status === 'needs_review' || row.status === 'reviewing' || row.reviewStale)))
+const staleChapterText = computed(() => chapterNumbers(staleRows.value.map(row => row.chapter)))
 const staleReasons = computed(() => {
   const counts = new Map<string, number>()
   for (const row of staleRows.value) {
@@ -192,7 +244,7 @@ function reviewLabel(chapterId: string) { return taskStatus[chapterId] === 'runn
 
 async function hydrate() {
   loading.value = true; loadError.value = ''
-  try { if (!novelId.value) throw new Error('审校中心缺少作品编号。'); await workspace.hydrateFromPersistence(novelId.value) }
+  try { if (!novelId.value) throw new Error('审校中心缺少作品编号。'); await workspace.hydrateFromPersistence(novelId.value); batch.value = loadReviewBatch(novelId.value) }
   catch (error) { loadError.value = errorText(error, String(error)) }
   finally { loading.value = false }
 }
@@ -204,9 +256,9 @@ function openQueueItem(item: ReviewQueueItem) {
   router.push({ path: `/write/${novelId.value}/${item.chapterId}`, query })
 }
 
-async function reviewOne(chapterId: string, signal?: AbortSignal) {
+async function reviewOne(chapterId: string, signal?: AbortSignal, requestLifecycle?: AiRequestLifecycle) {
   const currentNovel = novelStore.getNovel(novelId.value), currentChapter = currentNovel?.chapters.find(chapter => chapter.id === chapterId), model = reviewModel.value
-  if (!currentNovel || !currentChapter || !model || !currentChapter.content.trim()) return
+  if (!currentNovel || !currentChapter || !model || !currentChapter.content.trim() || currentChapter.status === 'locked') return
   taskStatus[chapterId] = 'running'; batchError.value = ''
   try {
     const source = currentChapter.content
@@ -214,10 +266,10 @@ async function reviewOne(chapterId: string, signal?: AbortSignal) {
     const signature = input.signature
     const ensureCurrent = () => {
       const latestNovel = novelStore.getNovel(currentNovel.id), latestChapter = latestNovel?.chapters.find(chapter => chapter.id === chapterId)
-      if (!latestNovel || !latestChapter || latestChapter.content !== source || buildChapterReviewInput(latestNovel, latestChapter, { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(latestNovel.id), canonMutations: workspace.getCanonMutations(latestNovel.id), storyMemories: workspace.getStoryMemories(latestNovel.id) }).signature !== signature) throw new Error('正文或审校依据已变化，未采用旧版本审校结果。')
+      if (!latestNovel || !latestChapter || latestChapter.status === 'locked' || latestChapter.content !== source || buildChapterReviewInput(latestNovel, latestChapter, { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(latestNovel.id), canonMutations: workspace.getCanonMutations(latestNovel.id), storyMemories: workspace.getStoryMemories(latestNovel.id) }).signature !== signature) throw new Error('正文或审校依据已变化，未采用旧版本审校结果。')
     }
     let coverage: StoredReviewCoverage | undefined
-    const reviewText = await requestCoveredContentReview({ source, chapterIndex: currentChapter.chapterIndex, novelId: currentNovel.id, model, buildContext: input.buildContext, ensureCurrent, checkpoint: currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: signature, signal,
+    const reviewText = await requestCoveredContentReview({ source, chapterIndex: currentChapter.chapterIndex, novelId: currentNovel.id, model, buildContext: input.buildContext, styleText: input.styleText, ensureCurrent, checkpoint: currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: signature, signal, requestLifecycle,
       onProgress: value => { coverage = { ...value, signature }; novelStore.updateChapter(currentNovel.id, chapterId, { contentReviewCoverage: coverage }) },
       onCheckpoint: async value => { ensureCurrent(); const next = { ...value, signature }; novelStore.updateChapter(currentNovel.id, chapterId, { contentReviewCoverage: next }); await novelStore.saveNovelNow(currentNovel.id); ensureCurrent() } })
     ensureCurrent()
@@ -230,23 +282,51 @@ async function reviewOne(chapterId: string, signal?: AbortSignal) {
   }
 }
 
+// 批量审校先看预计用量、定好上限再开始；上一轮没做完就接着累计，不从零重算。
+const batchPlan = ref<{ ids: string[]; calls: number; tokens: number; used?: ReviewBatch }>()
+const batchCalls = ref(1), batchTokens = ref(1)
+function planBatch(targets: ReviewCenterRow[]) {
+  const current = novel.value, model = reviewModel.value
+  if (batchBusy.value || !current || !model || !targets.length) return
+  const estimate = estimateReviewBatch(current, targets.map(row => ({ chapter: row.chapter, resumable: !!row.workflow.coverage })), model, config.getSkillPrompt('review', current.id),
+    { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(current.id), canonMutations: workspace.getCanonMutations(current.id), storyMemories: workspace.getStoryMemories(current.id) })
+  const saved = loadReviewBatch(current.id), used = saved && !saved.finished ? saved : undefined
+  batchCalls.value = Math.max(used?.callLimit ?? 0, (used?.calls ?? 0) + withRetryMargin(estimate.calls))
+  batchTokens.value = Math.max(used?.tokenLimit ?? 0, (used?.tokens ?? 0) + withRetryMargin(estimate.tokens))
+  // 先固定要审校的章节：逐章提交会改变快照，不能边审边重新计算范围。
+  batchPlan.value = { ids: targets.map(row => row.chapter.id), ...estimate, used }
+}
+function startBatch() {
+  const plan = batchPlan.value
+  if (!plan) return
+  batchPlan.value = undefined
+  batch.value = { calls: plan.used?.calls ?? 0, tokens: plan.used?.tokens ?? 0, callLimit: batchCalls.value, tokenLimit: batchTokens.value, finished: false }
+  saveReviewBatch(novelId.value, batch.value)
+  void runBatchReview(plan.ids)
+}
+
 let batchController: AbortController | undefined
 const batchStopping = ref(false)
-async function runBatchReview(targets: ReviewCenterRow[]) {
-  if (batchBusy.value || !reviewModel.value) return
-  // 先固定要审校的章节：逐章提交会改变快照，不能边审边重新计算范围。
-  const ids = targets.map(row => row.chapter.id)
-  if (!ids.length) { batchError.value = '当前没有需要审校的章节。'; return }
-  const controller = new AbortController()
+async function runBatchReview(ids: string[]) {
+  const controller = new AbortController(), id = novelId.value
+  const lifecycle = reviewBatchLifecycle(id, value => { batch.value = value })
   batchController = controller
   batchBusy.value = true; batchStopping.value = false; batchIndex.value = 0; batchTotal.value = ids.length; batchError.value = ''
   try {
-    for (const id of ids) {
+    for (const chapterId of ids) {
       if (controller.signal.aborted) break
       batchIndex.value++
-      await reviewOne(id, controller.signal)
+      await reviewOne(chapterId, controller.signal, lifecycle)
+      if (taskStatus[chapterId] === 'error') {
+        batchError.value = '批量审校已暂停，已完成的章节已保留。' + batchError.value
+        break
+      }
     }
     if (controller.signal.aborted) batchError.value = `批量审校已停止：完成 ${Math.max(0, batchIndex.value - 1)}/${ids.length} 章，已完成的结果已保存。`
+    else if (!batchError.value && batch.value) {
+      batch.value = { ...batch.value, finished: true }
+      saveReviewBatch(id, batch.value)
+    }
   } finally {
     if (batchController === controller) batchController = undefined
     batchBusy.value = false; batchStopping.value = false
@@ -302,9 +382,13 @@ onBeforeUnmount(() => batchController?.abort())
 .stale-banner > svg { flex: none; width: 20px; height: 20px; color: var(--zi); }
 .stale-banner > div { flex: 1; min-width: 0; }
 .stale-banner p { margin: 3px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+.batch-plan { display: grid; gap: var(--space-md); font-size: 13px; line-height: 1.7; }
+.batch-plan p { margin: 0; }
+.batch-note { margin: 10px 0; padding: 10px 13px; border-radius: 7px; background: var(--jin-soft); color: var(--ink-2); font-size: 13px; line-height: 1.7; }
 .batch-error { margin: 10px 0; padding: 10px 13px; border-radius: 7px; background: var(--zhu-soft); color: var(--zhu); font-size: 12px; }
 
 .queue-title { margin-top: 22px; }
+.queue-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-bottom: var(--space-sm); }
 .qwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--paper); }
 .qtable { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 13px; }
 .qtable th { padding: 9px 12px; background: var(--panel); color: var(--ink-3); font-size: 12px; font-weight: 600; letter-spacing: .05em; text-align: left; }

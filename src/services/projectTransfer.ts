@@ -5,7 +5,7 @@ import { appUpdateInstalling, cloudApplyBusy, projectTransferBusy, activeAutonom
 import { activeAiCount } from './aiActivity'
 import { adoptProjectSnapshot, captureProjectSnapshot, flushProjectState } from './projectSnapshot'
 import { useOnboardingStore } from '@/stores/onboarding'
-import { deleteImageProject, listImageManifestNovelIds, pruneImageOrphans, putRawImageBlob, writeImageManifest } from './imageAssetStore'
+import { readImageManifest, removeImageManifest, listImageManifestNovelIds, pruneImageOrphans, putRawImageBlob, writeImageManifest } from './imageAssetStore'
 
 export { projectTransferBusy } from './appLifecycle'
 
@@ -48,19 +48,47 @@ export async function importProject(backup: ProjectBackup): Promise<void> {
 export async function importProjectFile(fileOrParsed: Blob | import('./projectBackup').ParsedImageBackup): Promise<void> {
   assertProjectIdle()
   const parsed = fileOrParsed instanceof Blob ? await parseProjectBackupFile(fileOrParsed) : fileOrParsed
+  assertProjectIdle()
   projectTransferBusy.value = true
   try {
     await flushProjectState()
     const before = await captureProjectSnapshot()
     const { retainProjectRestorePoint } = await import('./database')
     await retainProjectRestorePoint(JSON.stringify(before))
-    for (const blob of parsed.blobs) await putRawImageBlob(blob.bytes)
-    await replaceProjectInDb(parsed.backup)
+    const previous = new Map<string, Awaited<ReturnType<typeof readImageManifest>>>()
+    for (const id of await listImageManifestNovelIds()) previous.set(id, await readImageManifest(id))
+    const next = new Map(parsed.manifests.map(item => [item.novelId, item]))
+    if (next.size !== parsed.manifests.length) throw new Error('备份包含重复的作品图片清单。')
+    for (const blob of parsed.blobs) {
+      const saved = await putRawImageBlob(blob.bytes)
+      if (saved.sha256 !== blob.sha256 || saved.mime !== blob.mime || saved.byteLength !== blob.bytes.length) {
+        throw new Error('图片写入校验失败，未覆盖原项目。')
+      }
+    }
+    // 图片只按内容追加。先切换可回退的清单，最后由原项目事务提交正文。
+    const touched: string[] = []
+    try {
+      for (const id of new Set([...next.keys(), ...previous.keys()])) {
+        touched.push(id)
+        const manifest = next.get(id)
+        if (manifest) await writeImageManifest(id, manifest)
+        else await removeImageManifest(id)
+      }
+      await replaceProjectInDb(parsed.backup)
+    } catch (error) {
+      const failed: string[] = []
+      for (const id of touched.reverse()) {
+        try {
+          const old = previous.get(id)
+          if (old) await writeImageManifest(id, old)
+          else await removeImageManifest(id)
+        } catch { failed.push(id) }
+      }
+      if (failed.length) throw Object.assign(new Error(`恢复中止，${failed.length} 份图片清单未能还原。原图仍保留，请先检查存储空间并保留备份。`), { cause: error })
+      throw error
+    }
     adoptProjectSnapshot(parsed.backup)
-    for (const manifest of parsed.manifests) await writeImageManifest(manifest.novelId, manifest)
-    const kept = new Set(parsed.manifests.map(manifest => manifest.novelId))
-    for (const novelId of await listImageManifestNovelIds()) if (!kept.has(novelId)) await deleteImageProject(novelId)
-    await pruneImageOrphans()
+    try { await pruneImageOrphans() } catch { /* 回收失败不影响已提交的项目，后续清理会重试。 */ }
     try { await useOnboardingStore().handleProjectImported() } catch { /* Import already committed. */ }
   } finally { projectTransferBusy.value = false }
 }

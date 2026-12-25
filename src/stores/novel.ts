@@ -3,9 +3,10 @@ import { canUseReviewFinding, carryReviewFindings, localFindingRange } from '@/s
 import { storyDecisionSourceVersion } from '@/services/storyDecisions'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
-import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, WritingStyle, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock, StorySecretSetting } from '@/types/novel'
+import type { Novel, Chapter, Volume, VolumeStage, Character, DialogueMessage, CreateWizardForm, NovelSettings, CharacterFieldSettings, DataPanelItem, DataPanelChange, ChapterRevision, ChapterRevisionSource, EventLogEntry, StoryArc, StoryArcNode, ChapterPlan, StoryStateProposal, SceneNote, ChapterVersion, StoryClock, StorySecretSetting } from '@/types/novel'
 import type { CoverTextLayout } from '@/types/image'
 import { genres } from '@/data/genres'
+import { defaultWritingStyle } from '@/data/styles'
 import { loadAllNovelsFromDb, saveNovelToDb, deleteNovelFromDb } from '@/services/db/novels'
 import { createRevisionPersistence, type PreparedPersistence } from './revisionPersistence'
 import { countNovelWords } from '@/utils/format'
@@ -131,19 +132,6 @@ function appendSnapshot<T extends { id: string; label: string; savedAt: string; 
 
 function chapterSnapshot(chapter: Chapter): string {
   return JSON.stringify({ title: chapter.title, content: chapter.content, summary: chapter.summary, summarySource: chapter.summarySource, status: chapter.status })
-}
-
-// 默认写作风格
-export function defaultWritingStyle(): WritingStyle {
-  return {
-    narrativePov: 'third-limited',
-    toneStyle: 'hot-blooded',
-    descriptionDensity: 'balanced',
-    dialogueStyle: 'colloquial',
-    combatStyle: 'explosive',
-    pacingControl: 'normal',
-    emotionExpression: 'nuanced',
-  }
 }
 
 // 默认核心设定

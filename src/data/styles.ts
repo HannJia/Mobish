@@ -1,3 +1,5 @@
+import type { WritingStyle } from '@/types/novel'
+
 // 写作风格选项数据
 
 interface StyleOption {
@@ -88,6 +90,46 @@ export const styleDimensions: StyleDimension[] = [
     ]
   },
 ]
+
+export function styleLabel(key: string, value: string): string {
+  return styleDimensions.find(item => item.key === key)?.options.find(item => item.value === value)?.label || value
+}
+
+/** 给模型看的写作风格：只列作者选过的，正文和审校提示词共用。 */
+export function formatWritingStyle(style: WritingStyle): string {
+  const chosen = styleDimensions.flatMap(({ key, label }) => {
+    const value = style[key as Exclude<keyof WritingStyle, 'styleBinding'>]
+    return value ? [`${label}：${styleLabel(key, value)}`] : []
+  })
+  return [
+    ...chosen.length ? chosen : ['作者没有单独选择写作风格，以作品契约和已有正文的写法为准。'],
+    style.sampleRules ? `作者确认的本书写法：\n${style.sampleRules}` : '',
+  ].filter(Boolean).join('\n')
+}
+
+// 新作品的写作风格留空，只有作者选过的才写进契约和提示词。
+export function defaultWritingStyle(): WritingStyle {
+  return {
+    narrativePov: '',
+    toneStyle: '',
+    descriptionDensity: '',
+    dialogueStyle: '',
+    combatStyle: '',
+    pacingControl: '',
+    emotionExpression: '',
+  }
+}
+
+// 1.3.4 及更早版本替作者预填的写作风格，只用来清理那时存下的灵感设定。
+export const LEGACY_PRESET_STYLE: Record<string, string> = {
+  narrativePov: 'third-limited',
+  toneStyle: 'hot-blooded',
+  descriptionDensity: 'balanced',
+  dialogueStyle: 'colloquial',
+  combatStyle: 'explosive',
+  pacingControl: 'normal',
+  emotionExpression: 'nuanced',
+}
 
 // 性格标签选项（用于角色设定）
 export const personalityTags: string[] = [

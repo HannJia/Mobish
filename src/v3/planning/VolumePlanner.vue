@@ -64,7 +64,7 @@
       <div class="ov-body">
         <div v-if="contractRange" class="ov-zone"
           :style="{ left: pctOfScale(contractRange[0]), width: pctOfScale(Math.max(1, contractRange[1] - contractRange[0])) }">
-          <span>契约 {{ formatWan(contractRange[0]) }}–{{ formatWan(contractRange[1]) }} 万字</span>
+          <span>契约 {{ contractRangeText }} 万字</span>
         </div>
 
         <div class="ov-bar" :style="{ width: pctOfScale(barTotalWan) }" role="group" aria-label="分卷字数比例">
@@ -130,7 +130,7 @@
           <div class="choices3">
             <button type="button" class="choice recommended" :disabled="busy" @click="generateVolumes">
               <strong><V3Icon name="spark" size="s" />AI 按大纲规划分卷</strong>
-              <span>按大纲和契约篇幅<template v-if="contractRange">（{{ formatWan(contractRange[0]) }}–{{ formatWan(contractRange[1]) }} 万字）</template>规划每卷的目标、冲突、转折和章数。</span>
+              <span>按大纲和契约篇幅<template v-if="contractRange">（{{ contractRangeText }} 万字）</template>规划每卷的目标、冲突、转折和章数。</span>
               <span class="ptag zhu">推荐</span>
             </button>
             <button type="button" class="choice" :disabled="busy || !outlineVolumeSuggestions.length" @click="importOutlineVolumes">
@@ -636,7 +636,7 @@
           <!-- 作品契约 -->
           <template v-if="drawerTab === 'contract'">
             <p class="note-box">
-              作品契约{{ contractApproved ? '已确认' : '待确认' }}。<template v-if="contractRange">分卷的篇幅按「篇幅与节奏」对照：{{ formatWan(contractRange[0]) }}–{{ formatWan(contractRange[1]) }} 万字。</template>
+              作品契约{{ contractApproved ? '已确认' : '待确认' }}。<template v-if="contractRange">分卷的篇幅按「篇幅与节奏」对照：{{ contractRangeText }} 万字。</template>
             </p>
             <div v-for="row in contractRows" :key="row.label" class="kv">
               <b>{{ row.label }}</b>
@@ -724,6 +724,7 @@ import { buildVolumePlanningPrompt } from '@/services/prompts'
 import { renderMd } from '@/utils/markdown'
 import type { ChapterPlan, ChapterPlanHorizon, Volume } from '@/types/novel'
 import { parseAiJsonObject } from '@/utils/aiJson'
+import { wanWordRange } from '@/utils/format'
 import { comparePlanningVersions } from '@/services/planningVersions'
 import { normalizeVolumeTitle, normalizeVolumeTurningPoints, parseVolumeEstimates, parseVolumesFromText, recoverVolumeNarrativeFields, volumeChapterRanges, volumeForChapterPlan, volumeOrdinalMismatches } from '@/services/volumeParsing'
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
@@ -912,6 +913,10 @@ const contractRange = computed<[number, number] | null>(() => {
   if (maxWan > 0) return [0, maxWan]
   return null
 })
+const contractRangeText = computed(() => {
+  const [min, max] = (contractRange.value || [0, 0]).map(formatWan)
+  return min === max ? min : `${min}–${max}`
+})
 
 function effectiveChapters(vol: DisplayVolume): number {
   if (!generating.value && editingId.value === vol.id) return Math.max(0, Math.round(Number(editForm.value.estimatedChapters) || 0))
@@ -957,7 +962,7 @@ const lengthRangeBadge = computed<{ text: string; warn: boolean } | null>(() => 
   if (!contractRange.value) return null
   const [minW, maxW] = contractRange.value
   const total = displayedTotalWords.value
-  if (total >= minW && total <= maxW) return { text: `在契约 ${formatWan(minW)}–${formatWan(maxW)} 万字范围内`, warn: false }
+  if (total >= minW && total <= maxW) return { text: minW === maxW ? `和契约的 ${contractRangeText.value} 万字一致` : `在契约 ${contractRangeText.value} 万字范围内`, warn: false }
   if (total < minW) return { text: `比契约少 ${formatWan(minW - total)} 万字`, warn: true }
   return { text: `比契约多 ${formatWan(total - maxW)} 万字`, warn: true }
 })
@@ -1964,14 +1969,10 @@ const contractRows = computed(() => {
   const c = creationDraft.value?.contract
   if (!c) return []
   const join = (...vals: Array<string | undefined>) => vals.map(v => (v || '').trim()).filter(Boolean).join(' · ') || '未填写'
-  const fmtWords = (n?: number) => n && n > 0 ? `${formatWan(n / 10000)}万字` : ''
-  const rangeStr = c.targetWordCountMin && c.targetWordCountMax
-    ? `${fmtWords(c.targetWordCountMin)}至${fmtWords(c.targetWordCountMax)}`
-    : fmtWords(c.targetWordCountMin) || fmtWords(c.targetWordCountMax)
   const formatLabel = c.format === 'serial' ? '连载' : c.format === 'complete' ? '完本' : '暂不确定'
   return [
     { label: '类型与读者', value: join(c.genre, c.subGenre, c.audience) },
-    { label: '篇幅与节奏', value: join(formatLabel, rangeStr, c.pacingDirection) },
+    { label: '篇幅与节奏', value: join(formatLabel, wanWordRange(c.targetWordCountMin, c.targetWordCountMax), c.pacingDirection) },
     { label: '视角与文风', value: join(c.pointOfView, c.tense, c.styleDirection) },
     { label: '主题与承诺', value: join(c.coreTheme, c.readerPromise) },
     { label: '主角', value: join(c.protagonistPremise, c.protagonistGoal, c.protagonistFear) },

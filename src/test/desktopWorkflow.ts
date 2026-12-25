@@ -113,10 +113,23 @@ async function typeManuscript(text: string, novelId: string, chapterId: string) 
   await nextTick()
   await clickLabel('保存正文')
   await until(() => useNovelStore().getNovel(novelId)?.chapters.find(item => item.id === chapterId)?.content === text, 'Manuscript not saved')
-  await until(() => {
-    const button = document.querySelector<HTMLButtonElement>('[aria-label="保存正文"]')
-    return button && !button.disabled && button.textContent?.trim() === '已保存'
-  }, 'Manuscript durable save has not settled')
+  await until(() => !document.querySelector('#v3-status [aria-label="保存正文"]')
+    && document.querySelector('footer.status > span.status-it > i.ok')?.parentElement?.textContent?.trim() === '已保存',
+  'Manuscript durable save has not settled')
+  // 强制通过 IPC 重新读取，不把渲染进程的缓存当成落盘回执。
+  const { backup } = await readProjectLibrary(true)
+  const stored = backup?.novels.find(item => item.id === novelId)?.chapters.find(item => item.id === chapterId)
+  assert(stored?.content === text, '内核读回的正文与输入不一致')
+}
+
+async function openCompletionCheck(action: '完成本章' | '定稿') {
+  const trigger = document.querySelector<HTMLButtonElement>('#v3-tools .finish-btn')
+  assert(trigger && !trigger.disabled, '找不到可用的完成本章入口')
+  trigger.click()
+  await until(() => trigger.getAttribute('aria-expanded') === 'true', '完成本章菜单未展开')
+  await click('打开核对')
+  await until(() => document.getElementById('completion-title')?.textContent?.trim() === `${action}前核对`,
+    `未打开${action}核对窗口`)
 }
 
 async function saveContractRecovery(novelId: string) {
@@ -239,12 +252,13 @@ export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-sta
     await setContentSelection(editor, selectionStart, selectionEnd, prose.slice(selectionStart, selectionEnd))
     await until(() => document.querySelector('.selection-tools span')?.textContent?.trim() === `${selectionEnd - selectionStart} 字`, 'Selection toolbar range is not current')
     await click('润色')
-    // 修订候选出现在页边（有页边时不切换案头标签）；随后打开“候选”标签走完整的核对与采纳路径。
+    // 页边可见时保留案头标签，通过章标题下的入口打开刚生成的润色候选。
     await until(() => document.querySelector('.desk-tabs button.on')?.textContent?.includes('候选')
-      || [...document.querySelectorAll('.paper-margins .slip-head')].some(head => head.textContent?.includes('正文修订候选')), 'Selection candidate not shown; synthetic phases=' + requests.join(','))
-    if (!document.querySelector('.desk-tabs button.on')?.textContent?.includes('候选')) document.getElementById('desk-tab-candidate')?.click()
+      || [...document.querySelectorAll('.paper-margins .slip-head')].some(head => head.textContent?.includes('润色候选')), 'Selection candidate not shown; synthetic phases=' + requests.join(','))
+    await click('查看润色候选')
     assert(chapter.content === prose, 'Candidate replaced author text before confirmation')
-    await until(() => document.querySelector('.revision-card'), 'Selection candidate detail not shown')
+    // 隔离桌面冒烟的窗口默认隐藏，使用 activeElement 核对页内焦点。
+    await until(() => document.activeElement?.matches('.revision-card') && document.activeElement.textContent?.includes('润色候选'), 'Selection candidate detail not focused')
     await click('采纳入正文')
     await until(() => chapter.content === revised, 'Accepted revision was not applied')
     await click('记忆')
@@ -261,7 +275,7 @@ export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-sta
         || document.querySelector('.time-box')?.textContent?.includes('本章已记录故事日'),
       'Story time was not confirmed; input=' + timeInput.value + '; error=' + (document.querySelector('.write-toast')?.textContent || ''))
     }
-    await click('完成本章 · 核对')
+    await openCompletionCheck('完成本章')
     await click('确认完成本章')
     await until(() => workspace.getPendingCandidates(novel.id, chapter.id).length === 1
       && document.querySelector('.desk-tabs')?.textContent?.includes('候选1')
@@ -273,7 +287,7 @@ export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-sta
     await until(() => workspace.getCanonMutations(novel.id).length === 1, 'Author confirmation did not persist Canon')
     assert(novel.eventLog.some(item => item.title === eventTitle), 'Confirmed fact missing')
     assert(chapter.status === 'completed', 'Candidate acceptance reset the source chapter status')
-    await click('定稿 · 核对')
+    await openCompletionCheck('定稿')
     await click('确认定稿')
     await until(() => chapter.status === 'finalized', 'Chapter did not finalize')
     const scope = { kind: 'book' as const, throughChapterId: chapter.id }
@@ -340,7 +354,7 @@ export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-sta
   assert(aggregate.novel, 'Stored novel is missing')
   const version = storyDecisionSourceVersion({ novel: aggregate.novel, workspace: aggregate.workspace }, chapter.id, [])
   assert(!workspace.getChapterReviews(novel.id, chapter.id).some(review => canFinalizeChapter(review, version)), 'Old review remains valid after editing evidence')
-  await click('完成本章 · 核对')
+  await openCompletionCheck('完成本章')
   await until(() => document.querySelector('.gate-list')?.textContent?.includes('当前正文尚未审校'), 'Stale report still appears to describe current prose')
   return { phase, passed: true, status: chapter.status, canonHistory: 1, contractRecovery: 'reopened', memory: 'stale', staleSourcesExcluded: true, automatic, batchReview, autoControls }
 }

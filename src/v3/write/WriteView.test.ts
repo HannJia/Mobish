@@ -6,6 +6,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useNovelStore } from '@/stores/novel'
 import { useConfigStore, type ModelConfig } from '@/stores/config'
+import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import * as aiService from '@/services/ai'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { revisionSegments } from '@/services/styleLearning'
@@ -226,6 +227,11 @@ describe('V3 写作台原型交互', () => {
     editor.vm.$emit('selection', { start: 0, end: 3, text: text.slice(0, 3), rect: { left: 100, right: 200, top: 220, bottom: 250 } })
     await flushPromises()
     expect(wrapper.find('.selection-tools').exists()).toBe(true)
+    await wrapper.get('.selection-toggle').trigger('click')
+    expect(wrapper.get('.selection-tools').text()).toBe('展开选区工具')
+    await wrapper.get('.selection-toggle').trigger('click')
+    expect(wrapper.get('.selection-tools').text()).toContain('润色')
+    expect(state.session.content.value).toBe(text)
     editor.vm.$emit('scroll')
     await flushPromises()
     expect(wrapper.find('.selection-tools').exists()).toBe(false)
@@ -304,6 +310,35 @@ describe('V3 写作台原型交互', () => {
     await flushPromises()
     expect(wrapper.find('.desk-side').isVisible()).toBe(true)
   })
+  it('跨卷计划能直达全书对应章纲，不建正文，不参与删除和定稿统计', async () => {
+    const novel = state.session.novel.value!
+    currentChapter.volumeIndex = 0
+    novel.volumes.push({ ...novel.volumes[0], id: 'v2', volumeIndex: 1, title: '旧案', estimatedChapters: 1 })
+    novel.chapterPlans = ['渡口', '归人', '回声'].map((title, index) => ({
+      id: 'p' + index, horizon: 'next', title, objective: title, summary: '', beats: [],
+      targetChapterStart: index, targetChapterEnd: index, relatedArcIds: [], relatedEventIds: [],
+      status: 'planned', source: 'user', createdAt: '', updatedAt: '',
+    }))
+    const router = await mountDesk()
+    expect(wrapper.get('.tree-guide').text()).toContain('全书连续编号')
+    expect(wrapper.get('.tree-plan').text()).toBe('2归人计划')
+    expect(wrapper.get('.tree-progress .m-num').text()).toBe('0 / 1')
+    const second = wrapper.findAll('.volume-head')[1]
+    expect(second.text()).toContain('1 条计划')
+    await second.trigger('click')
+    expect(wrapper.find('.tree-empty').exists()).toBe(false)
+    expect(wrapper.findAll('.tree-del')).toHaveLength(1)
+    expect(wrapper.findAll('.tree-plan')[1].text()).toBe('3回声计划')
+    useNovelStore().addChapter(novel.id, { title: '归人', volumeIndex: 0 })
+    await flushPromises()
+    expect(wrapper.findAll('.tree-plan')).toHaveLength(1)
+    expect(wrapper.get('.tree-plan').text()).toBe('3回声计划')
+    await wrapper.get('.tree-plan').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value).toMatchObject({ path: '/plan/' + novel.id, query: { view: 'outlines', planChapter: '3' } })
+    expect(novel.chapters).toHaveLength(2)
+  })
+
   it('目录默认只展开当前章所在的卷，手动展开后保留', async () => {
     const novel = state.session.novel.value!
     novel.volumes.push({ id: 'v2', volumeIndex: 1, title: '旧河', theme: '', summary: '', keyTurningPoints: '', characterChanges: '', estimatedChapters: 1, estimatedWordCount: 1 })
@@ -811,6 +846,31 @@ describe('V3 写作台原型交互', () => {
     expect(vi.mocked(state.session.rejectRevision).mock.calls.map(call => call[0])).toEqual(['r1', 'r2'])
     expect(state.session.content.value).toBe(original)
   })
+  it('变更包写明采纳前要核对哪些后续章节，采纳后列出实际受影响的章节并可打开', async () => {
+    const novels = useNovelStore(), workspace = useReconstructionWorkspaceStore(), novel = state.session.novel.value!
+    const [second, third] = ['渡口', '回信'].map(title => novels.addChapter(novel.id, { title, content: title + '的正文。' })!)
+    third.contentReviewSignature = 'reviewed'
+    const original = state.session.content.value
+    const row = { novelId: novel.id, chapterId: currentChapter.id, baseContent: original, source: 'ai' as const, diff: '', reason: '选区候选', createdAt: '', updatedAt: '2026-12-24T00:00:00.000Z' }
+    ;(state.session.pendingRevision as unknown as Ref<ChapterRevision | undefined>).value = { ...row, id: 'r1', status: 'pending', proposedContent: '晨' + original.slice(1) }
+    const history = ref<ChapterRevision[]>([{ ...row, id: 'r0', status: 'rejected', proposedContent: original + '。' }])
+    ;(state.session as unknown as { revisionHistory: Ref<ChapterRevision[]> }).revisionHistory = history
+    vi.mocked(state.session.acceptRevision).mockImplementation(async () => {
+      workspace.impactReportsByNovel[novel.id] = [{ id: 'impact:revision:r1:now', novelId: novel.id, version: 1, createdAt: '', beforeVersion: 'a', afterVersion: 'b',
+        changes: [], affected: [], mentions: [], reviewPolicy: 'changed-inputs', reviewChapterIds: [currentChapter.id, second.id] }]
+      history.value = [...history.value, { ...row, id: 'r1', status: 'accepted', updatedAt: '2026-12-24T01:00:00.000Z', proposedContent: '晨' + original.slice(1) }]
+      return true
+    })
+    const router = await mountDesk()
+    await wrapper.get('#desk-tab-candidate').trigger('click')
+    expect(wrapper.get('.revision-card').text()).toContain('采纳后会核对后面已审校的第 3 章')
+    await button('采纳入正文').trigger('click'); await flushPromises()
+    expect(state.ai.statusText.value).toContain('第 2 章的审校依据跟着变了')
+    const open = wrapper.findAll('#desk-panel-candidate button').filter(item => /^第 \d+ 章/.test(item.text()))
+    expect(open.map(item => item.text())).toEqual(['第 2 章'])
+    await open[0].trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe(`/write/${novel.id}/${second.id}`)
+  })
   it('改后采纳：编辑框预填 AI 生成的片段，改好后按改后的文字采纳', async () => {
     const original = state.session.content.value
     const base = { novelId: state.session.novel.value!.id, chapterId: currentChapter.id, baseContent: original, source: 'ai' as const, status: 'pending' as const,
@@ -880,6 +940,42 @@ describe('V3 写作台原型交互', () => {
     await tools().findAll('button').find(item => item.text().startsWith('语气微调'))!.trigger('click')
     await wrapper.get('[aria-label="语气微调"]').findAll('button').find(item => item.text() === '重置')!.trigger('click')
     expect(tools().text()).not.toContain('语气微调 ·')
+  })
+  it('章标题下直达本章最新选区候选，暂存后仍可核对，处理后回到上一条', async () => {
+    const original = state.session.content.value
+    const row = (id: string, mode: 'rewrite' | 'polish'): ChapterRevision => ({
+      id, chapterId: currentChapter.id, novelId: state.session.novel.value!.id, baseContent: original,
+      proposedContent: '新' + original.slice(1), source: 'ai', status: 'pending', diff: '', createdAt: '', updatedAt: '',
+      reason: '选区候选：' + mode, selection: { mode, startOffset: 0, endOffset: 1, contextVersion: 'ctx' },
+    })
+    const rows = ref<ChapterRevision[]>([row('older', 'rewrite')])
+    ;(state.session as unknown as { pendingRevisions: Ref<ChapterRevision[]> }).pendingRevisions = rows
+    await mountDesk()
+    expect(wrapper.get('.revision-link').text()).toBe('查看改写候选')
+    vi.mocked(state.ai.generateSelection).mockImplementationOnce(async () => { rows.value.unshift(row('new', 'polish')) })
+    wrapper.getComponent(EditorDouble).vm.$emit('selection', { start: 0, end: 1, text: original[0], rect: { left: 100, right: 200, top: 80, bottom: 110 } })
+    await flushPromises()
+    await button('润色').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.desk-tabs button.on').text()).toBe('对话')
+    const slip = wrapper.findAll('.margin-slip').find(item => item.text().includes('润色候选'))!
+    await slip.findAll('button').find(item => item.text() === '暂存')!.trigger('click')
+    await button('查看润色候选').trigger('click')
+    await flushPromises()
+    const fresh = wrapper.get('[data-candidate="r:new"]')
+    expect(document.activeElement).toBe(fresh.element)
+    expect(fresh.text()).toContain('已暂存')
+    expect(fresh.text()).not.toContain('polish')
+    expect(state.session.content.value).toBe(original)
+    expect(state.session.acceptRevision).not.toHaveBeenCalled()
+    rows.value.shift()
+    await flushPromises()
+    await button('查看改写候选').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-candidate="r:older"]').element)
+    rows.value = []
+    await flushPromises()
+    expect(wrapper.find('.revision-link').exists()).toBe(false)
   })
   it('选区候选锚点在视口外时自动滚入可视区，窄屏隐藏页边时自动切到候选标签', async () => {
     const original = state.session.content.value

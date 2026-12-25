@@ -1,6 +1,6 @@
 import type { ChapterPlan, Novel } from '@/types/novel'
 import { contractCards, contractCardConfirmed, contractCardSignature, contractContent, materializeContractConfirmations, recordContractCardChanges } from './storyContract'
-import { styleDimensions } from '@/data/styles'
+import { styleLabel } from '@/data/styles'
 import {
   createEmptyCreationDraft,
   type CreationDraft,
@@ -56,7 +56,6 @@ function outlineBeats(outline: string): StoryBeat[] {
 }
 
 export function createCreationDraftFromNovel(novel: Novel, now: string): CreationDraft {
-  const styleLabel = (key: string, value: string) => styleDimensions.find(item => item.key === key)?.options.find(item => item.value === value)?.label || value
   const draft = createEmptyCreationDraft({
     id: 'creation:' + novel.id,
     now,
@@ -68,7 +67,6 @@ export function createCreationDraftFromNovel(novel: Novel, now: string): Creatio
     title: novel.title,
     genre: novel.genreLabel || novel.genre,
     subGenre: novel.subGenreLabel || novel.subGenre,
-    format: 'serial',
     targetWordCountMin: novel.targetWordCountMin > 0 ? novel.targetWordCountMin * 10000 : undefined,
     targetWordCountMax: novel.targetWordCountMax > 0 ? novel.targetWordCountMax * 10000 : undefined,
     pointOfView: styleLabel('narrativePov', novel.writingStyle.narrativePov),

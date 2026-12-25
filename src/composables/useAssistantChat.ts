@@ -118,7 +118,7 @@ export function useAssistantChat(novelId: () => string, chapterId: () => string 
         { role: 'system', content: chatContext(book, requestSearch, userMessage.content, chapterId(), draftContent) }, ...history,
       ], config.getSkillPrompt('analysis', id))
       const result = await chatWithOptionalSearch({
-        model: { ...model }, messages: prompt, webSearch: requestSearch, signal: request.signal,
+        model: { ...model }, conversationId: 'book:' + book.chatHistory[0].id, messages: prompt, webSearch: requestSearch, signal: request.signal,
         onChunk: text => { if (isCurrent()) streamText.value += text },
       })
       if (!isCurrent()) return

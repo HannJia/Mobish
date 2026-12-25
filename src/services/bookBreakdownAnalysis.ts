@@ -4,8 +4,6 @@ import { parseAiJsonObject } from '@/utils/aiJson'
 
 /** 四张卡写满约两千多 token，留足余量，免得结果被截断。 */
 export const BREAKDOWN_OUTPUT_TOKENS = 2400
-/** 拆书请求走流式：60 秒没有新输出才停止，不限总时长。 */
-export const BREAKDOWN_IDLE_TIMEOUT_MS = 60_000
 export type BreakdownStatus = 'ready' | 'running' | 'paused' | 'budget' | 'failed' | 'complete'
 export type BreakdownScope = 'opening' | 'selected' | 'paragraph' | 'volume' | 'book'
 export interface BreakdownUsage { input: number; output: number; charged: number; estimated: boolean }
@@ -24,6 +22,8 @@ export interface BreakdownUnit {
   part: BreakdownPart
   cards?: BreakdownCard[]
   usage?: BreakdownUsage
+  /** 结构精拆认出的原书专名，用来核对带去新书的文字。 */
+  names?: string[]
 }
 export interface BreakdownHandoff {
   id: string
@@ -61,6 +61,7 @@ export interface BreakdownJob {
   report?: { cards: BreakdownCard[]; usage: BreakdownUsage; coveredUnits: number }
   archive: Array<{ card: BreakdownCard; version: string }>
   handoffs: BreakdownHandoff[]
+  deep?: import('./deepBreakdown').DeepState
 }
 
 export const EMPTY_BREAKDOWN_USAGE: BreakdownUsage = { input: 0, output: 0, charged: 0, estimated: false }
@@ -97,7 +98,7 @@ export function breakdownPartMessages(source: BreakdownSource, part: BreakdownPa
   ]
 }
 
-function resolveEvidence(source: BreakdownSource, part: BreakdownPart, blockId: string, quote: string): BreakdownEvidence | undefined {
+export function resolveEvidence(source: BreakdownSource, part: BreakdownPart, blockId: string, quote: string): BreakdownEvidence | undefined {
   const index = /^P([1-9]\d*)$/.exec(blockId)
   const block = index && part.blocks[Number(index[1]) - 1]
   if (!block || !quote) return
@@ -108,19 +109,28 @@ function resolveEvidence(source: BreakdownSource, part: BreakdownPart, blockId: 
   return { start, end: start + quote.length, quote, paragraph: block.paragraph, sectionKey: part.sectionKey }
 }
 
+/** 模型回复了，但不是约定的结构。多半是偶发，额度内可以自动补一次。 */
+export class BreakdownFormatError extends Error {
+  constructor(reason: string) { super('模型没有按约定格式回复：' + reason + '。') }
+}
+/** 原样重发多半得到同样的格式，重试时说明上次错在哪里。 */
+export const withCorrection = (messages: ChatMessage[], problem: string): ChatMessage[] => messages.map((message, index) => index ? message
+  : { ...message, content: message.content + '\n上一次的回复不合格。' + problem + '这次严格按上面的结构重新输出，不加解释，文字里的引号用「」。' })
+export const unreadableReply = (content: string) => content.trim() ? '回复读不出结构' : '回复是空的'
+
 export function parseBreakdownCards(content: string, evidenceFor: (blockId: string, quote: string) => BreakdownEvidence | undefined,
   truncated = false): BreakdownCard[] {
   // 模型常在 JSON 前后多说话、带思考段或代码块，取出其中的 JSON 对象再读。
   const parsed = parseAiJsonObject<{ cards?: unknown }>(content)
-  if (!parsed) throw new Error(truncated
-    ? '模型输出到达长度上限被截断，拆书结果不完整，可重试当前单元。'
-    : '模型的拆书结果未能解析，可重试当前单元。')
+  if (!parsed) throw truncated
+    ? new Error('模型输出到达长度上限被截断，拆书结果不完整，可重试当前单元。')
+    : new BreakdownFormatError(unreadableReply(content))
   const items = parsed.cards
-  if (!Array.isArray(items) || items.length > 4) throw new Error('模型的拆书卡结构不完整，可重试当前单元。')
+  if (!Array.isArray(items) || items.length > 4) throw new BreakdownFormatError('拆书卡结构不完整')
   return items.map(item => {
     const fields = ['title', 'observation', 'interpretation', 'application'] as const
     if (!item || fields.some(field => typeof item[field] !== 'string' || !item[field].trim() || item[field].length > 1000)
-      || !Array.isArray(item.evidence) || item.evidence.length > 8) throw new Error('模型的拆书卡字段不完整，可重试当前单元。')
+      || !Array.isArray(item.evidence) || item.evidence.length > 8) throw new BreakdownFormatError('拆书卡字段不完整')
     const evidence: BreakdownEvidence[] = []
     const pendingEvidence: string[] = []
     for (const reference of item.evidence) {

@@ -37,7 +37,7 @@ describe('official provider presets', () => {
     expect(opencodeGo).toMatchObject({
       label: 'OpenCode Go',
       region: 'overseas',
-      baseUrl: 'https://opencode.ai/zen/go/v1',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
       needsSearchService: true,
       consoleUrl: 'https://opencode.ai/auth',
     })

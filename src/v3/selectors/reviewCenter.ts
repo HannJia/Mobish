@@ -49,6 +49,11 @@ export interface ReviewQueueItem {
   category: string
   title: string
   detail: string
+  /** 有几章出现同类问题（类型和标题相同），含本章。 */
+  repeats: number
+  /** 批注引用的原文；正文已改、找不到时为空。 */
+  quote: string
+  deferred: boolean
 }
 
 export interface ReviewCenterSnapshot {
@@ -143,22 +148,33 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
     }
   })
 
+  const kinds = new Map<string, Set<string>>()
+  const kindOf = (finding: ReviewFinding) => finding.type + ':' + plainFindingTitle(finding.title).replace(/\s/g, '')
+  for (const finding of rows.flatMap(row => row.openFindings)) {
+    const key = kindOf(finding)
+    kinds.set(key, (kinds.get(key) ?? new Set()).add(finding.chapterId))
+  }
+
   const queue: ReviewQueueItem[] = []
+  const plain = { repeats: 1, quote: '', deferred: false }
   for (const row of rows) {
     const chapterIndex = row.chapter.chapterIndex
     for (const finding of row.openFindings) {
       queue.push({ id: 'finding:' + finding.id, chapterId: row.chapter.id, chapterIndex, kind: 'finding',
         level: finding.severity === 'blocker' ? 'blocker' : finding.severity === 'warning' ? 'warning' : 'suggestion',
-        category: findingTypeLabel[finding.type] ?? '审校', title: plainFindingTitle(finding.title), detail: stripEmphasis(finding.explanation) })
+        category: findingTypeLabel[finding.type] ?? '审校', title: plainFindingTitle(finding.title), detail: stripEmphasis(finding.explanation),
+        repeats: kinds.get(kindOf(finding))!.size, deferred: finding.status === 'deferred',
+        quote: finding.quotedText && row.chapter.content.includes(finding.quotedText) ? finding.quotedText : '' })
     }
     for (const candidate of row.pendingCandidates) {
       const preview = candidatePreview(candidate, input.novel.characters, input.novel.eventLog)
-      queue.push({ id: 'candidate:' + candidate.id, chapterId: row.chapter.id, chapterIndex, kind: 'candidate', level: 'candidate',
+      queue.push({ ...plain, id: 'candidate:' + candidate.id, chapterId: row.chapter.id, chapterIndex, kind: 'candidate', level: 'candidate',
         category: candidateTypeLabel[candidate.type] ?? '故事变化', title: '故事变化候选待确认', detail: preview.detail || preview.title })
     }
-    if (row.status === 'needs_review') {
-      queue.push({ id: 'review:' + row.chapter.id, chapterId: row.chapter.id, chapterIndex, kind: 'review', level: 'review', category: '重审',
-        title: row.reviewStale ? '审校已失效，需要重新审校' : '本章尚未审校', detail: row.invalidationReason })
+    // 「审校中」来自已保存的分段进度；软件中途关闭后仍是这个状态，要能从这里接着审。
+    if (row.status === 'needs_review' || row.status === 'reviewing') {
+      queue.push({ ...plain, id: 'review:' + row.chapter.id, chapterId: row.chapter.id, chapterIndex, kind: 'review', level: 'review', category: '重审',
+        title: row.status === 'reviewing' ? '审校还没做完，会从已完成的分段接着审' : row.reviewStale ? '审校已失效，需要重新审校' : '本章尚未审校', detail: row.invalidationReason })
     }
   }
   // 阻塞优先，其次警告、建议、候选、重审；同级按章序，保持原有先后。

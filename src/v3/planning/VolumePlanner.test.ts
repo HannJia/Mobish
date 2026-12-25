@@ -94,6 +94,15 @@ describe('volume planning persistence and request baselines', () => {
     expect(wrapper.find('.volume-detail-panel').exists()).toBe(true)
   })
 
+  it('最少和最多字数相同时只写一个数', async () => {
+    const { novel } = setup()
+    expect(wrapper.get('.ov-zone').text()).toBe('契约 50–100 万字')
+    Object.assign(novel, { targetWordCountMin: 4, targetWordCountMax: 4 })
+    await flushPromises()
+    expect(wrapper.get('.ov-zone').text()).toBe('契约 4 万字')
+    expect(wrapper.get('.len-chip').text()).toBe('和契约的 4 万字一致')
+  })
+
   it('marks missing flow fields as unfilled without treating character changes as closure', async () => {
     const { novel } = setup()
     novel.volumes[0].characterChanges = '人物变化记录'

@@ -13,7 +13,6 @@ import { saveNovelToDb } from '@/services/db/novels'
 import { createStoryMemoryBinding } from '@/services/storyMemory'
 import { createAiRun } from '@/services/reconstructionAiRun'
 import { saveReconstructionRun } from '@/services/db/reconstructionRuns'
-import { buildChapterReviewInput } from '@/services/chapterReviewInput'
 import { saveStoryAggregate } from '@/services/storyAggregate'
 
 const { route, push, messages, dialog } = vi.hoisted(() => ({
@@ -35,17 +34,9 @@ vi.mock('@/services/db/novels', () => ({
   deleteNovelFromDb: vi.fn().mockResolvedValue(undefined),
 }))
 
-const enqueuedTasks = vi.hoisted(() => ({ batches: [] as Array<{ name: string; tasks: Array<{ name: string; task: () => Promise<void> }> }> }))
 const autonomous = vi.hoisted(() => ({
   execute: vi.fn(),
   processor: vi.fn(),
-}))
-vi.mock('@/services/aiTaskQueue', () => ({
-  chapterBackgroundQueue: {
-    enqueueBatch: vi.fn((name: string, tasks: Array<{ name: string; task: () => Promise<void> }>) => {
-      enqueuedTasks.batches.push({ name, tasks })
-    }),
-  },
 }))
 vi.mock('@/services/reconstructionAutonomous', async original => ({
   ...await original<object>(),
@@ -72,7 +63,6 @@ vi.mock('@/services/storyAggregate', () => ({
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
-  enqueuedTasks.batches = []
   autonomous.execute.mockImplementation(async (input: { run: import('@/types/reconstruction').AiRun; persist: (run: import('@/types/reconstruction').AiRun) => Promise<void> }) => {
     const result = {
       ...input.run,
@@ -302,262 +292,20 @@ describe('ChapterList batch review integration', () => {
     expect(callAI).toHaveBeenCalledTimes(1)
     expect(workspace.getAiRuns(novel.id)[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('设定、人物状态或前文已变化') })
     expect(workspace.getAiRuns(novel.id)[0].chapterDrafts || []).toHaveLength(0)
-    expect(enqueuedTasks.batches).toHaveLength(0)
     expect(novel.chapters.find(chapter => chapter.id === target.id)!.content).toBe('')
   })
 
-  it('reviews a 5000-character chapter with chunked coverage and global relation check', async () => {
-    const store = useNovelStore()
-    const book = store.addNovel({
-      genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
-      writingMode: 'manual', settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle(),
-    })
-    reactiveRoute.params.novelId = book.id
-    const source = '甲'.repeat(4994) + '尾部唯一证据'
-    const chapter = store.addChapter(book.id, { title: '启程', content: source })!
-
-    mockReviewAI()
-
-    const wrapper = shallowMount(ChapterList, {
-      global: { renderStubDefaultSlot: true },
-    })
-    await flushPromises()
-
-    const buttons = wrapper.findAll('button')
-    const batchButton = buttons.find(b => b.text() === '批量审校')
-    expect(batchButton).toBeDefined()
-    await batchButton!.trigger('click')
-    await flushPromises()
-
-    expect(enqueuedTasks.batches).toHaveLength(1)
-    expect(enqueuedTasks.batches[0].tasks).toHaveLength(1)
-
-    const task = enqueuedTasks.batches[0].tasks[0].task
-    await task()
-
-    const updated = store.getNovel(book.id)!.chapters.find(c => c.id === chapter.id)!
-    expect(updated.content).toBe(source)
-    expect(updated.contentReview).toContain('总体判断：可通过')
-    expect(updated.contentReview).toContain('全章关系复核完成')
-    expect(updated.contentReviewCoverage).toMatchObject({
-      totalChunks: 2,
-      completedChunks: 2,
-      globalStatus: 'complete',
-      status: 'complete',
-      coveredCharacters: source.length,
-    })
-    expect(updated.contentReviewSignature).toBe(buildChapterReviewInput(book, chapter).signature)
-    expect(useReconstructionWorkspaceStore().getLatestChapterReview(book.id, chapter.id)?.status).toBe('ready_to_finalize')
-    expect(['completed', 'finalized']).not.toContain(updated.status)
-
-    const calls = vi.mocked(callAI).mock.calls
-    expect(calls.filter(([opts]) => opts.taskName?.includes('分段'))).toHaveLength(2)
-    expect(calls.find(([opts]) => opts.taskName?.includes('分段 2/2'))![0].messages[1].content).toContain('尾部唯一证据')
-    expect(calls.filter(([opts]) => opts.taskName?.includes('全章关系复核'))).toHaveLength(1)
-
-    wrapper.unmount()
-  })
-
-  it.each([false, true])('keeps a failed batch report and retries only persistence (source changes: %s)', async changed => {
-    const store = useNovelStore(), workspace = useReconstructionWorkspaceStore()
-    const book = store.addNovel({ genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
-      settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
-    reactiveRoute.params.novelId = book.id
-    const chapter = store.addChapter(book.id, { title: '待审章', content: '合成正文。'.repeat(50) })!
-    mockReviewAI()
-    const wrapper = shallowMount(ChapterList, { global: { renderStubDefaultSlot: true } })
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '批量审校')!.trigger('click')
-    await flushPromises()
-    vi.mocked(saveStoryAggregate).mockRejectedValueOnce(new Error('模拟审核保存失败'))
-    await expect(enqueuedTasks.batches[0].tasks[0].task()).rejects.toThrow('模拟审核保存失败')
-    await flushPromises()
-    expect(chapter.contentReview).toBe('')
-    expect(workspace.getChapterReviews(book.id)).toEqual([])
-    expect(wrapper.get('[aria-label="待保存的批量审校报告"]').text()).toContain('模拟审核保存失败')
-    const requests = vi.mocked(callAI).mock.calls.length
-    if (changed) store.updateChapter(book.id, chapter.id, { title: '作者改变了标题' })
-    await wrapper.findAll('button').find(button => button.text() === '重试保存审校报告')!.trigger('click')
-    await flushPromises()
-    expect(vi.mocked(callAI).mock.calls).toHaveLength(requests)
-    if (changed) {
-      expect(chapter.contentReview).toBe('')
-      expect(wrapper.get('[aria-label="待保存的批量审校报告"]').text()).toContain('审校依据已变化')
-    } else {
-      expect(chapter.contentReview).toContain('总体判断：可通过')
-      expect(workspace.getLatestChapterReview(book.id, chapter.id)?.status).toBe('ready_to_finalize')
-      expect(wrapper.find('[aria-label="待保存的批量审校报告"]').exists()).toBe(false)
-    }
-  })
-
-  it('runs the same local time checks for a batch report even when the model says passed', async () => {
+  it('sends batch review to the review center instead of requesting without a budget', async () => {
     const store = useNovelStore()
     const book = store.addNovel({ genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
       settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
     reactiveRoute.params.novelId = book.id
-    const source = '距月底还有三天。次日，离月底还有三天。' + '合成情节。'.repeat(30)
-    const chapter = store.addChapter(book.id, { title: '时间矛盾', content: source })!
-    store.updateChapter(book.id, chapter.id, { status: 'finalized' })
-    mockReviewAI()
+    store.addChapter(book.id, { title: '第一章', content: '合成情节。'.repeat(30) })
     const wrapper = shallowMount(ChapterList, { global: { renderStubDefaultSlot: true } })
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '批量审校')!.trigger('click')
-    await flushPromises()
-    await enqueuedTasks.batches[0].tasks[0].task()
-    expect(chapter.content).toBe(source)
-    expect(chapter.contentReview).toContain('本地硬伤预检')
-    expect(chapter.status).toBe('writing')
-    expect(useReconstructionWorkspaceStore().getLatestChapterReview(book.id, chapter.id)).toMatchObject({
-      deterministicChecksPassed: false, status: 'needs_revision',
-    })
-  })
-
-  it('records failed coverage when later chunk fails without overwriting original', async () => {
-    const store = useNovelStore()
-    const book = store.addNovel({
-      genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
-      writingMode: 'manual', settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle(),
-    })
-    reactiveRoute.params.novelId = book.id
-    const source = '乙'.repeat(5000)
-    const chapter = store.addChapter(book.id, { title: '继续', content: source })!
-
-    vi.mocked(callAI).mockImplementation(async (options: ChatCompletionOptions) => {
-      if (options.taskName?.includes('分段 2/2')) {
-        throw new Error('第二段失败')
-      }
-      const report = '总体判断：可通过\n必改数量：0\n## 本段事实摘要\n角色出发。'
-      options.onChunk?.(report)
-      return { content: report, finishReason: 'stop' }
-    })
-
-    const wrapper = shallowMount(ChapterList, {
-      global: { renderStubDefaultSlot: true },
-    })
-    await flushPromises()
-
-    const buttons = wrapper.findAll('button')
-    const batchButton = buttons.find(b => b.text() === '批量审校')
-    await batchButton!.trigger('click')
-    await flushPromises()
-
-    const task = enqueuedTasks.batches[0].tasks[0].task
-    await expect(task()).rejects.toThrow()
-
-    const updated = store.getNovel(book.id)!.chapters.find(c => c.id === chapter.id)!
-    expect(updated.content).toBe(source)
-    expect(updated.contentReview).toBe('')
-    expect(updated.contentReviewSignature).toBe('')
-    expect(updated.contentReviewCoverage).toMatchObject({
-      status: 'failed',
-      completedChunks: 1,
-      failedChunk: 2,
-      globalStatus: 'pending',
-    })
-    expect(updated.status).not.toBe('reviewed')
-
-    const calls = vi.mocked(callAI).mock.calls
-    expect(calls.filter(([opts]) => opts.taskName?.includes('全章关系复核'))).toHaveLength(0)
-
-    wrapper.unmount()
-  })
-
-  it('rejects stale review when chapter content changes during pending request', async () => {
-    const store = useNovelStore()
-    const book = store.addNovel({
-      genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
-      writingMode: 'manual', settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle(),
-    })
-    reactiveRoute.params.novelId = book.id
-    const original = '丙'.repeat(5000)
-    const chapter = store.addChapter(book.id, { title: '中途', content: original })!
-
-    vi.mocked(callAI).mockImplementation(async (options: ChatCompletionOptions) => {
-      if (options.taskName?.includes('分段 1/2')) {
-        store.updateChapter(book.id, chapter.id, { content: '丁'.repeat(5000) })
-      }
-      const report = '总体判断：可通过\n必改数量：0\n## 本段事实摘要\n角色出发。'
-      options.onChunk?.(report)
-      return { content: report, finishReason: 'stop' }
-    })
-
-    const wrapper = shallowMount(ChapterList, {
-      global: { renderStubDefaultSlot: true },
-    })
-    await flushPromises()
-
-    const buttons = wrapper.findAll('button')
-    const batchButton = buttons.find(b => b.text() === '批量审校')
-    await batchButton!.trigger('click')
-    await flushPromises()
-
-    const task = enqueuedTasks.batches[0].tasks[0].task
-    await expect(task()).rejects.toThrow('正文或设定已变化')
-
-    const updated = store.getNovel(book.id)!.chapters.find(c => c.id === chapter.id)!
-    expect(updated.content).not.toBe(original)
-    expect(updated.contentReview).toBe('')
-    expect(updated.contentReviewCoverage).toMatchObject({
-      status: 'failed',
-      completedChunks: 0,
-    })
-
-    wrapper.unmount()
-  })
-
-  it('excludes locked chapters from batch queue and shows info when only locked', async () => {
-    const store = useNovelStore()
-    const book = store.addNovel({
-      genre: 'fantasy', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20,
-      writingMode: 'manual', settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle(),
-    })
-    reactiveRoute.params.novelId = book.id
-    const locked = store.addChapter(book.id, { title: '锁定章', content: '戊'.repeat(5000), status: 'locked' })!
-    store.updateChapter(book.id, locked.id, { status: 'locked' })
-    const draft = store.addChapter(book.id, { title: '可审章', content: '己'.repeat(5000) })!
-
-    mockReviewAI()
-
-    const wrapper = shallowMount(ChapterList, {
-      global: { renderStubDefaultSlot: true },
-    })
-    await flushPromises()
-
-    const buttons = wrapper.findAll('button')
-    const batchButton = buttons.find(b => b.text() === '批量审校')
-    await batchButton!.trigger('click')
-    await flushPromises()
-
-    expect(enqueuedTasks.batches).toHaveLength(1)
-    expect(enqueuedTasks.batches[0].tasks).toHaveLength(1)
-    expect(enqueuedTasks.batches[0].tasks[0].name).toContain('第2章')
-
-    const task = enqueuedTasks.batches[0].tasks[0].task
-    await task()
-
-    const updatedLocked = store.getNovel(book.id)!.chapters.find(c => c.id === locked.id)!
-    const updatedDraft = store.getNovel(book.id)!.chapters.find(c => c.id === draft.id)!
-    expect(updatedLocked.contentReview).toBe('')
-    expect(updatedDraft.contentReview).toContain('可通过')
-
-    wrapper.unmount()
-
-    // The second queue scenario contains only a locked chapter; deletion has its own transaction tests.
-    book.chapters = book.chapters.filter(row => row.id !== draft.id)
-    const wrapperOnlyLocked = shallowMount(ChapterList, {
-      global: { renderStubDefaultSlot: true },
-    })
-    await flushPromises()
-
-    const buttonsLocked = wrapperOnlyLocked.findAll('button')
-    const batchButtonLocked = buttonsLocked.find(b => b.text() === '批量审校')
-    await batchButtonLocked!.trigger('click')
-    await flushPromises()
-
-    expect(messages.info).toHaveBeenCalledWith('没有可审校的章节')
-    expect(enqueuedTasks.batches).toHaveLength(1)
-
-    wrapperOnlyLocked.unmount()
+    expect(push).toHaveBeenCalledWith('/review/' + book.id)
+    expect(callAI).not.toHaveBeenCalled()
   })
 })
 
@@ -596,7 +344,6 @@ describe('ChapterList autonomous run integration', () => {
     expect(wrapper.text()).toContain('Token 预算')
     expect(wrapper.text()).toContain('请求次数上限')
     expect(wrapper.findAllComponents({ name: 'V3Number' }).map(input => input.props('value'))).toEqual([3, 4, 120000, 200, 0])
-    expect(enqueuedTasks.batches).toHaveLength(0)
     expect(autonomous.processor).not.toHaveBeenCalled()
     expect(autonomous.execute).not.toHaveBeenCalled()
     expect(callAI).not.toHaveBeenCalled()
@@ -639,7 +386,6 @@ describe('ChapterList autonomous run integration', () => {
     expect(input.run).toMatchObject({ mode: 'autonomous', chapterStart: 2, chapterEnd: 2, tokenBudget: 50000, requestLimit: 12 })
     expect(autonomous.processor).toHaveBeenCalledTimes(1)
     expect(callAI).toHaveBeenCalled()
-    expect(enqueuedTasks.batches).toHaveLength(0)
     const run = workspace.getAiRuns(book.id)[0]
     expect(run.status).toBe('completed')
     expect(run.chapterDrafts).toHaveLength(1)
@@ -669,7 +415,6 @@ describe('ChapterList autonomous run integration', () => {
     expect(wrapper.find('.autonomous-run-form').exists()).toBe(false)
     expect(wrapper.getComponent(AutonomousDraftPanel).props('runs')).toEqual([run])
     expect(workspace.getAiRun(book.id, run.id)).toEqual(run)
-    expect(enqueuedTasks.batches).toHaveLength(0)
     expect(autonomous.execute).not.toHaveBeenCalled()
     expect(callAI).not.toHaveBeenCalled()
     expect(saveReconstructionRun).not.toHaveBeenCalled()
@@ -684,7 +429,6 @@ describe('ChapterList autonomous run integration', () => {
     await flushPromises()
     expect(wrapper.getComponent({ name: 'V3Modal' }).props('show')).toBe(false)
     expect(messages.info).toHaveBeenCalledWith('没有需要批量生成的空白章节')
-    expect(enqueuedTasks.batches).toHaveLength(0)
     expect(autonomous.execute).not.toHaveBeenCalled()
     expect(callAI).not.toHaveBeenCalled()
   })

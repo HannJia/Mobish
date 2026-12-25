@@ -3,6 +3,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.parseVolumeEstimates = parseVolumeEstimates;
 exports.recoverVolumeNarrativeFields = recoverVolumeNarrativeFields;
+exports.volumeNumber = volumeNumber;
 exports.normalizeVolumeTitle = normalizeVolumeTitle;
 exports.volumeOrdinalMismatches = volumeOrdinalMismatches;
 exports.parseVolumesFromText = parseVolumesFromText;

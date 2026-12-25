@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildChapterAnalysisPrompt, buildChapterEndingCheckPrompt, buildChapterEndingContinuationPrompt, buildChapterPrompt, buildOutlinePrompt, buildVolumePlanningPrompt, buildChapterWritingPlanPrompt, buildContentReviewPrompt, formatSettings } from './prompts'
 import { buildReviewContext } from './context'
+import { buildChapterReviewInput } from './chapterReviewInput'
 import type { ChapterEndingCheck } from './chapterEnding'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNovelStore } from '@/stores/novel'
@@ -26,6 +27,39 @@ it('uses an approved short-work contract in outline and volume planning without 
   book.chapterLengthPolicy = { minWords: 100, targetWords: 500, maxWords: 1000 }
   expect(buildOutlinePrompt(book, draft)[1].content).toContain('100~1000')
   expect(book.targetWordCountMin).toBe(80)
+  Object.assign(book, { targetWordCountMin: 0, targetWordCountMax: 0 })
+  expect(buildOutlinePrompt(book, unapproved)[1].content).toContain('暂不确定，等待作者确认')
+  expect(buildOutlinePrompt(book, unapproved)[1].content).not.toContain('0~0')
+})
+
+it('审校和正文用同一份写作风格说明，没选过时不发空字段', () => {
+  setActivePinia(createPinia())
+  const store = useNovelStore()
+  const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 0, targetWordCountMax: 0,
+    settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
+  const chapter = store.addChapter(book.id, { volumeIndex: -1, title: '雨夜' })!
+  const review = () => {
+    const input = buildChapterReviewInput(store.getNovel(book.id)!, { ...chapter, content: '雨停了。' })
+    return buildContentReviewPrompt(input.buildContext('雨停了。'), 0, input.styleText)[1].content
+  }
+  expect(review()).toContain('作者没有单独选择写作风格，以作品契约和已有正文的写法为准。')
+  expect(review()).not.toContain('narrativePov')
+  Object.assign(store.getNovel(book.id)!.writingStyle, { toneStyle: 'calm-calculated', dialogueStyle: 'restrained', sampleRules: '少用比喻' })
+  const style = '文风基调：冷静克制\n对话风格：克制含蓄\n作者确认的本书写法：\n少用比喻'
+  expect(review()).toContain(style)
+  expect(buildChapterPrompt(store.getNovel(book.id)!, '', '', '', '')[0].content).toContain(style)
+})
+
+it('没选过的文风不写进正文提示词，选过的照写', () => {
+  setActivePinia(createPinia())
+  const store = useNovelStore()
+  const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 10, targetWordCountMax: 20, settings: store.defaultSettings(), writingStyle: store.defaultWritingStyle() })
+  const writing = () => buildChapterPrompt(book, '', '', '', '')[0].content
+  expect(writing()).toContain('作者没有单独选择写作风格')
+  expect(writing()).not.toMatch(/热血|文风基调：/)
+  book.writingStyle.toneStyle = 'calm-calculated'
+  expect(writing()).toContain('文风基调：冷静克制')
+  expect(writing()).not.toMatch(/战斗描写：|作者没有单独选择/)
 })
 
 it('uses the same custom length policy in outline, volume, writing and beat planning', () => {

@@ -42,6 +42,16 @@ describe('AI activity sidebar', () => {
     expect(activeAiCount.value).toBe(0)
   })
 
+  it('leaves the running list as soon as a task ends or is stopped', () => {
+    const done = startAiActivity('内容审查'), stopped = startAiActivity('拆书')
+    const running = () => tasks.runningActivities.value.map(item => item.id)
+    expect(running()).toEqual([done.id, stopped.id])
+    finishAiActivity(done)
+    expect(running()).toEqual([stopped.id])
+    finishAiActivity(stopped, new Error('已停止'))
+    expect(running()).toEqual([])
+  })
+
   it('moves running tasks above completed tasks until completed tasks expire', () => {
     const first = startAiActivity('已完成步骤')
     finishAiActivity(first)

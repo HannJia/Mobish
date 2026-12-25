@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseTitleSuggestions, titleSuggestionMessages } from './titleSuggestions'
+import { parseTitleSuggestions, splitOutlineTitleSection, titleSuggestionMessages } from './titleSuggestions'
 import type { StoryContract } from '@/types/reconstruction'
 
 describe('title suggestions', () => {
@@ -10,6 +10,14 @@ describe('title suggestions', () => {
 
   it('falls back to a numbered list', () => {
     expect(parseTitleSuggestions('1. 《长夜驿》— 驿站意象\n2. 风起青萍').map(item => item.title)).toEqual(['长夜驿', '风起青萍'])
+  })
+
+  it('书名和说明里不露出加粗符号', () => {
+    const outline = '## 推荐书名\n1. 《明日停业》：**首选书名。** 点出倒计时\n* **《旧账》**：`悬念`来自账本\n## 小说简介\n**正文**保留'
+    const { body, suggestions } = splitOutlineTitleSection(outline)
+    expect(suggestions).toEqual([{ title: '明日停业', reason: '首选书名。 点出倒计时' }, { title: '旧账', reason: '悬念来自账本' }])
+    expect(body).toContain('**正文**保留')
+    expect(parseTitleSuggestions('{"titles":[{"title":"**长街证人**","reason":"__场景__与悬念"}]}')).toEqual([{ title: '长街证人', reason: '场景与悬念' }])
   })
 
   it('builds a prompt from filled contract fields and avoids earlier titles', () => {

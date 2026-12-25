@@ -107,5 +107,7 @@ export async function deleteImageAsset(novelId: string, assetId: string) {
   await backend().pruneOrphans()
 }
 export async function getImageBlob(sha256: string) { return backend().getBlob(sha256) }
-export async function deleteImageProject(novelId: string) { await backend().deleteManifest(novelId); await backend().pruneOrphans() }
+/** 恢复过程中旧图片仍可能用于回滚，统一等项目与清单都提交后才回收。 */
+export async function removeImageManifest(novelId: string) { await backend().deleteManifest(novelId) }
+export async function deleteImageProject(novelId: string) { await removeImageManifest(novelId); await backend().pruneOrphans() }
 export async function pruneImageOrphans() { return backend().pruneOrphans() }

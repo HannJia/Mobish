@@ -22,8 +22,8 @@ import { callAI } from './ai'
 function reviewOptions(source: string) {
   return {
     source, chapterIndex: 0, model,
-    buildContext: (text: string) => ({ chapterContent: text } as ReviewContext),
-    ensureCurrent: vi.fn(), requestLifecycle: lifecycle,
+    buildContext: (text: string) => ({ chapterContent: text, style: '{"toneStyle":"calm-calculated"}' } as ReviewContext),
+    styleText: '文风基调：冷静克制', ensureCurrent: vi.fn(), requestLifecycle: lifecycle,
   }
 }
 
@@ -166,6 +166,9 @@ describe('covered content review request lifecycle forwarding', () => {
     })
 
     await requestCoveredContentReview(reviewOptions('正文'))
+    const sent = vi.mocked(callAI).mock.calls[0][0].messages[1].content
+    expect(sent).toContain('文风基调：冷静克制')
+    expect(sent).not.toContain('toneStyle')
 
     expect(callAI).toHaveBeenCalledTimes(2)
     expect(vi.mocked(callAI).mock.calls.every(([request]) => request.requestLifecycle === lifecycle)).toBe(true)

@@ -51,6 +51,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
   const session = ref<EditorDraftSession>()
   /** 本章全部待处理的正文修订候选（新的在前）；pendingRevision 保留为最新一份，供工作流判断。 */
   const pendingRevisions = ref<ChapterRevision[]>([])
+  const revisionHistory = ref<ChapterRevision[]>([])
   const pendingRevision = computed<ChapterRevision | undefined>(() => pendingRevisions.value[0])
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let stableTimer: ReturnType<typeof setTimeout> | undefined
@@ -160,9 +161,10 @@ export function useChapterSession(options: ChapterSessionOptions) {
 
   async function refreshRevision() {
     const chapterId = options.chapterId.value
-    if (!chapterId) { pendingRevisions.value = []; return }
+    if (!chapterId) { pendingRevisions.value = []; revisionHistory.value = []; return }
     const rows = await novels.getChapterRevisions(chapterId)
     if (chapterId !== options.chapterId.value) return
+    revisionHistory.value = rows.filter(row => row.status !== 'pending').slice(0, 20)
     pendingRevisions.value = rows.filter(row => row.status === 'pending')
     markChanged()
   }
@@ -384,7 +386,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
     let target = revision
     if (edited) {
       const proposed = revision.proposedContent.slice(0, start) + finalText + revision.proposedContent.slice(end)
-      const candidate = await novels.proposeChapterRevision(n.id, c.id, proposed, 'user', '作者改写后采纳',
+      const candidate = await novels.proposeChapterRevision(n.id, c.id, proposed, 'user', '作者改写后采纳 · 来源修订 ' + revision.id,
         { selection: revision.selection, expectedBaseContent: revision.baseContent })
       if (!candidate) throw new Error('改后的文字与原文相同，正文没有变化。')
       target = candidate
@@ -424,7 +426,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
     if (!saved.value && !await saveNow()) throw new Error('正文尚未保存。')
     if (sequence !== loadSequence || content.value !== before || reviewSourceVersion.value !== version) throw new Error('正文已变化，请重新核对。')
     const revision = await novels.proposeChapterRevision(n.id, c.id, before.slice(0, start) + replacement + before.slice(end),
-      'user', '采纳审校修改', { expectedBaseContent: before })
+      'review', '采纳审校修改 · 批注 ' + findingId, { expectedBaseContent: before })
     if (!revision) throw new Error('正文没有变化。')
     const beforeWords = before.replace(/\s/g, '').length
     const accepted = await novels.acceptChapterRevision(n.id, c.id, revision.id, { findingId, reviewVersion: version })
@@ -492,7 +494,7 @@ export function useChapterSession(options: ChapterSessionOptions) {
     novel, chapter, content, title, loading, loadError, saving, saveError, saved, stale, flushStable, contextVersion,
     stableContent: computed(() => stable.value.content),
     reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime,
-    workflow, drafts, pendingRevision, pendingRevisions, hasPlan, saveNow, saveTitle, beginComposition, endComposition, restoreDraft, discardDraft, restoreVersion,
+    workflow, drafts, pendingRevision, pendingRevisions, revisionHistory, hasPlan, saveNow, saveTitle, beginComposition, endComposition, restoreDraft, discardDraft, restoreVersion,
     refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged, syncFromStore,
   }
 }

@@ -10,7 +10,7 @@ const config: EmbeddingConfig = {
   batchSize: 2,
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('Embedding 服务', () => {
   it('规范化 OpenAI 兼容接口地址', () => {
@@ -18,6 +18,19 @@ describe('Embedding 服务', () => {
     expect(embeddingEndpoint('https://example.com')).toBe('https://example.com/v1/embeddings')
     expect(embeddingEndpoint('https://open.bigmodel.cn/api/paas/v4')).toBe('https://open.bigmodel.cn/api/paas/v4/embeddings')
     expect(embeddingEndpoint('https://dashscope.aliyuncs.com/compatible-mode/v1')).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings')
+  })
+
+  it('每批使用本机配置的等待时间', async () => {
+    vi.useFakeTimers()
+    const request = vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    }))
+    vi.stubGlobal('fetch', request)
+    const outcome = expect(embedTextsWithProvider({ ...config, timeoutSeconds: 450 }, ['试'])).rejects.toThrow('向量请求超时（450秒）')
+    await vi.advanceTimersByTimeAsync(449999)
+    expect(request.mock.calls[0][1].signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await outcome
   })
 
   it('按批次请求并归一化向量', async () => {

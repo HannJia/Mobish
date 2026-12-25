@@ -12,7 +12,8 @@ export const useStyleArchiveStore = defineStore('styleArchive', () => {
     if (!Array.isArray(value) || value.some(row => !row?.id || !row.sections || !row.stats || !Array.isArray(row.anchors))) {
       throw new Error('文风库格式有误。')
     }
-    profiles.value = value
+    // 早先从结构精拆存来的档案，来源里带着内部编号。
+    profiles.value = value.map(row => ({ ...row, sourceLabel: String(row.sourceLabel || '').replace(/^(结构精拆) · [0-9a-f-]{36}$/, '$1') }))
   } catch { loadError.value = true }
 
   function commit(next: StyleProfile[]) {

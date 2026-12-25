@@ -35,6 +35,7 @@
         <button type="button" class="m-btn" :disabled="committing" @click="restart">重新选择文件</button>
         <button type="button" class="m-btn zhu" :disabled="!canCommit" :aria-busy="committing" @click="commit">{{ committing ? '正在导入…' : '导入并开始写下一章' }}</button>
       </div>
+      <p class="mi-note">导入后会另建一章空白的第 {{ preview!.chapters.length + 1 }} 章，打开就能接着写。</p>
       <p v-if="preview!.leading.trim()" class="mi-note">第一个章节标题之前的 {{ preview!.leading.trim().length }} 字会作为作品简介保存。</p>
       <div class="mi-grid">
         <nav class="mi-list" aria-label="章节列表">
@@ -146,7 +147,7 @@ async function commit() {
     // 摘要任务只建好、不发请求：作者在写作台看到预估后点「开始」才花费。预算默认留空（0），开始前由作者确认。
     importJobs.createJob(built.novel.id, { concurrency: 2, budgetTokens: 0, source: built.source, chapterIds: imported.map(chapter => chapter.id) })
     styleLearning.collectAuthorSamples(built.novel.id, imported.map(chapter => ({ id: chapter.id, content: chapter.content })), built.source.authoredBySelf)
-    message.success(`已导入 ${preview.value!.chapters.length} 章，接着写下一章吧`)
+    message.success(`已导入 ${imported.length} 章，并新建了空白的第 ${imported.length + 1} 章，接着写吧`)
     await router.push(`/write/${built.novel.id}/${built.nextChapterId}`)
   } catch (cause) {
     error.value = errorText(cause, '导入失败')

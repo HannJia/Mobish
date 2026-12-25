@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { canReserve } from '@/services/runRecord'
 import { callAI, type ChatCompletionResult, type ChatMessage } from '@/services/ai'
 import { safeAiErrorMessage } from '@/services/aiDiagnostics'
 import { storyMemorySourceFingerprint } from '@/services/aiRunRequestValidation'
@@ -139,7 +140,7 @@ export const useManuscriptImportStore = defineStore('manuscriptImport', () => {
     try {
       result = await callAI({ model, messages: request.messages, maxTokens: request.maxTokens, signal,
         taskName: request.taskName, stream: true, onChunk: () => {},
-        idleTimeoutMs: 60_000, noAutomaticRetry: true, disableThinking: true,
+        noAutomaticRetry: true, disableThinking: true,
         // Capture usage even when callAI rejects a received response after decoding.
         requestLifecycle: {
           async beforeRequest() {},
@@ -249,7 +250,7 @@ export const useManuscriptImportStore = defineStore('manuscriptImport', () => {
         await schedule.checkpoint()
         continue
       }
-      if (job.usedTokens + run.reserved + plan.reserved > schedule.budget()) {
+      if (!canReserve({ tokens: job.usedTokens + run.reserved, tokenLimit: schedule.budget() }, plan.reserved)) {
         // Let admitted requests settle before deciding that their reserved tokens have been spent.
         if (!active.size) return schedule.stop('budget', '已用到设定的 Token 上限')
         await Promise.race(active)

@@ -186,6 +186,7 @@ import { createEmptyCreationDraft, validateCreationStage, type ContractCardVersi
 import { adoptContractSuggestion, contractCards, contractCardConfirmed, contractCardHistory, contractCardVersionValues, materializeContractConfirmations, normalizeContractCardHistory, recordContractCardChanges, restoreContractCardVersion, toggleContractCard } from '@/services/storyContract'
 import ContractExplorationPanel from './ContractExplorationPanel.vue'
 import { useConfigStore } from '@/stores/config'
+import { wanWordRange } from '@/utils/format'
 import { suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions'
 
 const props = defineProps<{
@@ -293,11 +294,6 @@ const labels = {
   romanceDirection: '感情线方向', worldRules: '世界规则', forbiddenTopics: '禁用内容', authorPreferences: '作者偏好',
 }
 
-function formatWanWords(words: number): string {
-  const wan = Math.round((words / 10000) * 100) / 100
-  return `${Number(wan.toFixed(2))}万字`
-}
-
 const historyTimeFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 function formatVersionTime(iso: string): string {
   const ts = Date.parse(iso)
@@ -324,9 +320,8 @@ function summarizeValues(cardId: string, source: Partial<StoryContract>): string
     const text = Array.isArray(value) ? value.filter(Boolean).join('、') : value
     if (text) parts.push(String(text))
   }
-  if (minWord && maxWord) parts.splice(1, 0, `${formatWanWords(minWord)}至${formatWanWords(maxWord)}`)
-  else if (minWord) parts.splice(1, 0, `最少 ${formatWanWords(minWord)}`)
-  else if (maxWord) parts.splice(1, 0, `最多 ${formatWanWords(maxWord)}`)
+  const range = wanWordRange(minWord, maxWord)
+  if (range) parts.splice(1, 0, range)
   return parts.join(' · ')
 }
 

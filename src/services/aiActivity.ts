@@ -96,7 +96,8 @@ export function startAiActivity(name: string, parentId?: string): AiActivity {
   activities.push(activity)
   activeIds.add(activity.id)
   activeAiCount.value = activeIds.size
-  return activity
+  // 返回列表里的响应式对象：直接改原始对象的状态，底栏不会跟着更新。
+  return activities[activities.length - 1]
 }
 
 export function finishAiActivity(activity: AiActivity, error?: unknown) {

@@ -1,6 +1,7 @@
 import { confirmTestStoryContract as confirmStoryContract } from '@/test/contractCardsFixture'
 import { describe, expect, it } from 'vitest'
 import type { Novel } from '@/types/novel'
+import { defaultWritingStyle } from '@/data/styles'
 import { buildConfirmedSkeletonConstraint, buildPlotSkeletonFromOutline, buildPlotSkeletonPrompt, confirmCreationSkeleton,  reviseStoryContract, createCreationDraftFromNovel, syncCreationDraftFromOutline, syncCreationDraftPlanning } from './reconstructionCreation'
 
 const now = '2026-10-26T00:00:00.000Z'
@@ -52,6 +53,19 @@ describe('reconstruction creation protocol', () => {
     expect(draft.contract.pointOfView).toBe('第三人称限知')
     expect(draft.contract.styleDirection).toContain('暗黑压抑')
     expect(() => buildPlotSkeletonPrompt(draft.contract)).toThrow('请先确认作品契约')
+  })
+
+  it('作者没选过的文风在契约里留空，只写选过的几项', () => {
+    const novel = makeNovel()
+    novel.writingStyle = { ...defaultWritingStyle(), dialogueStyle: 'crisp' }
+    const { contract } = createCreationDraftFromNovel(novel, now)
+    expect(contract.pointOfView).toBe('')
+    expect(contract.styleDirection).toBe('简洁利落')
+  })
+
+  it('没填过篇幅时契约留空，作品形式等作者来定，不写死成连载', () => {
+    const { contract } = createCreationDraftFromNovel({ ...makeNovel(), targetWordCountMin: 0, targetWordCountMax: 0 }, now)
+    expect(contract).toMatchObject({ format: 'undecided', targetWordCountMin: undefined, targetWordCountMax: undefined })
   })
 
   it('turns a readable outline into a reviewable skeleton and requires explicit confirmation', () => {

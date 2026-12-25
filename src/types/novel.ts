@@ -608,6 +608,8 @@ export interface CreateWizardForm {
   tags: string[]
   targetWordCountMin: number
   targetWordCountMax: number
+  /** 灵感对话里作者说过的作品形式；没说过就不填。 */
+  format?: 'serial' | 'complete'
   writingStyle: WritingStyle
   // 第二页
   settings: NovelSettings

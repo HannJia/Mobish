@@ -59,6 +59,7 @@ export function prepareStoryCreation(
 
   const creationDraft: CreationDraft = createCreationDraftFromNovel(novel, now)
   creationDraft.entry = creationEntryForMethod[entry]
+  if (entry === 'inspiration' && capturedForm.format) creationDraft.contract.format = capturedForm.format
   if (capturedForm.creationInput) creationDraft.initialInput = capturedForm.creationInput
   return {
     novel,

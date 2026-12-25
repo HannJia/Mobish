@@ -60,21 +60,22 @@
           <p>选一种方式开始。三种方式得到的方案，都能在方案台里继续修改。</p>
         </div>
         <div class="skeleton-start-cards">
-          <article class="start-card recommended">
-            <h4><V3Icon name="spark" size="s" />AI 生成候选 <span class="start-tag">推荐</span></h4>
-            <p>按已确认的作品契约，生成 3 个可以互相比较的故事方向，约需一分钟。</p>
-            <button type="button" class="m-btn zhu" :disabled="contractBusy" @click="requestSkeletonGeneration()">生成故事骨架候选</button>
+          <article class="start-card" :class="{ recommended: !creationDraft?.initialInput?.outline }">
+            <h4><V3Icon name="spark" size="s" />AI 生成候选 <span v-if="!creationDraft?.initialInput?.outline" class="start-tag">推荐</span></h4>
+            <p v-if="creationDraft?.initialInput?.outline">根据契约另拟多个方向，可能偏离原纲。</p>
+            <p v-else>按已确认的作品契约，生成 2 到 3 个可以互相比较的故事方向，约需一两分钟。</p>
+            <button type="button" class="m-btn" :class="{ zhu: !creationDraft?.initialInput?.outline }" :disabled="contractBusy" @click="requestSkeletonGeneration()">生成故事骨架候选</button>
           </article>
           <article class="start-card">
             <h4><V3Icon name="edit" size="s" />手写一个方案</h4>
             <p>从空白骨架开始，自己写主线、结局和关键节点。不需要模型。</p>
             <button type="button" class="m-btn" :disabled="contractBusy" @click="createSkeleton">手写新方案</button>
           </article>
-          <section class="start-card manual-outline paper-panel" aria-label="手动准备大纲">
-            <h4><V3Icon name="file" size="s" />粘贴已有大纲</h4>
+          <section class="start-card manual-outline paper-panel" :class="{ recommended: creationDraft?.initialInput?.outline }" aria-label="手动准备大纲">
+            <h4><V3Icon name="file" size="s" />{{ creationDraft?.initialInput?.outline ? '沿用已导入的大纲' : '粘贴已有大纲' }}</h4>
             <p>已有大纲？贴进来自动提取故事骨架，再逐项核对。不需要模型。</p>
             <V3Input v-model:value="manualOutline" type="textarea" :rows="5" aria-label="手写或粘贴大纲" placeholder="例如：## 小说简介、## 第一卷、## 结局方向" />
-            <button type="button" class="m-btn" :disabled="!manualOutline.trim() || contractBusy" @click="saveManualOutline">保存大纲并核对骨架</button>
+            <button type="button" class="m-btn" :class="{ zhu: creationDraft?.initialInput?.outline }" :disabled="!manualOutline.trim() || contractBusy" @click="saveManualOutline">保存大纲并核对骨架</button>
           </section>
         </div>
         <p class="skeleton-start-status" role="status"><i aria-hidden="true" />还没有故事骨架候选</p>
@@ -140,6 +141,7 @@
               <button type="button" class="m-btn sm ghost" :disabled="contractBusy" @click="bookTitleInput = undefined">取消</button>
               <button type="submit" class="m-btn sm pri" :disabled="outlineActionsBusy || !bookTitleInput.trim()">保存书名</button>
             </div>
+            <p class="m-tiny m-muted">确认并规划分卷时会一起保存。</p>
             <p v-if="bookTitleError" class="side-err" role="alert">{{ bookTitleError }}</p>
           </form>
           <div v-if="creationDraft?.outlineCandidate?.source === 'model' || outlineTitles.length" class="outline-title-options" role="group" aria-label="大纲书名候选">
@@ -618,9 +620,10 @@ function editOutlineTitle(title = creationDraft.value?.contract.title) {
   bookTitleError.value = ''
 }
 
-async function saveOutlineTitle() {
+/** 返回书名是否已经存好。 */
+async function saveOutlineTitle(): Promise<boolean> {
   const title = bookTitleInput.value?.trim()
-  if (!title || !contractConfirmed.value || outlineActionsBusy.value) return
+  if (!title || !contractConfirmed.value || outlineActionsBusy.value) return false
   const previousTitle = novel.value?.title
   contractBusy.value = true
   bookTitleError.value = ''
@@ -635,8 +638,10 @@ async function saveOutlineTitle() {
     }
     bookTitleInput.value = undefined
     message.success('书名已保存')
+    return true
   } catch (error) {
     bookTitleError.value = errorText(error, '书名保存失败')
+    return false
   } finally { contractBusy.value = false }
 }
 
@@ -1007,6 +1012,9 @@ async function saveOutlineEdit() {
 
 async function acceptOutline() {
   if (acceptingOutline.value || generationBusy.value || contractBusy.value || editingOutline.value || editingContract.value || !visibleOutlineContent.value) return
+  // 选好或改好的书名还没点「保存书名」时一起存下；没存成就留在这一页。
+  const title = bookTitleInput.value?.trim()
+  if (title && title !== creationDraft.value?.contract.title && !await saveOutlineTitle()) return
   acceptingOutline.value = true
   try {
     await commitCreation({ action: 'accept-outline', content: visibleOutlineContent.value })
@@ -1444,6 +1452,7 @@ onUnmounted(() => {
 .start-card h4 { display: flex; align-items: center; gap: 6px; margin: 0; font: 600 15px var(--f-serif); }
 .start-card p { margin: 0; color: var(--ink-3); font-size: 13px; line-height: 1.7; }
 .start-card > .m-btn { margin-top: auto; }
+.start-card.manual-outline.recommended { order: -1; }
 .start-card.manual-outline { max-width: none; padding: 18px; }
 .start-card.manual-outline p { color: var(--ink-3); line-height: 1.7; }
 .start-card.manual-outline > .m-btn { margin-top: 0; }

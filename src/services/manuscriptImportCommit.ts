@@ -1,6 +1,7 @@
 import type { Novel } from '@/types/novel'
 import type { ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
-import { buildChapter, defaultSettings, defaultWritingStyle } from '@/stores/novel'
+import { defaultWritingStyle } from '@/data/styles'
+import { buildChapter, defaultSettings } from '@/stores/novel'
 import { chapterBody, type ManuscriptPreview } from './manuscriptImportSource'
 import { prepareStoryCreation } from './storyCreation'
 

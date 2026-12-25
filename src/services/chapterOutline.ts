@@ -1,9 +1,31 @@
 import type { ChapterPlan, Novel } from '@/types/novel'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
+import { volumeChapterRanges, volumeForChapterPlan } from './volumeParsing'
+
+export function isActiveSinglePlan(plan: ChapterPlan) {
+  return plan.status !== 'archived' && plan.targetChapterStart === plan.targetChapterEnd
+}
 
 export function effectiveSinglePlan(novel: Novel, chapterNumber: number): ChapterPlan | undefined {
-  return novel.chapterPlans?.find(plan => plan.status !== 'archived'
-    && plan.targetChapterStart === chapterNumber - 1 && plan.targetChapterEnd === chapterNumber - 1)
+  return novel.chapterPlans?.find(plan => isActiveSinglePlan(plan) && plan.targetChapterStart === chapterNumber - 1)
+}
+
+/** 与逐章细纲按相同的全书章号分卷。已建章节（包括空白章）优先，同一章只取第一条有效计划。 */
+export function unwrittenPlansByVolume(novel: Novel) {
+  const groups = new Map<string | undefined, ChapterPlan[]>()
+  if (!novel.chapterPlans?.length) return groups
+  const occupied = new Set(novel.chapters.map(chapter => chapter.chapterIndex))
+  const ranges = volumeChapterRanges(novel.volumes)
+  for (const plan of novel.chapterPlans) {
+    if (!isActiveSinglePlan(plan) || occupied.has(plan.targetChapterStart)) continue
+    occupied.add(plan.targetChapterStart)
+    const volumeId = volumeForChapterPlan(ranges, plan)
+    const group = groups.get(volumeId)
+    if (group) group.push(plan)
+    else groups.set(volumeId, [plan])
+  }
+  for (const plans of groups.values()) plans.sort((a, b) => a.targetChapterStart - b.targetChapterStart)
+  return groups
 }
 
 /** rawTitle：审校的输入签名存在作者数据里，审校要原样写标题；写作时去掉标题里重复的章号。 */

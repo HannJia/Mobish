@@ -11,6 +11,7 @@ import { splitReviewChunks } from './chapterReviewCheckpoint'
 import { materializeReviewContexts } from './reviewContextPlan'
 import { createProjectionScope, getActiveProjectionScope, withProjectionScope } from './effectiveStory'
 import { reviewCreationDraft } from './reconstructionPlanning'
+import { formatWritingStyle } from '@/data/styles'
 
 export interface ChapterReviewSources {
   knowledge?: KnowledgeBase[]
@@ -36,7 +37,7 @@ export function projectChapterReview(novel: Novel, chapter: Chapter, sources: Ch
     const baseline = reviewable ? undefined : { content: buildAnalysisSourceVersionId(chapter.content), context: build('') }
     const contextVersion = buildAnalysisSourceVersionId(JSON.stringify({ chapter: [chapter.id, chapter.chapterIndex],
       parts, baseline, localBlock, alerts }))
-    return { contextVersion, localBlock, alerts, buildContext: (text: string): ReviewContext => {
+    return { contextVersion, localBlock, alerts, styleText: formatWritingStyle(novel.writingStyle).slice(0, 500), buildContext: (text: string): ReviewContext => {
       const context = contexts.get(text)
       if (!context) throw new Error('审校分段不属于当前正文，不能发送未绑定的审校输入')
       // Callers may add request details without mutating the captured identity.

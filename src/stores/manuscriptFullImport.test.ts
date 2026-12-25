@@ -99,7 +99,7 @@ describe('完整导入', () => {
     expect(estimate.requests).toBe(5)
     await store.startFull(job.id)
     expect(callAI).toHaveBeenCalledTimes(5)
-    expect(callAI).toHaveBeenCalledWith(expect.objectContaining({ stream: true, idleTimeoutMs: 60_000, noAutomaticRetry: true, disableThinking: true }))
+    expect(callAI).toHaveBeenCalledWith(expect.objectContaining({ stream: true, onChunk: expect.any(Function), noAutomaticRetry: true, disableThinking: true }))
     const id = `import:${job.id}:character:阿青`
     expect(publishImportCandidates).toHaveBeenCalledWith(novel.id, [expect.objectContaining({
       id, chapterId: 'c1', type: 'fact', source: 'import', status: 'proposed',

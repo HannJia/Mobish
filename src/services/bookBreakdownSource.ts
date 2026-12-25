@@ -56,7 +56,7 @@ export function scanBookHeadings(text: string): BookHeading[] {
   return headings
 }
 
-export function makeBreakdownSource(title: string, text: string, origin: BreakdownOrigin, version?: string): BreakdownSource {
+export function makeBreakdownSource(title: string, text: string, origin: BreakdownOrigin, version?: string, keepEmpty = false): BreakdownSource {
   const virtualEntry: KBEntry = { id: '', title, content: text, category: '', summary: '', tags: [], createdAt: '', updatedAt: '' }
   const sections: BreakdownSection[] = []
   const headings = scanBookHeadings(text)
@@ -82,7 +82,7 @@ export function makeBreakdownSource(title: string, text: string, origin: Breakdo
         offset = next
       }
     }
-    if (!blocks.length) return
+    if (!blocks.length && !(keepEmpty && heading?.kind === 'chapter')) return
     if (!heading && !headings.length) {
       let group: BreakdownBlock[] = []
       let startOfGroup = blocks[0].start
@@ -114,24 +114,24 @@ export function makeBreakdownSource(title: string, text: string, origin: Breakdo
   return { title, text, sections, origin, version: version || buildAnalysisSourceVersionId(JSON.stringify([title, text])) }
 }
 
-export function knowledgeBreakdownSource(baseId: string, entry: KBEntry) {
-  return makeBreakdownSource(entry.title, entry.content, { kind: 'knowledge', baseId, entryId: entry.id }, entrySourceVersion(baseId, entry))
+export function knowledgeBreakdownSource(baseId: string, entry: KBEntry, keepEmpty = false) {
+  return makeBreakdownSource(entry.title, entry.content, { kind: 'knowledge', baseId, entryId: entry.id }, entrySourceVersion(baseId, entry), keepEmpty)
 }
 
-export function manuscriptBreakdownSource(novel: Novel): BreakdownSource {
+export function manuscriptBreakdownSource(novel: Novel, keepEmpty = false): BreakdownSource {
   let text = ''
   const sections: BreakdownSection[] = []
   let paragraph = 0
   const chapters = [...novel.chapters].sort((left, right) => left.chapterIndex - right.chapterIndex)
   for (const chapter of chapters) {
-    if (!chapter.content.trim()) continue
+    if (!keepEmpty && !chapter.content.trim()) continue
     const shift = text.length
     const original = chapter.content
     const parts = makeBreakdownSource(chapter.title, original, { kind: 'file' }).sections
     const blocks = parts.flatMap(part => part.blocks.map(block => ({ start: block.start + shift, end: block.end + shift,
       paragraph: block.paragraph + paragraph })))
-    if (!blocks.length) continue
-    paragraph = blocks[blocks.length - 1].paragraph
+    if (!blocks.length && !keepEmpty) continue
+    if (blocks.length) paragraph = blocks[blocks.length - 1].paragraph
     text += original + '\n\n'
     const volume = novel.volumes.find(item => item.volumeIndex === chapter.volumeIndex)
     sections.push({ key: chapter.id, title: `第${chapter.chapterIndex + 1}章 · ${chapter.title}`, volume: volume?.title || '', blocks })
@@ -140,9 +140,18 @@ export function manuscriptBreakdownSource(novel: Novel): BreakdownSource {
   return { title: novel.title, origin: { kind: 'manuscript', novelId: novel.id }, version, text, sections }
 }
 
+/** 引句的前后文。有章节的原文只取本章，免得带出相邻章的正文和章名。 */
+export function quoteContext(source: BreakdownSource, evidence: { start: number; end: number; sectionKey: string }, size: number) {
+  const section = source.sections.find(item => item.key === evidence.sectionKey)
+  const whole = !section?.blocks.length || /^part-\d+$/.test(section.key)
+  const from = whole ? 0 : section.blocks[0].start, to = whole ? source.text.length : section.blocks[section.blocks.length - 1].end
+  return { before: source.text.slice(Math.max(from, evidence.start - size), evidence.start),
+    after: source.text.slice(evidence.end, Math.min(to, evidence.end + size)) }
+}
+
 export function openingSections(source: BreakdownSource): string[] {
-  const chapters = source.sections.filter(section => CHAPTER.test(section.title) && !FRONT_MATTER.test(section.title))
-  const body = chapters.length ? chapters : source.sections.filter(section => !FRONT_MATTER.test(section.title) && section.title !== '卷首')
+  const chapters = source.sections.filter(section => section.blocks.length && CHAPTER.test(section.title) && !FRONT_MATTER.test(section.title))
+  const body = chapters.length ? chapters : source.sections.filter(section => section.blocks.length && !FRONT_MATTER.test(section.title) && section.title !== '卷首')
   return body.slice(0, 3).map(section => section.key)
 }
 

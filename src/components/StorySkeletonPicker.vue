@@ -28,7 +28,7 @@
     <div v-else-if="!generation && !hideEmpty" class="stage start-empty">
       <div class="start-inner">
         <h3>尚未生成故事骨架候选</h3>
-        <p>可以让 AI 根据已确认的作品契约生成 3 个不同方向的故事骨架，或直接手写一个方案。</p>
+        <p>可以让 AI 根据已确认的作品契约生成 2 到 3 个不同方向的故事骨架，或直接手写一个方案。</p>
         <div class="start-actions">
           <button type="button" class="m-btn pri" :disabled="busy" @click="emit('regenerate')">重新生成候选</button>
           <button type="button" class="m-btn" :disabled="busy" @click="emit('create')">手写新方案</button>

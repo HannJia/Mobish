@@ -74,6 +74,7 @@ export async function publishBreakdownHandoff(job: BreakdownJob, source: Breakdo
   const libraries = useKnowledgeStore()
   const sessions = useInspirationSessionsStore()
   const workspace = useReconstructionWorkspaceStore()
+  if (job.deep) throw new Error('结构精拆请先确认脱敏预览。')
   if (!cards.length || !input.title.trim() || !input.text.trim()) throw new Error('请勾选成果并填写要采用的内容。')
   if (store.runningId || store.busy) throw new Error('请等待当前拆书操作结束。')
   store.assertSourceVersion(job)

@@ -20,7 +20,7 @@ const props = defineProps<{
   placeholder?: string
   precision?: number
 }>()
-const emit = defineEmits<{ 'update:value': [value: number | null] }>()
+const emit = defineEmits<{ 'update:value': [value: number | null]; adjusted: [entered: number, applied: number] }>()
 
 function onChange(event: Event) {
   const input = event.target as HTMLInputElement
@@ -37,5 +37,6 @@ function onChange(event: Event) {
   if (props.max !== undefined) next = Math.min(props.max, next)
   input.value = String(next)
   emit('update:value', next)
+  if (next !== Number(raw)) emit('adjusted', Number(raw), next)
 }
 </script>

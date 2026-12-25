@@ -91,7 +91,7 @@
           <button type="button" class="m-btn xs zhu" :disabled="busy" @click="adopt(candidate)">{{ view?.outline ? '采纳，替换本章细纲' : '采纳' }}</button></div>
       </div>
       <template v-if="view">
-        <section class="ol-sec"><h4>剧情<span class="sp" /><small class="ol-count">{{ view.plot.length }} 字</small></h4><p class="ol-plot">{{ view.plot || '（还没写剧情）' }}</p></section>
+        <section class="ol-sec"><h4>{{ view.fromGoal ? '章节目标' : '剧情' }}<span class="sp" /><small class="ol-count">{{ view.plot.length }} 字</small></h4><p class="ol-plot">{{ view.plot || '（还没写剧情）' }}</p></section>
         <section v-if="view.keyEvents.length" class="ol-sec"><h4>关键事件</h4><ol class="ol-steps"><li v-for="(item, index) in view.keyEvents" :key="index">{{ item }}</li></ol></section>
         <section v-if="view.endingState" class="ol-sec"><h4>章末落点</h4><p class="ol-end">{{ view.endingState }}</p></section>
         <section v-if="view.outline" class="ol-sec"><h4>视角与出场人物<span class="sp" /><small class="ol-hint">点人物看截至本章开始前知道什么</small></h4>
@@ -130,7 +130,7 @@ import V3Icon from '@/v3/components/V3Icon.vue'
 import { useMessage } from '@/v3/feedback'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { useNovelStore } from '@/stores/novel'
-import { effectiveWithheldReveals } from '@/services/chapterOutline'
+import { effectiveSinglePlan, effectiveWithheldReveals } from '@/services/chapterOutline'
 import { errorText } from '@/services/userFacingError'
 import { chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { chapterThreads, type ChapterThread } from '@/services/chapterThreads'
@@ -149,8 +149,7 @@ const draft = ref<Draft>()
 const busy = ref(false)
 watch(() => props.chapterNumber, () => { draft.value = undefined })
 
-const singlePlan = (number: number) => props.novel.chapterPlans?.find(plan => plan.status !== 'archived'
-  && plan.targetChapterStart === number - 1 && plan.targetChapterEnd === number - 1)
+const singlePlan = (number: number) => effectiveSinglePlan(props.novel, number)
 const plan = computed(() => singlePlan(props.chapterNumber))
 const chapter = computed(() => props.novel.chapters.find(item => item.chapterIndex === props.chapterNumber - 1))
 const characters = computed(() => props.novel.characters)
@@ -159,7 +158,8 @@ const view = computed(() => {
   const current = plan.value
   if (!current) return undefined
   const outline = current.outline
-  return { title: current.title, outline, plot: outline?.plot ?? current.summary ?? current.objective,
+  const fromGoal = !outline && !current.summary?.trim() && !!current.objective?.trim()
+  return { title: current.title, outline, fromGoal, plot: fromGoal ? current.objective : outline?.plot ?? current.summary ?? '',
     keyEvents: outline?.keyEvents ?? current.beats, endingState: outline?.endingState ?? '' }
 })
 const castPeople = computed(() => {

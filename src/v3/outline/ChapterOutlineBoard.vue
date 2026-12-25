@@ -101,6 +101,7 @@
     <div class="ob-col ob-detail">
       <div class="ob-col-head"><h2>本章细纲</h2></div>
       <div class="ob-col-body">
+        <RhythmReference :key="novel.id" :novel-id="novel.id" :chapter="chapterNumber - current.start + 1" />
         <p v-if="selectedStage" class="ob-where">阶段「<b>{{ selectedStage.title }}</b>」第 {{ selectedStage.targetChapterStart + 1 }}–{{ selectedStage.targetChapterEnd + 1 }} 章
           <span v-if="selectedStage.endChange">阶段结束时：{{ selectedStage.endChange }}</span></p>
         <p v-else-if="staged?.stages.length" class="ob-where">本章未分阶段</p>
@@ -129,10 +130,12 @@ import { useMessage } from '@/v3/feedback'
 import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { volumeChapterRanges } from '@/services/volumeParsing'
+import { isActiveSinglePlan } from '@/services/chapterOutline'
 import { volumeStageGroups } from '@/services/volumeStages'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { errorText } from '@/services/userFacingError'
 import { chapterTitleForDisplay, chineseNumber } from '@/v3/write/chapterNumber'
+import RhythmReference from './RhythmReference.vue'
 import ChapterOutlinePanel from './ChapterOutlinePanel.vue'
 import VolumeStageDialog from './VolumeStageDialog.vue'
 import OutlinePersonSheet from './OutlinePersonSheet.vue'
@@ -154,7 +157,7 @@ const creating = ref(false)
 /** name 给左栏（序号已在印章里），title 给中间栏标题。 */
 interface VolumeRow { key: string; name: string; title: string; start: number; end: number }
 
-const singlePlans = computed(() => (props.novel.chapterPlans || []).filter(plan => plan.status !== 'archived' && plan.targetChapterStart === plan.targetChapterEnd))
+const singlePlans = computed(() => (props.novel.chapterPlans || []).filter(isActiveSinglePlan))
 const planAt = (number: number) => singlePlans.value.find(plan => plan.targetChapterStart === number - 1)
 const lastNumber = computed(() => Math.max(props.novel.chapters.length, ...singlePlans.value.map(plan => plan.targetChapterStart + 1)))
 /** 卷的章号范围按分卷预计章数顺排；超出最后一卷的章归到「未分卷」，没有分卷时整本书是一组。 */

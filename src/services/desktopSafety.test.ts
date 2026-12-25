@@ -36,11 +36,12 @@ describe('desktop file and instance safety', () => {
         : path.join(appData, mode === 'packaged' ? 'AI Novel Writer' : 'ai-novel-writer'))
       return true
     })
+    const appendSwitch = vi.fn()
     const source = fs.readFileSync(mainPath, 'utf8')
     vm.runInNewContext(source.slice(0, source.indexOf('// 判断是否为开发模式')), {
       require: (name: string) => name === 'electron' ? {
         app: { isPackaged: mode !== 'development', getPath: () => appData, setPath,
-          requestSingleInstanceLock: lock, commandLine: { appendSwitch: vi.fn() } },
+          requestSingleInstanceLock: lock, commandLine: { appendSwitch } },
         nativeImage: { createFromDataURL: () => ({}) },
       } : requireLocal(name),
       process: { env: mode === 'smoke'
@@ -49,6 +50,13 @@ describe('desktop file and instance safety', () => {
     })
     expect(lock).toHaveBeenCalledOnce()
     expect(setPath).toHaveBeenCalledTimes(mode === 'development' ? 0 : 1)
+    // 冒烟参数里的 in-process-gpu 会让进程在退出时随机崩溃（0x80000003）。
+    expect(appendSwitch).not.toHaveBeenCalledWith('in-process-gpu')
+  })
+  it('keeps the main window running while it is minimized, covered or the display is off', () => {
+    const source = fs.readFileSync(mainPath, 'utf8')
+    const options = source.slice(source.indexOf('mainWindow = new BrowserWindow({'), source.indexOf("mainWindow.on('close'"))
+    expect(options).toContain('backgroundThrottling: false')
   })
   it('retains original data if Windows rejects the final replacement', () => {
     const directory = temp()

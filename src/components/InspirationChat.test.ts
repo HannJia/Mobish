@@ -20,6 +20,7 @@ import { useInspirationSessionsStore } from '@/stores/inspirationSessions'
 import { parseInspirationSession } from '@/services/inspirationSessions'
 import { saveInspirationSessions } from '@/services/db/inspirationSessions'
 import { dialogs, runDialogAction } from '@/v3/feedback'
+import { finishAiActivity, startAiActivity, useAiActivities } from '@/services/aiActivity'
 
 vi.mock('@/services/inspiration', async original => ({
   ...await original<object>(),
@@ -895,6 +896,26 @@ describe('inspiration search controls', () => {
       expect(wrapper.text()).toContain('离开后写完的回复')
       wrapper.unmount()
     }
+  })
+
+  it('发一次对话底栏只算一项任务', async () => {
+    const { runningActivities } = useAiActivities(), before = runningActivities.value.length
+    let finish!: () => void
+    vi.mocked(chatInspiration).mockImplementation(async (...args) => {
+      const step = startAiActivity('模型请求', args[9])
+      await new Promise<void>(resolve => { finish = resolve })
+      finishAiActivity(step)
+      return { content: '写完了' }
+    })
+    const wrapper = mountChat()
+    await wrapper.find('textarea').setValue('结局怎么写')
+    await button(wrapper, '发送').trigger('click')
+    await flushPromises()
+    expect(runningActivities.value.length).toBe(before + 1)
+    finish()
+    await flushPromises()
+    expect(runningActivities.value.length).toBe(before)
+    wrapper.unmount()
   })
 
   it('a reopened chat shows the reply still running and then the finished reply', async () => {

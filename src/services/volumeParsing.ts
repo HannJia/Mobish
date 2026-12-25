@@ -55,7 +55,7 @@ export function recoverVolumeNarrativeFields(volume: Pick<Volume, 'summary' | 'k
   }
 }
 
-function volumeNumber(raw: string): number | undefined {
+export function volumeNumber(raw: string): number | undefined {
   if (/^\d+$/.test(raw)) {
     const value = Number(raw)
     return Number.isSafeInteger(value) && value > 0 ? value : undefined

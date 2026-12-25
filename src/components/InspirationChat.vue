@@ -185,7 +185,7 @@ import {
   inspirationContextLength,
   inspirationReplyText,
   inspirationSettingsSnapshot,
-  parseInspirationSettings,
+  restoreInspirationSettings,
   INSPIRATION_COMPACT_AT,
   INSPIRATION_CONTEXT_BUDGET,
   type InspirationMessage,
@@ -458,7 +458,7 @@ watch(selectedSessionId, id => emit('session-change', id), { immediate: true })
 
 function restoreDiscussionSettings(snapshot?: string, messageCount?: number) {
   discussionSettings.value = snapshot
-    ? parseInspirationSettings(snapshot, { ...initialForm, genre: '', subGenre: '' })
+    ? restoreInspirationSettings(snapshot, { ...initialForm, genre: '', subGenre: '' })
     : JSON.parse(JSON.stringify(initialForm))
   discussionSettings.value.writingMode = props.form.writingMode
   hasSettingsDraft.value = !!snapshot
@@ -704,7 +704,7 @@ function beginRun(kind: InspirationRun['kind'], progress: string) {
   inspirationRuns.set(sessionId, { kind, owner: instanceId, stream: '', progress, compacting: false, controller: markRaw(request) })
   const live = inspirationRuns.get(sessionId)!
   return {
-    sessionId, request, live,
+    sessionId, request, live, activityId: activity.id,
     /** 作者还在这个页面、看着这条会话：照常更新页面。否则写进会话记录。 */
     onScreen: () => !disposed && props.active && selectedSessionId.value === sessionId,
     end: () => {
@@ -726,7 +726,7 @@ async function respond() {
   if (!model?.apiKey.trim()) { error.value = '请先在设置中配置对话 / 联网模型（默认跟随大纲模型）及有效的 API 密钥，再重试回复'; return }
   const started = beginRun('reply', '正在自动压缩较早的对话…')
   if (!started) return
-  const { sessionId, request, live, onScreen, end } = started
+  const { sessionId, request, live, activityId, onScreen, end } = started
   error.value = ''
   requestWebSearch.value = webSearch.value
   const replyIndex = history.value.length
@@ -739,7 +739,7 @@ async function respond() {
       live.compacting = true
       context = await compactInspirationContext({ ...model }, snapshot, context, request.signal, (completed, total) => {
         live.progress = total ? `正在自动压缩上下文：已完成 ${completed}/${total} 批…` : '正在整理上下文…'
-      })
+      }, undefined, activityId)
       request.signal.throwIfAborted()
       const compacted = context
       if (onScreen()) { conversationContext.value = compacted; persistCurrentHistory() }
@@ -753,7 +753,7 @@ async function respond() {
         startedStreaming = true
         void scrollToReplyStart(request, replyIndex)
       }
-    }, requestWebSearch.value, [...knowledgeIds.value], context, JSON.parse(JSON.stringify(discussionSettings.value)))
+    }, requestWebSearch.value, [...knowledgeIds.value], context, JSON.parse(JSON.stringify(discussionSettings.value)), sessionId, activityId)
     request.signal.throwIfAborted()
     // 改用搜索服务的说明只提示一次，不写入对话记录。
     const { fallback, saveTitle, ...reply } = result
@@ -780,7 +780,7 @@ async function extract() {
   commitExtractionInput()
   const started = beginRun('extract', '正在整理设定…')
   if (!started) return
-  const { sessionId, request, live, onScreen, end } = started
+  const { sessionId, request, live, activityId, onScreen, end } = started
   error.value = ''
   void scrollToReplyStart(request, history.value.length)
   try {
@@ -788,11 +788,11 @@ async function extract() {
     const snapshot = JSON.parse(JSON.stringify(history.value)) as InspirationMessage[]
     const form = await extractInspirationSettings({ ...model }, snapshot, base, request.signal, (completed, total) => {
       live.progress = `正在整理设定：已完成 ${completed}/${total} 步…`
-    })
+    }, activityId)
     request.signal.throwIfAborted()
     live.progress = '设定已整理，正在压缩已聊内容…'
     const context = await compactInspirationContext({ ...model }, snapshot, undefined, request.signal,
-      (completed, total) => { live.progress = `正在压缩已聊内容：已完成 ${completed}/${total} 批…` }, 0)
+      (completed, total) => { live.progress = `正在压缩已聊内容：已完成 ${completed}/${total} 批…` }, 0, activityId)
     request.signal.throwIfAborted()
     if (onScreen()) {
       conversationContext.value = context

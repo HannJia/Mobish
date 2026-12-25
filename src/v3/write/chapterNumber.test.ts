@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chapterHeading, chapterLabel, chapterTitleForDisplay, chineseNumber } from './chapterNumber'
+import { chapterHeading, chapterLabel, chapterNumbers, chapterTitleForDisplay, chineseNumber } from './chapterNumber'
 
 describe('chineseNumber', () => {
   it.each([
@@ -52,4 +52,10 @@ describe('chapterLabel', () => {
   ])('writes %s for chapter index %i as %s', (title, index, expected) => {
     expect(chapterLabel(index, title)).toBe(expected)
   })
+})
+
+it('chapterNumbers 列出章号，章数多时只列前几章并写明总数', () => {
+  const chapters = Array.from({ length: 10 }, (_, chapterIndex) => ({ chapterIndex }))
+  expect(chapterNumbers(chapters.slice(1, 3))).toBe('第 2、3 章')
+  expect(chapterNumbers(chapters)).toBe('第 1、2、3、4、5、6、7、8 等 10 章')
 })

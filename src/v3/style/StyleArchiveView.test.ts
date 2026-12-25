@@ -94,6 +94,20 @@ describe('文风档案二期：拆书选段与出处回看', () => {
     wrapper.unmount()
   })
 
+  it('从结构精拆存来的旧档案不显示内部编号', async () => {
+    localStorage.setItem('mobish.styleArchive.v1', JSON.stringify([{ id: 'p1', name: '节奏与句式参考', description: '', source: 'reference',
+      sourceLabel: '结构精拆 · 77b8db26-79c9-4d29-a425-6ae27e623ad2', stats: measureStyle([{ label: '', text: '她把灯放下。' }]),
+      sections: { overview: '', syntax: '', diction: '', rhetoric: '', rhythm: '', distance: '', tone: '' }, writingRules: '短句', anchors: [],
+      createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z' }]))
+    setActivePinia(createPinia())
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('参考作品 · 结构精拆 · 2026')
+    button('查看与编辑').click()
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('77b8db26')
+    wrapper.unmount()
+  })
+
   it('links anchors from the author\'s own chapter back to that chapter', async () => {
     const novels = useNovelStore()
     const book = novels.addNovel({ workingTitle: '雾港', genre: '', subGenre: '', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,

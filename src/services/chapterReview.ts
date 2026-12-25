@@ -23,6 +23,8 @@ export async function requestCoveredContentReview(options: {
   novelId?: string
   model: ModelConfig
   buildContext: (text: string) => ReviewContext
+  /** 给模型看的写作风格说明；buildContext 里的原样资料只用来算标识。 */
+  styleText: string
   ensureCurrent: () => void
   signal?: AbortSignal
   activityParentId?: string
@@ -30,8 +32,6 @@ export async function requestCoveredContentReview(options: {
   onChunk?: (report: string) => void
   onRetry?: () => void
   requestLifecycle?: AiRequestLifecycle
-  /** 设置后改用输出空闲超时（无人值守的自动写作使用）。 */
-  idleTimeoutMs?: number
   checkpoint?: ReviewCheckpoint
   checkpointKey?: string
   onCheckpoint?: (coverage: ReviewCoverage) => Promise<void>
@@ -54,7 +54,7 @@ export async function requestCoveredContentReview(options: {
     options.signal?.throwIfAborted()
     ensureCurrent()
     const context = contexts.find(row => row.kind === kind && row.part.index === part.index)!.context
-    const messages = buildContentReviewPrompt(context, options.chapterIndex)
+    const messages = buildContentReviewPrompt(context, options.chapterIndex, options.styleText)
     if (kind === 'global') {
       messages[1].content += '\n【本次范围：全章各段事实摘要关系复核】\n以下是每一段原文检查产生的事实摘要，不是逐字正文。只核对各段之间的时间、数值、人物状态与事件因果冲突；原文细节已分别检查，不声称在这里重读全文。意见引用摘要及段号，不得编造原句。按上述报告格式给出唯一结论。\n' + facts
     } else if (part.total > 1) {
@@ -66,7 +66,7 @@ export async function requestCoveredContentReview(options: {
         model: options.model, skillTask: 'review', novelId: options.novelId, messages, stream: true, maxTokens: effectiveMaxTokens,
         taskName: kind === 'global' ? '内容审查（全章关系复核）' : part.total > 1 ? `内容审查（分段 ${part.index + 1}/${part.total}）` : attempt ? '内容审查（重试）' : '内容审查',
         signal: options.signal, noAutomaticRetry: true, activityParentId: options.activityParentId,
-        requestLifecycle: options.requestLifecycle, idleTimeoutMs: options.idleTimeoutMs,
+        requestLifecycle: options.requestLifecycle,
         onChunk: chunk => {
           report += chunk
           if (part.total === 1) options.onChunk?.(report)

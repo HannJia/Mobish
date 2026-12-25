@@ -1,6 +1,7 @@
 import type { DataPanelItem, DataPanelField, Novel, Character, EquipmentState } from '@/types/novel'
 import type { ImagePlacement, ImageProjectManifest } from '@/types/image'
-import { projectDataPanelReferences } from '@/services/dataPanelReference'
+import { bindDataPanelProposalSource } from '@/services/dataPanelProposalSource'
+import { captureDataPanelReferenceItem, projectDataPanelReferences, recordDataPanelReference } from '@/services/dataPanelReference'
 
 type CharacterWithPanel = Character & { dataPanelId?: string }
 
@@ -28,7 +29,7 @@ function descriptionField(description: string): DataPanelField[] {
 
 function panelForCharacter(novel: Novel, character: CharacterWithPanel): DataPanelItem | undefined {
   const explicit = character.dataPanelId && novel.dataPanels?.find(item => item.id === character.dataPanelId)
-  if (explicit) return explicit
+  if (explicit && explicit.category === '角色' && (!explicit.characterId || explicit.characterId === character.id)) return explicit
   return novel.dataPanels?.find(item => item.category === '角色' && item.characterId === character.id)
 }
 
@@ -38,7 +39,11 @@ export function ensureCharacterDataPanel(novel: Novel, character: Character): Da
   const existing = panelForCharacter(novel, target)
   if (existing) {
     target.dataPanelId = existing.id
-    if (!existing.characterId) existing.characterId = character.id
+    if (!existing.characterId) {
+      const before = captureDataPanelReferenceItem(existing)
+      existing.characterId = character.id
+      recordDataPanelReference(existing, before, { kind: 'author' }, now(), crypto.randomUUID())
+    }
     return existing
   }
   const timestamp = now()
@@ -60,9 +65,11 @@ export function ensureEquipmentItemPanel(
   const name = input.name.trim()
   if (!name) throw new Error('道具或装备名称不能为空')
   const owner = input.ownerCharacterId ? novel.characters.find(character => character.id === input.ownerCharacterId) : undefined
+  if (input.ownerCharacterId && !owner) throw new Error('持有人已不存在，请重新选择。')
   const ownerPanel = owner ? ensureCharacterDataPanel(novel, owner) : undefined
   const existing = novel.dataPanels.find(item => equipmentCategories.has(item.category) && item.name === name)
   if (existing) {
+    const before = captureDataPanelReferenceItem(existing)
     existing.category = input.category
     if (input.ownerCharacterId !== undefined) existing.ownerItemId = ownerPanel?.id
     existing.equipmentState ||= 'stored'
@@ -72,6 +79,7 @@ export function ensureEquipmentItemPanel(
       else existing.fields.push(...descriptionField(input.description))
     }
     existing.updatedAt = now()
+    recordDataPanelReference(existing, before, { kind: 'author' }, existing.updatedAt, crypto.randomUUID())
     return existing
   }
   const timestamp = now()
@@ -84,13 +92,30 @@ export function ensureEquipmentItemPanel(
   return item
 }
 
-export function transferEquipmentOwner(novel: Novel, itemPanelId: string, nextCharacterId: string | null): DataPanelItem | undefined {
+export function transferEquipmentOwner(novel: Novel, itemPanelId: string, nextCharacterId: string | null | undefined,
+  edit?: { name: string; chapterId?: string; quote?: string }): DataPanelItem | undefined {
   const item = novel.dataPanels?.find(row => row.id === itemPanelId)
   if (!item || !equipmentCategories.has(item.category)) return undefined
   const next = nextCharacterId ? novel.characters.find(character => character.id === nextCharacterId) : undefined
-  item.ownerItemId = next ? ensureCharacterDataPanel(novel, next).id : undefined
+  if (nextCharacterId && !next) throw new Error('持有人已不存在，请重新选择。')
+  const chapter = edit?.chapterId && novel.chapters.find(row => row.id === edit.chapterId)
+  if (edit?.chapterId && !chapter) throw new Error('来源章节已不存在。')
+  const binding = chapter && bindDataPanelProposalSource(novel, chapter, {
+    itemId: item.id, itemName: item.name, fieldId: 'ownerItemId', fieldName: '持有人',
+    oldValue: item.ownerItemId || '', newValue: nextCharacterId || '', reason: edit?.quote || '', chapterIndex: chapter.chapterIndex,
+  }, 'chapter')
+  const timestamp = now()
+  const before = captureDataPanelReferenceItem(item)
+  if (nextCharacterId !== undefined) item.ownerItemId = next ? ensureCharacterDataPanel(novel, next).id : undefined
   item.equipmentState ||= 'stored'
-  item.updatedAt = now()
+  item.updatedAt = timestamp
+  recordDataPanelReference(item, before, chapter && binding && binding.kind === 'chapter'
+    ? { ...binding, chapterIndex: chapter.chapterIndex } : { kind: 'author' }, timestamp, crypto.randomUUID())
+  if (edit?.name.trim() && edit.name.trim() !== item.name) {
+    const renamed = captureDataPanelReferenceItem(item)
+    item.name = edit.name.trim()
+    recordDataPanelReference(item, renamed, { kind: 'author' }, timestamp, crypto.randomUUID())
+  }
   return item
 }
 
@@ -100,9 +125,9 @@ export function characterCarriedItems(
   manifest: ImageProjectManifest,
   options: { atChapterIndex?: number; snapshots?: DataPanelItem[] } = {},
 ): CharacterCarriedItem[] {
-  const panelId = (character as CharacterWithPanel).dataPanelId || panelForCharacter(novel, character)?.id
+  const panelId = panelForCharacter(novel, character)?.id
   if (!panelId) return []
-  const panels = options.snapshots || (options.atChapterIndex === undefined ? novel.dataPanels || [] : projectDataPanelReferences(novel, options.atChapterIndex).items)
+  const panels = options.snapshots || (options.atChapterIndex === undefined ? novel.dataPanels || [] : projectDataPanelReferences(novel, options.atChapterIndex + 1).items)
   const placements = manifest.placements.filter(placement => placement.targetKind === 'item')
   return panels
     .filter(item => equipmentCategories.has(item.category) && item.ownerItemId === panelId && !['consumed', 'lost'].includes(item.equipmentState || 'stored'))

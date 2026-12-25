@@ -10,6 +10,7 @@ import {
   inspirationContextLength,
   inspirationReplyText,
   parseInspirationSettings,
+  restoreInspirationSettings,
   inspirationSettingsSnapshot,
 } from './inspiration'
 import { parseInspirationSession } from './inspirationSessions'
@@ -147,7 +148,79 @@ describe('inspiration settings', () => {
     expect(prompt[prompt.length - 1].content).toMatch(/^继续讨论主角的选择。\n\n【界面附加格式】/)
     expect(messages[1].content).toBe('继续讨论主角的选择。')
     expect(JSON.stringify(prompt)).not.toContain('很早以前的原始长对话')
-    expect(inspirationContextLength(messages, context, form)).toBe(context.content.length + messages[1].content.length + inspirationSettingsSnapshot(form).length)
+    expect(inspirationContextLength(messages, context, form)).toBe(context.content.length + messages[1].content.length + inspirationSettingsSnapshot(form).length
+      - JSON.stringify(form.writingStyle).length + '{}'.length - '"styleUnprefilled":true,"lengthUnprefilled":true,'.length)
+  })
+
+  it('旧版存下的预填文风读取时清掉，新版选过的同名文风保留', () => {
+    const legacy = JSON.parse(inspirationSettingsSnapshot(base()))
+    delete legacy.styleUnprefilled
+    legacy.writingStyle = { narrativePov: 'third-limited', toneStyle: 'hot-blooded', descriptionDensity: 'balanced', dialogueStyle: 'crisp',
+      combatStyle: 'explosive', pacingControl: 'normal', emotionExpression: 'nuanced' }
+    const restored = restoreInspirationSettings(JSON.stringify(legacy), base())
+    expect(restored.writingStyle).toEqual({ ...base().writingStyle, dialogueStyle: 'crisp' })
+    const chosen = base()
+    chosen.writingStyle.toneStyle = 'hot-blooded'
+    expect(restoreInspirationSettings(inspirationSettingsSnapshot(chosen), base()).writingStyle).toEqual(chosen.writingStyle)
+  })
+
+  it('旧版预填的 80–120 万字读取时清掉，新版填的同样数字和别的数字都保留', () => {
+    const length = (snapshot: string) => {
+      const { targetWordCountMin, targetWordCountMax } = restoreInspirationSettings(snapshot, base())
+      return [targetWordCountMin, targetWordCountMax]
+    }
+    const chosen = inspirationSettingsSnapshot({ ...base(), targetWordCountMin: 80, targetWordCountMax: 120 })
+    expect(length(chosen)).toEqual([80, 120])
+    const { lengthUnprefilled: _, ...legacy } = JSON.parse(chosen)
+    expect(length(JSON.stringify(legacy))).toEqual([0, 0])
+    expect(length(JSON.stringify({ ...legacy, targetWordCountMin: 30, targetWordCountMax: 50 }))).toEqual([30, 50])
+    // 没填过就是没填过，不沿用当前表单里的数字。
+    expect(length(inspirationSettingsSnapshot({ ...base(), targetWordCountMin: 0, targetWordCountMax: 0 }))).toEqual([0, 0])
+  })
+
+  it('没填过目标字数时不发给模型，整理结果按作者说的篇幅来', async () => {
+    const form = { ...base(), targetWordCountMin: 0, targetWordCountMax: 0 }
+    const messages: InspirationMessage[] = [{ role: 'user', content: '四万字左右的中篇，一次写完。' }]
+    const signal = new AbortController().signal
+    vi.mocked(callAI).mockResolvedValue({ content: '{"targetWordCountMin":4,"targetWordCountMax":4,"format":"complete","settings":{"otherSettings":"一次写完"}}' })
+    expect(await extractInspirationSettings(model, messages, form, signal)).toMatchObject({ targetWordCountMin: 4, targetWordCountMax: 4, format: 'complete' })
+    const sent = (index: number) => vi.mocked(callAI).mock.calls[index][0].messages.filter(item => item.role === 'user').map(item => item.content).join('\n')
+    for (const unset of ['targetWordCount', 'lengthUnprefilled']) expect(sent(0)).not.toContain(unset)
+    vi.mocked(callAI).mockResolvedValue({ content: '{"settings":{"otherSettings":"篇幅没说"}}' })
+    const unsaid = await extractInspirationSettings(model, messages, form, signal)
+    expect(unsaid).toMatchObject({ targetWordCountMin: 0, targetWordCountMax: 0 })
+    expect(unsaid.format).toBeUndefined()
+    await extractInspirationSettings(model, messages, { ...form, targetWordCountMin: 30, targetWordCountMax: 50 }, signal)
+    expect(sent(2)).toContain('"targetWordCountMin":30,"targetWordCountMax":50')
+  })
+
+  it('作品形式随会话保存，换到没说过形式的会话时不沿用，认不出的值忽略', () => {
+    const said = inspirationSettingsSnapshot({ ...base(), format: 'complete' })
+    expect(restoreInspirationSettings(said, base()).format).toBe('complete')
+    expect(restoreInspirationSettings(inspirationSettingsSnapshot(base()), { ...base(), format: 'complete' }).format).toBeUndefined()
+    expect(parseInspirationSettings('{"format":"短篇","tags":[]}', base()).format).toBeUndefined()
+    expect(parseInspirationSettings('{"format":"serial"}', { ...base(), format: 'complete' }).format).toBe('serial')
+  })
+
+  it('没选过的文风不发给模型，作者选过的照发；所有请求归到同一项任务', async () => {
+    const form = base()
+    form.writingStyle.toneStyle = 'calm-calculated'
+    form.writingStyle.narrativePov = 'third-limited'
+    vi.mocked(callAI).mockResolvedValue({ content: '先聊主角。' })
+    const signal = new AbortController().signal, messages: InspirationMessage[] = [{ role: 'user', content: '从零开始构思。' }]
+    await chatInspiration(model, messages, signal, () => {}, false, [], undefined, form, 'session', 'task')
+    await extractInspirationSettings(model, messages, form, signal, undefined, 'task').catch(() => {})
+    await compactInspirationContext(model, messages, undefined, signal, undefined, 0, 'task')
+    const requests = vi.mocked(callAI).mock.calls.map(([request]) => request)
+    expect(requests).toHaveLength(4)
+    expect(requests.every(request => request.activityParentId === 'task')).toBe(true)
+    const settings = requests.slice(0, 3).map(request => JSON.stringify(request.messages.filter(item => item.role === 'user')))
+    for (const sent of settings) {
+      expect(sent).toContain('calm-calculated')
+      expect(sent).toContain('third-limited')
+      for (const unset of ['descriptionDensity', 'pacingControl', 'styleUnprefilled']) expect(sent).not.toContain(unset)
+    }
+    expect(requests[0].messages[0].content).toContain('没有列出的写作风格保持未定')
   })
 
   it('round trips organized settings in an inspiration session and rejects malformed snapshots', () => {

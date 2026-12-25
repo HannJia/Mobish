@@ -4,7 +4,7 @@ import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentit
 import { buildChapterReviewSignature } from '@/services/chapterReviewIdentity'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import type { Chapter, Novel } from '@/types/novel'
-import type { CandidateChange } from '@/types/reconstruction'
+import type { CandidateChange, ReviewFinding } from '@/types/reconstruction'
 
 const chapter = (over: Partial<Chapter> = {}): Chapter => ({ id: 'c1', volumeIndex: -1, chapterIndex: 0, title: '第一章', content: '正文内容', summary: '', wordCount: 4, status: 'writing', createdAt: '', updatedAt: '', ...over })
 const novel = (chapters: Chapter[]): Novel => ({ id: 'n1', title: '测试', genre: '', subGenre: '', genreLabel: '', subGenreLabel: '', tags: [], targetWordCountMin: 1, targetWordCountMax: 2, currentWordCount: chapters.reduce((sum, row) => sum + row.wordCount, 0), writingStyle: {} as Novel['writingStyle'], writingMode: 'manual', settings: {} as Novel['settings'], outline: '', synopsis: '', volumes: [], chapters, characters: [], chatHistory: [], knowledgeBaseIds: [], eventLog: [], storyArcs: [], chapterPlans: [], storyStateProposals: [], dataPanels: [], dataPanelChanges: [], chapterLengthPolicy: { minWords: 1, targetWords: 5, maxWords: 100 }, status: 'writing', createdAt: '', updatedAt: '' })
@@ -138,6 +138,21 @@ describe('deriveReviewCenter', () => {
       ['blocker', 1, '知情冲突'], ['warning', 0, '时间线'], ['suggestion', 1, '节奏'],
     ])
     expect(result.queue[result.queue.length - 1].kind).toBe('review')
+  })
+
+  it('counts how many chapters share a finding and quotes the text only while it is still there', () => {
+    const chapters = ['a', 'b', 'c'].map((id, chapterIndex) => chapter({ id, chapterIndex, content: '今夜月明。明天有雨。' }))
+    const finding = (id: string, chapterId: string, title: string, over: Partial<ReviewFinding> = {}): ReviewFinding => ({
+      id, chapterId, type: 'continuity', severity: 'warning', title, explanation: '说明', evidence: [], quotedText: '今夜月明。',
+      sourceVersionId: buildAnalysisSourceVersionId('今夜月明。明天有雨。'), blocksFinalization: false, status: 'open', ...over })
+    chapters[1].content = '今夜无月。明天有雨。'
+    const { queue } = deriveReviewCenter({ novel: novel(chapters), candidates: [], reviews: [], impactReports: [], contextVersion: () => 'ctx',
+      findings: [finding('1', 'a', '天气 不符'), finding('2', 'a', '天气不符'), finding('3', 'b', '天气不符', { status: 'deferred' }),
+        finding('4', 'c', '天气不符', { type: 'timeline' }), finding('5', 'c', '天气不符', { status: 'accepted' })] })
+    expect(queue.filter(item => item.kind === 'finding').map(item => [item.id, item.repeats, item.quote, item.deferred])).toEqual([
+      ['finding:1', 2, '今夜月明。', false], ['finding:2', 2, '今夜月明。', false],
+      ['finding:3', 2, '', true], ['finding:4', 1, '今夜月明。', false],
+    ])
   })
 
   it('shows readable event titles for causality candidates without exposing serialized IDs', () => {

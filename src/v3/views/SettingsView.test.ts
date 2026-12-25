@@ -22,10 +22,11 @@ vi.mock('@/services/embeddings', async importOriginal => ({
   ...await importOriginal<object>(), testEmbeddingConnection: vi.fn(),
 }))
 const dialog = vi.hoisted(() => ({ warning: vi.fn() }))
+const warn = vi.hoisted(() => vi.fn())
 vi.mock('@/services/chatSearch', async original => ({ ...await original<object>(), testChatSearch: vi.fn() }))
 vi.mock('@/v3/feedback', async importOriginal => ({
   ...await importOriginal<object>(),
-  useMessage: () => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn() }),
+  useMessage: () => ({ success: vi.fn(), warning: warn, info: vi.fn(), error: vi.fn() }),
   useDialog: () => dialog,
 }))
 
@@ -40,6 +41,7 @@ function mountSettings(realSearchTest = false) {
     plugins: [router],
     provide: { [matchedRouteKey as symbol]: computed(() => router.currentRoute.value.matched[0]) },
     renderStubDefaultSlot: true, stubs: {
+    V3Number: false,
     V3Input: { name: 'V3Input', props: ['value', 'placeholder'], emits: ['update:value'],
       template: '<input :value="value" :placeholder="placeholder" @input="$emit(\x27update:value\x27, $event.target.value)" />' },
     ...(realSearchTest ? { ModelSearchTest: false } : {}),
@@ -205,6 +207,31 @@ describe('模型原始名称与配置备注', () => {
     expect(name.element).toHaveProperty('value', store.skills[1].name)
   })
 
+  it('模型卡片直达等待时间，越界提示原值和调整值，恢复默认只改变当前草稿', async () => {
+    const model = addLegacyModel()
+    const wrapper = mountSettings()
+    await wrapper.get(`[aria-label="设置 ${model.modelName} 的等待时间"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.model-advanced .model-wait').exists()).toBe(false)
+    const fields = wrapper.get('.model-wait').findAll('input')
+    expect(fields.map(field => field.attributes('aria-label'))).toEqual(['等待首字（秒）', '输出间隔（秒）', '整次等待（秒）'])
+    const values = () => fields.map(field => field.element.value)
+    expect(values()).toEqual(['300', '180', '600'])
+    await fields[0].setValue('5')
+    await fields[1].setValue('240')
+    await fields[2].setValue('4000')
+    expect(values()).toEqual(['10', '240', '3600'])
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('5 秒调整为 10 秒'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('4000 秒调整为 3600 秒'))
+    await wrapper.get('.wait-link').trigger('click')
+    expect(values()).toEqual(['10', '240', '3600'])
+    await wrapper.get('.wait-heading button').trigger('click')
+    expect(values()).toEqual(['300', '180', '600'])
+    await wrapper.get('[aria-label="每批等待时间（秒）"]').setValue('1')
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('1 秒调整为 10 秒'))
+  })
+
   it('adds a local embedding model through the inline editor without requiring a key', async () => {
     const store = useConfigStore()
     const wrapper = mountSettings()
@@ -218,6 +245,7 @@ describe('模型原始名称与配置备注', () => {
     await wrapper.get('input[placeholder="如：text-embedding-v4 / bge-m3"]').setValue('synthetic-vector')
     expect(wrapper.findComponent(ModelSearchTest).exists()).toBe(false)
     expect(wrapper.find('.model-advanced').exists()).toBe(false)
+    expect(wrapper.find('.model-wait').exists()).toBe(false)
     const add = wrapper.findAll('button').find(button => button.text() === '添加')!
     expect(add.attributes('disabled')).toBeUndefined()
     await add.trigger('click')

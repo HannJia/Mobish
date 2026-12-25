@@ -173,6 +173,7 @@ import type { WritingAdviceKind, WritingAdviceResult, WritingAdviceSuggestion } 
 import ChatSearchEvidence from '@/components/ChatSearchEvidence.vue'
 import { renderMd } from '@/utils/markdown'
 import { formatChatReply } from '@/utils/chatPresentation'
+import { wordTargetText } from '@/utils/format'
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
 import V3Icon from '@/v3/components/V3Icon.vue'
 
@@ -328,11 +329,12 @@ function crossChapterAnalysis() {
 
 function wholeBookAnalysis() {
   if (!novel.value) return
+  const target = wordTargetText(novel.value.targetWordCountMin, novel.value.targetWordCountMax, '万字')
   const info = [
     `书名：${novel.value.title}`,
     `类型：${novel.value.genreLabel}/${novel.value.subGenreLabel}`,
     `进度：${novel.value.chapters.length}章 / ${novel.value.currentWordCount}字`,
-    `目标：${novel.value.targetWordCountMin}~${novel.value.targetWordCountMax}万字`,
+    target ? `目标：${target}` : '',
     novel.value.outline ? `大纲摘要：${novel.value.outline.substring(0, 300)}` : '',
   ].filter(Boolean).join('\n')
   inputText.value = `请对这本小说进行全面评估，包括：

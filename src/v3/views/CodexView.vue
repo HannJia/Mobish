@@ -113,6 +113,7 @@ import type { CanonMutationRecord, EvidenceRef, KnowledgeState } from '@/types/r
 import type { MemoryKnowledgeEdge } from '@/types/characterMemory'
 import type { ImageGenerationRecord, ImagePlacement, ImageProjectManifest } from '@/types/image'
 import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
+import { projectDataPanelReferences } from '@/services/dataPanelReference'
 import { characterCarriedItems } from '@/v3/codex/characterEquipmentImages'
 import BookImageGallery from '@/v3/codex/BookImageGallery.vue'
 import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
@@ -161,7 +162,8 @@ const selectedCharacterId = ref(''), selectedFactId = ref(''), projectionIndex =
 const imageManifest = ref<ImageProjectManifest>({ novelId: '', assets: [], placements: [], generations: [], updatedAt: '' })
 const equipmentUrls = ref(new Map<string, string>())
 let equipmentLoadSeq = 0
-const characterCarried = (character: typeof characters.value[number]) => novel.value ? characterCarriedItems(novel.value, character, imageManifest.value, { atChapterIndex: atIndex.value }) : []
+const equipmentPanels = computed(() => novel.value ? projectDataPanelReferences(novel.value, atIndex.value + 1).items : [])
+const characterCarried = (character: typeof characters.value[number]) => novel.value ? characterCarriedItems(novel.value, character, imageManifest.value, { snapshots: equipmentPanels.value }) : []
 async function loadEquipmentImages(id: string) {
   const seq = ++equipmentLoadSeq
   const manifest = await readImageManifest(id)

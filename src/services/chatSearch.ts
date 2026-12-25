@@ -1,3 +1,4 @@
+import { modelTimeouts, waitSettingHint } from './modelTimeouts'
 import { callAI, openAiV1BaseUrl, type ChatMessage } from '@/services/ai'
 import { useConfigStore, type ModelConfig } from '@/stores/config'
 import type { ChatSearchProtocol, ChatSearchRecord, ChatSource } from '@/types/chat'
@@ -222,6 +223,7 @@ export function parseSearchResponse(raw: unknown, mode: ChatSearchMode): { conte
 }
 
 interface AssistantChatOptions {
+  conversationId?: string
   model: ModelConfig
   messages: ChatMessage[]
   webSearch: boolean
@@ -230,6 +232,8 @@ interface AssistantChatOptions {
   stream?: boolean
   timeoutMs?: number
   noAutomaticRetry?: boolean
+  /** 归到哪一项任务下面，底栏只算一项。 */
+  activityParentId?: string
 }
 
 /** Gemini 原生接口地址：官方 OpenAI 兼容地址去掉末尾的 /openai。 */
@@ -255,7 +259,7 @@ async function chatWithSearchService(options: AssistantChatOptions, builtInFailu
   const { model, messages, signal } = options
   const service = useConfigStore().webSearchService
   const info = WEB_SEARCH_PROVIDERS[service.provider]
-  const activity = startAiActivity(builtInFailure ? '联网搜索（改用搜索服务）' : '联网搜索')
+  const activity = startAiActivity(builtInFailure ? '联网搜索（改用搜索服务）' : '联网搜索', options.activityParentId)
   let sources: ChatSource[]
   let fallback = builtInFailure ? `${builtInFailure}，已改用` : ''
   try {
@@ -277,8 +281,8 @@ async function chatWithSearchService(options: AssistantChatOptions, builtInFailu
     ? [...messages.slice(0, -1), { role: 'system', content: searchContextMessage(query, sources) }, messages[messages.length - 1]]
     : messages
   const result = await callAI({
-    model, messages: withContext, signal, stream: options.stream ?? true, onChunk: options.onChunk,
-    timeoutMs: options.timeoutMs, noAutomaticRetry: options.noAutomaticRetry,
+    model, conversationId: options.conversationId, messages: withContext, signal, stream: options.stream ?? true, onChunk: options.onChunk,
+    timeoutMs: options.timeoutMs, noAutomaticRetry: options.noAutomaticRetry, activityParentId: options.activityParentId,
   })
   return { content: result.content, search: { protocol: resolveAiProtocol(model), status: sources.length ? 'searched' : 'not-used', sources },
     ...(fallback ? { fallback } : {}) }
@@ -298,9 +302,10 @@ export async function chatWithOptionalSearch(options: AssistantChatOptions): Pro
     }
     // Search is scoped to explicit chat entry points, not writing/outline/review.
     return callAI({
-      model, messages, signal, stream: options.stream ?? true, onChunk: options.onChunk,
+      model, conversationId: options.conversationId, messages, signal, stream: options.stream ?? true, onChunk: options.onChunk,
       timeoutMs: options.timeoutMs,
       noAutomaticRetry: options.noAutomaticRetry,
+      activityParentId: options.activityParentId,
     })
   }
   const mode = resolveChatSearchMode(model)
@@ -371,11 +376,13 @@ async function chatWithBuiltInSearch(options: AssistantChatOptions, mode: Exclud
   } else {
     body.web_search_options = { search_context_size: 'medium' }
   }
-  const activity = startAiActivity('AI 联网对话')
+  const activity = startAiActivity('AI 联网对话', options.activityParentId)
   const controller = new AbortController()
   const abort = () => controller.abort(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(() => controller.abort(new SearchError('SEARCH_TIMEOUT', '搜索接口在 120 秒内未完成回复，请检查服务商状态或当前网络。')), 120_000)
+  const timeout = options.timeoutMs ?? modelTimeouts(model.timeouts).total * 1000
+  const timer = setTimeout(() => controller.abort(new SearchError('SEARCH_TIMEOUT',
+    `联网对话在 ${Math.round(timeout / 1000)} 秒内未完成回复。` + (options.timeoutMs === undefined ? waitSettingHint('total') : ''))), timeout)
   try {
     // Never retry with a different host/protocol or silently fall back to offline.
     // That could leak a key to a different service or charge for duplicate searches.

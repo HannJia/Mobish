@@ -5,22 +5,11 @@
       <div class="header-actions">
         <button v-if="novel?.chapters?.length" type="button" class="m-btn sm ghost danger" :disabled="deletionSaving" @click="askChapterDeletion()">清空全部章节</button>
         <button v-if="novel?.writingMode === 'ai' && novel.chapters.length" type="button" class="m-btn sm" @click="openEmptyChapterRun">批量生成空章</button>
-        <button v-if="novel?.chapters?.length" type="button" class="m-btn sm" @click="batchReviewChapters">批量审校</button>
+        <button v-if="novel?.chapters?.length" type="button" class="m-btn sm" title="到审校中心设好预算再开始" @click="router.push(`/review/${novelId}`)">批量审校</button>
         <button v-if="novel?.chapters?.length" type="button" class="m-btn sm" @click="openAutonomousRun">自动写作任务</button>
         <button id="add-chapter-btn" type="button" class="m-btn sm pri" :disabled="deletionSaving" @click="addNewChapter"><V3Icon name="plus" size="s" />新建章节</button>
       </div>
     </div>
-
-    <section v-for="entry in pendingBatchReviews.filter(row => row.novelId === novelId)" :key="entry.input.chapterId"
-      class="paper-panel" aria-label="待保存的批量审校报告">
-      <strong>{{ entry.title }}</strong>
-      <p role="alert">{{ entry.error || '审校报告尚未保存，原有审校保留。' }}</p>
-      <details><summary>查看未保存的报告</summary><pre>{{ entry.input.report }}</pre></details>
-      <div class="pending-review-actions">
-        <button type="button" class="m-btn sm pri" :aria-busy="entry.saving" :disabled="entry.saving" @click="retryBatchReview(entry)">{{ entry.saving ? '正在保存…' : '重试保存审校报告' }}</button>
-        <button type="button" class="m-btn sm ghost" :disabled="entry.saving" @click="pendingBatchReviews = pendingBatchReviews.filter(row => row !== entry)">放弃未保存报告</button>
-      </div>
-    </section>
 
     <details v-if="novel?.archivedChapters?.length" class="paper-panel archived-chapters" aria-label="已删除章节">
       <summary>已删除章节（{{ novel.archivedChapters.length }}）</summary>
@@ -231,13 +220,8 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import AutonomousDraftPanel from '@/components/AutonomousDraftPanel.vue'
-import { requestCoveredContentReview } from '@/services/chapterReview'
-import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
-import type { ChapterReviewSubmission } from '@/services/chapterReviewTransactions'
 import type { ChapterDeletionBaseline, ChapterRestoreBaseline } from '@/services/chapterDeletionTransactions'
-import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
-import { chapterBackgroundQueue } from '@/services/aiTaskQueue'
 import { createAiRun, cancelAiRun } from '@/services/reconstructionAiRun'
 import { executeAutonomousRun, recoverInterruptedAiRun } from '@/services/reconstructionAutonomous'
 import { createAutonomousEmptyChapterProcessor } from '@/services/reconstructionAutonomousChapter'
@@ -252,32 +236,12 @@ const router = useRouter()
 const props = withDefaults(defineProps<{ focusLastChapter?: boolean }>(), { focusLastChapter: true })
 const novelStore = useNovelStore()
 const configStore = useConfigStore()
-const knowledgeStore = useKnowledgeStore()
 const reconstructionStore = useReconstructionWorkspaceStore()
 const message = useMessage()
 const dialog = useDialog()
 
 const novelId = computed(() => route.params.novelId as string)
 const novel = computed(() => novelStore.getNovel(novelId.value))
-type PendingBatchReview = { novelId: string; title: string; input: ChapterReviewSubmission; error?: string; saving?: boolean }
-const pendingBatchReviews = ref<PendingBatchReview[]>([])
-
-async function saveBatchReview(entry: PendingBatchReview) {
-  if (entry.saving) return
-  entry.saving = true
-  try {
-    await reconstructionStore.commitChapterReview(entry.novelId, entry.input)
-    pendingBatchReviews.value = pendingBatchReviews.value.filter(row => row !== entry)
-  } catch (error) {
-    entry.error = '审校报告未保存：' + (errorText(error, String(error)))
-    throw error
-  } finally { entry.saving = false }
-}
-
-async function retryBatchReview(entry: PendingBatchReview) {
-  try { await saveBatchReview(entry); message.success('审校报告已保存') }
-  catch (error) { message.warning(errorText(error, '审校报告保存失败')) }
-}
 const workspaceLoads = new Map<string, Promise<unknown>>()
 function ensureWorkspace(targetNovelId = novelId.value) {
   let pending = workspaceLoads.get(targetNovelId)
@@ -815,76 +779,9 @@ async function openEmptyChapterRun() {
   autonomousForm.value.chapterEnd = chapters[end].chapterIndex + 1
   openAutonomousRun()
 }
-
-async function batchReviewChapters() {
-  const queuedNovelId = novelId.value
-  try { await ensureWorkspace(queuedNovelId) }
-  catch (error) { message.warning('故事工作区读取失败：' + String(error)); return }
-  if (!novel.value || novelId.value !== queuedNovelId) return
-  const model = configStore.getModelForTask('review')
-  if (!model) {
-    message.warning('请先配置审校模型')
-    return
-  }
-  const targets = novel.value.chapters.filter(ch => ch.content.trim().length > 100 && ch.status !== 'locked')
-  if (targets.length === 0) {
-    message.info('没有可审校的章节')
-    return
-  }
-
-  chapterBackgroundQueue.enqueueBatch('批量审校章节', targets.map(chapter => ({
-    name: `审校第${chapter.chapterIndex + 1}章`,
-    task: async () => {
-      const currentNovel = novelStore.getNovel(queuedNovelId)
-      const currentChapter = currentNovel?.chapters.find(ch => ch.id === chapter.id)
-      if (!currentNovel || !currentChapter || currentChapter.status === 'locked') return
-      const pending = pendingBatchReviews.value.find(row => row.novelId === queuedNovelId && row.input.chapterId === currentChapter.id)
-      if (pending) { await saveBatchReview(pending); return }
-      const source = currentChapter.content
-      const readInput = () => buildChapterReviewInput(currentNovel, currentChapter, {
-        knowledge: knowledgeStore.knowledgeBases, creationDraft: reconstructionStore.getCreationDraft(queuedNovelId),
-        canonMutations: reconstructionStore.getCanonMutations(queuedNovelId), storyMemories: reconstructionStore.getStoryMemories(queuedNovelId),
-      })
-      const input = readInput()
-      let finalCoverage: StoredReviewCoverage | undefined
-      const getSnapshot = () => readInput().signature
-      const snapshot = getSnapshot()
-      const ensureCurrent = () => {
-        if (novelStore.getNovel(queuedNovelId) !== currentNovel || !currentNovel.chapters.includes(currentChapter)
-          || currentChapter.status === 'locked' || getSnapshot() !== snapshot) throw new Error('正文或设定已变化，未采用旧版本的批量审查')
-      }
-      const reviewText = await requestCoveredContentReview({
-        model, source, chapterIndex: currentChapter.chapterIndex, novelId: queuedNovelId,
-        checkpoint: currentChapter.contentReviewCoverage?.status === 'complete' && currentChapter.contentReview ? undefined : currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: input.signature,
-        onCheckpoint: async coverage => {
-          ensureCurrent()
-          novelStore.updateChapter(queuedNovelId, currentChapter.id, { contentReviewCoverage: { ...coverage, signature: input.signature } })
-          await novelStore.saveNovelNow(queuedNovelId)
-          ensureCurrent()
-        },
-        buildContext: input.buildContext, ensureCurrent,
-        onProgress: coverage => {
-          finalCoverage = { ...coverage, signature: input.signature }
-          novelStore.updateChapter(queuedNovelId, currentChapter.id, { contentReviewCoverage: finalCoverage })
-        },
-      })
-      ensureCurrent()
-      if (!finalCoverage) throw new Error('审校覆盖缺失，报告未保存。')
-      const entry: PendingBatchReview = { novelId: queuedNovelId, title: currentChapter.title,
-        input: buildChapterReviewSubmission(input, reviewText, finalCoverage,
-          reconstructionStore.getChapterReviews(queuedNovelId, currentChapter.id), reconstructionStore.getCandidates(queuedNovelId), new Date().toISOString()),
-      }
-      pendingBatchReviews.value.push(entry)
-      // Use the reactive record so saving state and retry removal share identity.
-      await saveBatchReview(pendingBatchReviews.value[pendingBatchReviews.value.length - 1])
-    },
-  })))
-  message.success(`已加入 ${targets.length} 个章节审校任务`)
-}
 </script>
 
 <style scoped>
-.pending-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .run-progress { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
 .run-progress-track { flex: 1; height: 6px; border-radius: 6px; background: var(--panel-2); overflow: hidden; }
 .run-progress-track > span { display: block; height: 100%; background: var(--zhu-solid); transition: width var(--motion-fast); }

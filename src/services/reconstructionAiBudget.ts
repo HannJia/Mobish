@@ -1,3 +1,4 @@
+import { canReserve } from './runRecord'
 import type { AiRequestLifecycle, ChatCompletionOptions, ChatCompletionResult } from './ai'
 import type { AiRun, AiRunRequest } from '@/types/reconstruction'
 import { assertAiRunRequests, refreshMemoryRequestMetrics, memoryPaidRequestCount } from './aiRunRequestValidation'
@@ -69,7 +70,7 @@ export function createAiRunRequestLifecycle(input: {
       let allowance: ReturnType<typeof reserveRequestTokens>
       try { allowance = reserveRequestTokens(options) } catch (error) { return stop(error instanceof Error ? error.message : String(error)) }
       const reservedTokens = allowance.input + allowance.output
-      if (run.usedTokens! + reservedTokens > run.tokenBudget!) stop('下一次请求需要保守预留 ' + reservedTokens + ' Token，超过剩余预算，已停止。')
+      if (!canReserve({ tokens: run.usedTokens!, tokenLimit: run.tokenBudget! }, reservedTokens)) stop('下一次请求需要保守预留 ' + reservedTokens + ' Token，超过剩余预算，已停止。')
       const now = input.now()
       const request: AiRunRequest = { id: run.id + ':request:' + (run.requests!.length + 1), chapterIndex: input.chapterIndex,
         phase: input.phase, modelId: options.model.modelName, status: 'pending', reservedTokens,

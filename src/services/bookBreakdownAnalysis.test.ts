@@ -21,6 +21,6 @@ describe('拆书结果解析', () => {
   it('输出被截断时说明是到了长度上限', () => {
     const cut = json.slice(0, json.length - 20)
     expect(() => parseBreakdownCards(cut, evidenceFor, true)).toThrow('到达长度上限被截断')
-    expect(() => parseBreakdownCards('抱歉，这段没有可分析的内容。', evidenceFor)).toThrow('拆书结果未能解析')
+    expect(() => parseBreakdownCards('抱歉，这段没有可分析的内容。', evidenceFor)).toThrow('没有按约定格式回复')
   })
 })

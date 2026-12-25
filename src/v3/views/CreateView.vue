@@ -10,7 +10,7 @@
       <div class="create-workspace">
         <header class="create-heading">
           <h1>怎样开始这部作品？</h1>
-          <p>四种起点进入同一套创作流程：契约 → 骨架 → 分卷 → 章节 → 场景。正文由谁来写，另外选择。</p>
+          <p>已有大纲可快速创书。也可以从灵感开始，逐步确认契约、骨架和分卷。</p>
         </header>
         <CreateWizard shell-header />
         <section class="creation-principles" aria-label="创作流程说明">

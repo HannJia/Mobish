@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { createProjectBackupFile, parseProjectBackupFile } from './projectBackup'
 import { setImageAssetBackend } from './imageAssetStore'
 import { createTestProjectBackup } from '@/test/projectBackupFixture'
-import { createNovelDraft, defaultSettings, defaultWritingStyle } from '@/stores/novel'
+import { defaultWritingStyle } from '@/data/styles'
+import { createNovelDraft, defaultSettings } from '@/stores/novel'
 
 describe('project image backups', () => {
   it('keeps the legacy JSON shape when no image manifest exists', async () => {

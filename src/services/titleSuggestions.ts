@@ -28,9 +28,9 @@ ${facts.join('\n') || '（设定很少，请按常见网文题材起名）'}
   ]
 }
 
-/** 从模型回复里取出书名候选；去掉书名号、重复项和明显不合格的结果。 */
+/** 从模型回复里取出书名候选；去掉加粗等排版符号、书名号、重复项和明显不合格的结果。 */
 export function parseTitleSuggestions(content: string): TitleSuggestion[] {
-  const text = content.replace(/```(?:json)?/gi, '').trim()
+  const text = content.replace(/```(?:json)?|[*`]|__/gi, '').trim()
   const start = text.indexOf('{'), end = text.lastIndexOf('}')
   let items: unknown[] = []
   try {

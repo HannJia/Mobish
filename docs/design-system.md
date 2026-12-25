@@ -126,7 +126,7 @@
 | `V3Modal` | 所有弹窗。`v-model:show`、`title`、`description`、`size="small" \| "wide"`，`closable=false` 用于保存中不能关；按钮放进 `#footer` 插槽。自带焦点管理、Esc 关闭、Tab 循环。**不要自己写遮罩加居中盒子。** |
 | `useDialog()`（`src/v3/feedback.ts`） | 简单确认框：`dialog.warning({ title, content, positiveText, negativeText, onPositiveClick })`。按钮文字含「删除/清空/放弃/移除/覆盖/丢弃」时会自动变成危险样式。回调返回 `false` 时保持打开。 |
 | `useMessage()` / `toast()` / `toastError()`（`feedback.ts`、`shell.ts`） | 操作结果提示，顶部居中。成功、提醒、出错各有图标颜色；出错时附「复制诊断信息」。 |
-| `V3Field` + `V3Input` / `V3Number` / `V3Select` / `V3Switch` | 表单。`V3Field label="…"` 包住控件，标签和控件自动关联；都用 `v-model:value`。`V3Input` 支持 `type="password"`、`showCount` + `maxlength`、清空按钮。 |
+| `V3Field` + `V3Input` / `V3Number` / `V3Select` / `V3Switch` | 表单。`V3Field label="…"` 包住控件，标签和控件自动关联。都用 `v-model:value`。`V3Input` 支持 `type="password"`、`showCount` + `maxlength`、清空按钮。`V3Number` 在取整或限制范围导致数值变化时发出 `adjusted(输入值, 调整值)`，需要提示的页面可监听。 |
 | `V3Icon` | 图标，`name` 取自 `src/v3/icons.ts`，`size="s" \| "l"`。新图标按 24×24 线条风格补进 `icons.ts`（1.6 线宽、圆角端点）。界面不放 emoji。 |
 | `BookPage` | 某部作品下的工具页（人物、数据、章节、大纲、灵感）的外框：自动生成面包屑、作品工具导航和「← 返回来源页」。 |
 | `V3Palette` | 命令面板（Ctrl+K）。新增页面或常用动作时把入口登记进去。 |

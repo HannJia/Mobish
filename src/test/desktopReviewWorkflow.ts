@@ -342,6 +342,7 @@ async function writePhase(novelId: string): Promise<DesktopReviewWorkflowResult>
     await until(() => Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
       .some(button => button.textContent?.trim() === '批量审校 2 章' && !button.disabled), '批量审校按钮没有只包含两个验收章节')
     await clickExact('批量审校 2 章')
+    await clickExact('开始审校')
     await until(() => stats.requestCount === fixture.reviewed.length
       && fixture.reviewed.every(chapter => workspace.getChapterReviews(novelId, chapter.id).some(row => row.status === 'ready_to_finalize')),
     '批量审校没有完成真实提交', 60000)

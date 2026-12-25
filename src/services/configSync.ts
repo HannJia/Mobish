@@ -14,9 +14,9 @@ export interface PortableConfig {
 }
 export interface PublicSettings {
   schema: 1
-  models: Omit<ModelConfig, 'apiKey' | 'connectionTest' | 'searchAdapter' | 'apiProtocol'>[]
+  models: Omit<ModelConfig, 'apiKey' | 'connectionTest' | 'searchAdapter' | 'apiProtocol' | 'timeouts'>[]
   assignments: ModelAssignments
-  embedding: Omit<EmbeddingConfig, 'apiKey'>
+  embedding: Omit<EmbeddingConfig, 'apiKey' | 'timeoutSeconds'>
   skills: WritingSkill[]
   aiWorkflowMode: AiWorkflowMode
   pdfVisionEnabled: boolean
@@ -113,7 +113,7 @@ export function validatePublicSettings(value: unknown): PublicSettings {
   return { schema: 1, models, assignments, embedding, skills, aiWorkflowMode: data.aiWorkflowMode, pdfVisionEnabled: bool(data.pdfVisionEnabled), theme: data.theme }
 }
 export function splitConfig(config: PortableConfig, theme: PublicSettings['theme']): { settings: PublicSettings; secrets: VaultSecrets } {
-  const models = config.models.map(({ apiKey: _secret, connectionTest: _localTest, searchAdapter: _localSearch, apiProtocol: _localProtocol, ...model }) => {
+  const models = config.models.map(({ apiKey: _secret, connectionTest: _localTest, searchAdapter: _localSearch, apiProtocol: _localProtocol, timeouts: _localTimeouts, ...model }) => {
     // Omitted kind already means chat; retain the old wire shape when possible.
     if (model.kind === 'chat') delete model.kind
     return model
@@ -121,7 +121,7 @@ export function splitConfig(config: PortableConfig, theme: PublicSettings['theme
   const assignments = { ...config.assignments }
   if (!assignments.embedding) delete assignments.embedding
   if (!assignments.image) delete assignments.image
-  const { apiKey: _embeddingSecret, ...embedding } = config.embedding || {}
+  const { apiKey: _embeddingSecret, timeoutSeconds: _localEmbeddingWait, ...embedding } = config.embedding || {}
   const settings = validatePublicSettings({ schema: 1, models, assignments, embedding,
     // 技能的「按需」标记只存在本机，云端沿用旧格式，旧版本才能读。
     skills: config.skills?.map(({ onDemand: _local, ...skill }) => skill), aiWorkflowMode: config.aiWorkflowMode, pdfVisionEnabled: config.pdfVisionEnabled, theme })

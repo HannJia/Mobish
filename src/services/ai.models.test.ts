@@ -59,11 +59,23 @@ describe('OpenAI 兼容模型发现', () => {
       temperature: 0.7, topP: 0.9, ...config })).resolves.toMatchObject({ ok: true })
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/go/v1/chat/completions',
+      'https://opencode.ai/inference/go/v1/models', 'https://opencode.ai/inference/go/openai/v1/chat/completions',
     ])
     for (const [, init] of fetchMock.mock.calls) {
       expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer opencode-go-key')
     }
+    const session = (i: number) => (fetchMock.mock.calls[i][1]?.headers as Record<string, string>)['x-opencode-session']
+    expect(session(0)).toBeUndefined()
+    expect(session(1)).toBeTruthy()
+    for (const [conversationId, baseUrl] of [['书稿甲', 'https://opencode.ai/inference/go/openai/v1'],
+      ['书稿甲', config.baseUrl], ['书稿乙', config.baseUrl], ['书稿甲', 'https://example.com/v1']]) {
+      await callAI({ model: { ...config, baseUrl, id: 'a', name: 'a', modelName: 'm', maxTokens: 64, temperature: 0.7, topP: 0.9 },
+        conversationId, messages: [{ role: 'user', content: '测试' }] })
+    }
+    expect(session(2)).toMatch(/^[a-f0-9]{64}$/)
+    expect(session(2)).toBe(session(3))
+    expect(session(2)).not.toBe(session(4))
+    expect(session(5)).toBeUndefined()
   })
 
   it.each([

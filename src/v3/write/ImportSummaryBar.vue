@@ -44,6 +44,7 @@
         <button type="button" class="m-btn xs ghost" :disabled="!hasModel" @click="fullPlanOpen = true">重新做…</button>
       </template>
     </div>
+    <RunRecordDetails v-if="fullJob" :record="importRecord(fullJob)" />
   </div>
 
   <FullImportPlanDialog v-if="job && fullPlanOpen" v-model:show="fullPlanOpen" :summary-job-id="job.id" :chapter-count="job.units.length" />
@@ -75,6 +76,8 @@ import FullImportPlanDialog from './FullImportPlanDialog.vue'
 import FullImportResultsDialog from './FullImportResultsDialog.vue'
 import { useManuscriptImportStore } from '@/stores/manuscriptImport'
 import { useConfigStore } from '@/stores/config'
+import { importRecord } from '@/services/runRecord'
+import RunRecordDetails from '../components/RunRecordDetails.vue'
 import type { ImportEstimate } from '@/services/manuscriptImportTask'
 import { errorText } from '@/services/userFacingError'
 

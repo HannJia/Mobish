@@ -5,7 +5,9 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { defaultOnboardingState, ONBOARDING_STORAGE_KEY } from './onboardingGuide'
 import { createTestProjectBackup as createProjectBackup } from '@/test/projectBackupFixture'
-import { importProject, projectTransferBusy } from './projectTransfer'
+import { setImageAssetBackend } from './imageAssetStore'
+import type { ImageProjectManifest } from '@/types/image'
+import { importProject, importProjectFile, projectTransferBusy } from './projectTransfer'
 import { replaceProjectInDb } from './db/project'
 import { retainProjectRestorePoint } from './database'
 
@@ -21,9 +23,40 @@ vi.mock('./db/reconstruction', () => ({
 vi.mock('./db/novels', () => ({ saveNovelToDb: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('./db/knowledge', () => ({ saveKnowledgeBaseToDb: vi.fn().mockResolvedValue(undefined) }))
 beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks() })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); setImageAssetBackend() })
 
 describe('project import store boundary', () => {
+  it.each(['write', 'remove', 'project', 'cleanup'])('含图导入中途失败不会提前清理原图 · %s', async failure => {
+    const manifest = (novelId: string, updatedAt = 'old'): ImageProjectManifest =>
+      ({ novelId, updatedAt, assets: [], placements: [], generations: [] })
+    const original = [manifest('keep'), manifest('retire')]
+    const disk = new Map(original.map(row => [row.novelId, row]))
+    const pruneOrphans = vi.fn(async () => { throw new Error('cleanup') })
+    setImageAssetBackend({
+      readManifest: async id => disk.get(id) || null, listManifestNovelIds: async () => [...disk.keys()],
+      writeManifest: async (id, row) => { disk.set(id, row); if (failure === 'write' && id === 'new') throw new Error('write') },
+      deleteManifest: async id => { disk.delete(id); if (failure === 'remove' && id === 'retire') throw new Error('remove') },
+      getBlob: vi.fn(), putBlob: vi.fn(), pruneOrphans,
+    })
+    const novels = useNovelStore()
+    const backup = createProjectBackup([], [])
+    if (failure === 'project') vi.mocked(replaceProjectInDb).mockRejectedValueOnce(new Error('project'))
+    const manifests = [manifest('keep', 'changed'), manifest('new')]
+    const request = importProjectFile({ backup, manifests, blobs: [] })
+    if (failure === 'cleanup') {
+      await request
+      expect([...disk.values()]).toEqual(manifests)
+      expect(pruneOrphans).toHaveBeenCalledOnce()
+    } else {
+      await expect(request).rejects.toThrow(failure)
+      expect([...disk.values()]).toEqual(original)
+      expect(pruneOrphans).not.toHaveBeenCalled()
+      expect(replaceProjectInDb).toHaveBeenCalledTimes(failure === 'project' ? 1 : 0)
+    }
+    expect(novels.hasPendingSaves).toBe(false)
+    expect(projectTransferBusy.value).toBe(false)
+  })
+
   it('keeps stores unchanged on failure, retains a restore point first, and adopts only after commit', async () => {
     vi.stubGlobal('localStorage', { getItem: (key: string) => key === ONBOARDING_STORAGE_KEY ? JSON.stringify(defaultOnboardingState('new')) : null,
       setItem: vi.fn() })

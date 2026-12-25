@@ -26,6 +26,7 @@ export interface ModelConfig {
   /** 本机选择的联网方式（通义、智谱、Gemini 或独立搜索服务）；不参与云端配置同步，其他设备按接口地址自动识别。 */
   searchAdapter?: ChatSearchAdapter
   apiProtocol?: AiProtocol // 仅本机生效，自动模式不设置此字段
+  timeouts?: import('@/services/modelTimeouts').ModelTimeouts
   kind?: 'chat' | 'embedding' | 'image' // 模型用途类型；省略时默认为 chat
   connectionTest?: ModelConnectionTestRecord // 仅本机连接测试记录，不参与云端配置同步
 }
@@ -62,6 +63,7 @@ export interface EmbeddingConfig {
   apiKey: string
   modelName: string
   batchSize: number
+  timeoutSeconds?: number
 }
 
 export interface ConfigData {
@@ -498,6 +500,10 @@ export const useConfigStore = defineStore('config', () => {
     for (const model of candidate.models) {
       const local = models.value.find(item => item.id === model.id && item.baseUrl === model.baseUrl && item.modelName === model.modelName)
       if (local?.apiProtocol && model.apiProtocol === undefined && (model.kind || 'chat') === 'chat') model.apiProtocol = local.apiProtocol
+      if (local?.timeouts && !model.timeouts && (model.kind || 'chat') === 'chat') model.timeouts = { ...local.timeouts }
+    }
+    if (candidate.embedding && candidate.embedding.timeoutSeconds === undefined && embedding.timeoutSeconds !== undefined) {
+      candidate.embedding.timeoutSeconds = embedding.timeoutSeconds
     }
     const before = JSON.stringify(exportConfig())
     const write = async () => {

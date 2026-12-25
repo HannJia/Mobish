@@ -89,6 +89,8 @@
                 <ModelSearchTest :model="model" compact :connection="testModelForCombined" />
               </span>
               <button type="button" class="m-btn xs ghost" @click="editModel(model)">编辑</button>
+              <button v-if="!model.kind || model.kind === 'chat'" type="button" class="m-btn xs ghost"
+                :aria-label="`设置 ${model.modelName} 的等待时间`" @click="editModel(model, true)">等待时间</button>
               <button type="button" class="m-btn xs ghost danger-text" @click="handleDeleteModel(model.id)">删除</button>
             </div>
           </div>
@@ -98,6 +100,7 @@
     <section v-if="showAddModel" class="model-editor" aria-label="编辑模型配置">
       <div class="section-header">
         <h3>{{ editingModel ? '编辑配置' : '添加模型' }}</h3>
+        <button v-if="modelForm.kind === 'chat'" type="button" class="m-btn sm ghost wait-link" @click="focusWait">等待时间</button>
         <button type="button" class="m-btn sm ghost" @click="closeModelModal">收起</button>
       </div>
       <div class="model-form">
@@ -222,6 +225,20 @@
           </p>
           <p v-if="modelDiscoveryError" class="model-discovery-error">{{ modelDiscoveryError }}</p>
         </V3Field>
+        <section v-if="modelForm.kind === 'chat'" ref="waitSection" class="model-wait" aria-label="模型等待时间">
+          <div class="wait-heading">
+            <strong>模型等待时间</strong>
+            <button type="button" class="m-btn sm ghost" @click="modelForm.timeouts = modelTimeouts()">恢复默认时间</button>
+          </div>
+          <div class="wait-fields">
+            <V3Field v-for="field in waitFields" :key="field.key" :label="field.label">
+              <V3Number v-model:value="modelForm.timeouts[field.key]" :min="minWaitSeconds" :max="maxWaitSeconds"
+                :precision="0" :aria-label="field.label" :aria-describedby="'wait-' + field.key" @adjusted="notifyWaitAdjustment" />
+              <p :id="'wait-' + field.key" class="model-discovery-hint">{{ field.hint }}</p>
+            </V3Field>
+          </div>
+          <p class="model-discovery-hint">每项可设 {{ minWaitSeconds }}–{{ maxWaitSeconds }} 秒，保存后仅在本机生效。连接测试、独立搜索等另有时限。</p>
+        </section>
         <details v-if="modelForm.kind === 'chat'" class="model-advanced">
           <summary>高级参数与联网测试</summary>
           <V3Field label="对话接口格式">
@@ -411,11 +428,15 @@
         <EmbeddingSetupGuide v-if="!assignedEmbeddingModel" />
         <section class="retrieval-howto"><h3>使用方式</h3><div><article><strong>1 · 整理资料</strong><p>将设定与参考资料整理到知识库，并挂载到作品。</p></article><article><strong>2 · 建立索引</strong><p>在项目记忆中同步索引，按需生成资料向量。</p></article><article><strong>3 · 按需检索</strong><p>写作与检索时，根据问题寻找相关资料。</p></article></div></section>
         <details class="retrieval-advanced">
-          <summary>高级设置</summary>
+          <summary>高级设置 · 每批等待时间与批量大小</summary>
           <V3Field label="批量大小" class="batch-field">
             <V3Number v-model:value="embeddingForm.batchSize" :min="1" :max="64" aria-label="向量批量大小" />
           </V3Field>
           <p class="section-desc">每次处理的资料分段数。切换向量服务或模型后，资料索引会在下次使用时更新。</p>
+          <V3Field label="每批等待时间（秒）" class="batch-field">
+            <V3Number v-model:value="embeddingForm.timeoutSeconds" :min="minWaitSeconds" :max="maxWaitSeconds" :precision="0" aria-label="每批等待时间（秒）" @adjusted="notifyWaitAdjustment" />
+          </V3Field>
+          <p class="section-desc">仅在本机生效，默认 {{ embeddingWait() }} 秒，可设 {{ minWaitSeconds }}–{{ maxWaitSeconds }} 秒。</p>
           <div class="section-actions">
             <button type="button" class="m-btn" :aria-busy="testingEmbedding" :disabled="testingEmbedding || !assignedEmbeddingModel" @click="handleTestEmbedding">{{ testingEmbedding ? '测试中...' : '测试连接' }}</button>
             <button type="button" class="m-btn pri" @click="saveEmbedding">保存设置</button>
@@ -608,6 +629,7 @@ import { useMessage, useDialog } from '@/v3/feedback'
 import { registerWindowCloseGuard } from '@/services/windowClose'
 import V3Field from '@/v3/components/form/V3Field.vue'
 import V3Input from '@/v3/components/form/V3Input.vue'
+import { modelTimeouts, modelWaitLabels, minWaitSeconds, maxWaitSeconds } from '@/services/modelTimeouts'
 import V3Number from '@/v3/components/form/V3Number.vue'
 import V3Select from '@/v3/components/form/V3Select.vue'
 import V3Switch from '@/v3/components/form/V3Switch.vue'
@@ -628,7 +650,7 @@ import { useThemeStore, type ThemeName } from '@/stores/theme'
 import { useConfigStore, type ModelConfig, type ModelConnectionTestRecord, type ModelConnectionTestStatus } from '@/stores/config'
 import { listAvailableModels, openAiV1BaseUrl, testConnection, type AvailableModel } from '@/services/ai'
 import { AI_PROTOCOL_LABELS, type AiProtocol } from '@/services/aiProtocols'
-import { testEmbeddingConnection } from '@/services/embeddings'
+import { embeddingWait, testEmbeddingConnection } from '@/services/embeddings'
 import { modelConnectionFingerprint } from '@/services/modelConnectionTest'
 import { chatSearchModeOptions, splitSearchMode } from '@/services/chatSearch'
 import { detectModelProvider, WEB_CHAT_BLOCKED, webChatBlocked, EMBEDDING_PROVIDER_PRESETS, IMAGE_PROVIDER_PRESETS, isEmbeddingModelName, isLocalModelUrl, MODEL_PROVIDER_PRESETS, RECOMMENDED_EMBEDDING_MODELS, type ChatSearchAdapter, type EmbeddingProviderPreset, type ImageProviderPreset, type ModelProviderPreset } from '@/services/modelProviders'
@@ -843,7 +865,8 @@ let embeddingTestUiGeneration = 0
 const showSkillModal = ref(false)
 const editingSkill = ref<string | null>(null)
 
-const embeddingForm = reactive({ batchSize: configStore.embedding.batchSize })
+const embeddingForm = reactive({ batchSize: configStore.embedding.batchSize, timeoutSeconds: embeddingWait(configStore.embedding.timeoutSeconds) })
+watch(() => configStore.embedding.timeoutSeconds, value => { embeddingForm.timeoutSeconds = embeddingWait(value) })
 const assignedEmbeddingModel = computed(() => configStore.getModelForTask('embedding'))
 watch(() => configStore.embedding.batchSize, value => { embeddingForm.batchSize = value })
 const modelKindOptions: Array<{ label: string; value: 'chat' | 'embedding' | 'image'; icon: IconName; note: string }> = [
@@ -909,6 +932,20 @@ function importPastedSkill() {
 
 // 模型表单
 const aiProtocolOptions = [{ value: 'auto', label: '自动识别' }, ...Object.entries(AI_PROTOCOL_LABELS).map(([value, label]) => ({ value, label }))]
+const waitFields = ([
+  { key: 'first', hint: '逐字显示时，从发送到第一段正文或思考内容。模型起步慢可调高。' },
+  { key: 'idle', hint: '每收到一次正文或思考内容就重新计时。经常写到一半停住可调高。' },
+  { key: 'total', hint: '一次返回完整结果或使用模型内置联网时，从发送到完成的总时长。' },
+] as const).map(field => ({ ...field, label: modelWaitLabels[field.key] + '（秒）' }))
+const waitSection = ref<HTMLElement>()
+async function focusWait() {
+  await nextTick()
+  waitSection.value?.scrollIntoView?.({ block: 'center' })
+  waitSection.value?.querySelector('input')?.focus({ preventScroll: true })
+}
+function notifyWaitAdjustment(entered: number, applied: number) {
+  message.warning(`等待时间需为 ${minWaitSeconds}–${maxWaitSeconds} 秒的整数，已将 ${entered} 秒调整为 ${applied} 秒。`)
+}
 const modelForm = reactive({
   kind: 'chat' as 'chat' | 'embedding' | 'image',
   name: '',
@@ -920,6 +957,7 @@ const modelForm = reactive({
   maxTokens: 4096,
   /** 上下文窗口（Token）；不填时整理摘要按保守值规划。 */
   contextWindow: null as number | null,
+  timeouts: modelTimeouts(),
   chatSearchProtocol: 'auto' as ChatSearchProtocol | ChatSearchAdapter,
   apiProtocol: 'auto' as AiProtocol | 'auto',
 })
@@ -1086,10 +1124,13 @@ function maskKey(key: string): string {
 }
 
 // 编辑模型
-function editModel(model?: ModelConfig) {
-  void selectNav('models')
+function editModel(model?: ModelConfig, showWait = false) {
+  if (!showWait) void selectNav('models')
   const id = model?.id ?? null
-  if (showAddModel.value && editingModel.value === id) return
+  if (showAddModel.value && editingModel.value === id) {
+    if (showWait) void focusWait()
+    return
+  }
   rememberModelDraft()
   resetForm()
   editingModel.value = id
@@ -1105,6 +1146,7 @@ function editModel(model?: ModelConfig) {
     topP: model.topP,
     maxTokens: model.maxTokens,
     contextWindow: model.contextWindow ?? null,
+    timeouts: modelTimeouts(model.timeouts),
     chatSearchProtocol: model.searchAdapter || model.chatSearchProtocol || 'auto',
     apiProtocol: model.apiProtocol || 'auto',
   })
@@ -1114,6 +1156,7 @@ function editModel(model?: ModelConfig) {
   modelBaseline.value = draft?.baseline || modelFormSignature()
   modelDrafts.delete(id)
   showAddModel.value = true
+  if (showWait) void focusWait()
 }
 
 function openAddModel() {
@@ -1211,6 +1254,7 @@ function handleSaveModel() {
   if (!apiKey && modelForm.kind !== 'embedding' && !isLocalModelUrl(modelForm.baseUrl)) return
   const searchConfig = modelForm.kind === 'chat' ? splitSearchMode(modelForm.chatSearchProtocol) : { chatSearchProtocol: undefined, searchAdapter: undefined }
   const config = { ...modelForm, ...searchConfig, apiKey, name: modelForm.name.trim() || modelName, modelName,
+    timeouts: modelForm.kind === 'chat' ? modelTimeouts(modelForm.timeouts) : undefined,
     apiProtocol: modelForm.kind === 'chat' && modelForm.apiProtocol !== 'auto' ? modelForm.apiProtocol : undefined,
     contextWindow: modelForm.contextWindow && modelForm.contextWindow > 0 ? Math.round(modelForm.contextWindow) : undefined }
   if (editingModel.value) {
@@ -1256,6 +1300,7 @@ function handleBatchSaveModels() {
       temperature: modelForm.temperature,
       topP: modelForm.topP,
       maxTokens: modelForm.maxTokens,
+      timeouts: modelForm.kind === 'chat' ? modelTimeouts(modelForm.timeouts) : undefined,
       apiProtocol: modelForm.kind === 'chat' && modelForm.apiProtocol !== 'auto' ? modelForm.apiProtocol : undefined,
       ...(modelForm.contextWindow && modelForm.contextWindow > 0 ? { contextWindow: Math.round(modelForm.contextWindow) } : {}),
        ...(modelForm.kind === 'chat' ? splitSearchMode(modelForm.chatSearchProtocol) : { chatSearchProtocol: undefined, searchAdapter: undefined }),
@@ -1331,7 +1376,7 @@ async function runModelConnectionTest(model: ModelConfig, quiet = false): Promis
     let detectedProtocol: AiProtocol | undefined
     try {
       if (snapshot.kind === 'embedding') {
-        const result = await testEmbeddingConnection({ enabled: true, baseUrl: snapshot.baseUrl, apiKey: snapshot.apiKey, modelName: snapshot.modelName, batchSize: 1 })
+        const result = await testEmbeddingConnection({ enabled: true, baseUrl: snapshot.baseUrl, apiKey: snapshot.apiKey, modelName: snapshot.modelName, batchSize: 1, timeoutSeconds: configStore.embedding.timeoutSeconds })
         status = 'ok'
         successMessage = `连接成功：${result.dimensions} 维，${result.latency} ms`
       } else if (snapshot.kind === 'image') {
@@ -1421,6 +1466,7 @@ function resetForm() {
     topP: 0.9,
     maxTokens: 4096,
     contextWindow: null,
+    timeouts: modelTimeouts(),
     chatSearchProtocol: 'auto',
     apiProtocol: 'auto',
   })
@@ -1428,6 +1474,7 @@ function resetForm() {
 
 function saveEmbedding() {
   configStore.updateEmbeddingConfig({
+    timeoutSeconds: embeddingWait(embeddingForm.timeoutSeconds),
     batchSize: Math.min(64, Math.max(1, Math.round(embeddingForm.batchSize || 16))),
   })
   message.success('向量记忆配置已保存')
@@ -1605,6 +1652,11 @@ function handleDeleteSkill(id: string) {
 </script>
 
 <style scoped>
+.wait-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.wait-link { margin-left: auto; }
+.model-wait { grid-column: 1 / -1; border-block: 1px solid var(--line); padding-block: var(--space-md); display: grid; gap: var(--space-sm); }
+.wait-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 162px), 1fr)); gap: var(--space-md); }
+.model-wait p { margin: 0; }
 .settings-draft-note { padding: 10px 12px; border-left: 3px solid var(--zhu); background: var(--zhu-soft); color: var(--ink-2); font-size: 13px; }
 .draft-badge { color: var(--zhu); font-size: 12px; }
 .settings-header {

@@ -10,6 +10,7 @@ import { adjustBodyForParameterError, isTerminalProviderError } from './aiParame
 import { explainAiError } from './aiErrorExplain'
 import { AI_PROTOCOL_LABELS, aiHeaders, aiObject, aiRequest, decodeAiEvent, decodeAiReply, resolveAiProtocol, type AiProtocol } from './aiProtocols'
 import { createParser } from 'eventsource-parser'
+import { modelTimeouts, waitSettingHint, type ModelTimeouts } from './modelTimeouts'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -45,12 +46,13 @@ export interface ChatCompletionOptions {
   signal?: AbortSignal
   maxTokens?: number // 覆盖模型默认 maxTokens
   timeoutMs?: number // 覆盖默认请求超时
-  idleTimeoutMs?: number // 设置后改用正文输出空闲超时
   skillTask?: Exclude<WritingSkillTask, 'all'>
   /** 为哪本书发的请求；带上时按这本书的写作技能开关注入技能，不带时只看全局开关。 */
   novelId?: string
   /** 作者这次点选的按需技能 id。 */
   skillIds?: readonly string[]
+  /** 本地对话标识，只用于派生服务商专用的匿名会话编号。 */
+  conversationId?: string
   activityParentId?: string
   redactErrors?: boolean
   noAutomaticRetry?: boolean
@@ -101,8 +103,6 @@ export interface AvailableModel {
   ownedBy?: string
 }
 
-const NON_STREAM_TIMEOUT = 300_000  // 非流式 300 秒
-const STREAM_TIMEOUT = 300_000      // 流式 300 秒
 const MAX_REQUEST_ATTEMPTS = 3
 
 /** Normalize both `https://provider.example` and `https://provider.example/v1`. */
@@ -114,17 +114,25 @@ export function openAiV1BaseUrl(baseUrl: string): string {
 }
 
 // 合并用户 signal 和超时 signal
-function mergeSignals(userSignal?: AbortSignal, timeoutMs?: number, idleTimeoutMs?: number) {
+function mergeSignals(userSignal: AbortSignal | undefined, waits: ModelTimeouts, timeoutMs?: number) {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  const resetIdle = () => {
-    if (idleTimeoutMs === undefined) return
+  const arm = (ms: number, message: string) => {
     clearTimeout(timer)
-    timer = setTimeout(() => controller.abort(
-      new Error(`模型 ${Math.round(idleTimeoutMs / 1000)} 秒没有新的输出，已停止本次请求`)), idleTimeoutMs)
+    timer = setTimeout(() => controller.abort(new Error(message)), ms)
   }
-  if (idleTimeoutMs !== undefined) resetIdle()
-  else if (timeoutMs) timer = setTimeout(() => controller.abort(new Error(`请求超时（${Math.round(timeoutMs / 1000)}秒）`)), timeoutMs)
+  // Explicit task deadlines (e.g. connection probes) cover all retries.
+  if (timeoutMs) arm(timeoutMs, `请求超时（${Math.round(timeoutMs / 1000)}秒）`)
+  let streaming = false
+  const start = (stream: boolean) => {
+    if (timeoutMs !== undefined || controller.signal.aborted) return
+    streaming = stream
+    if (stream) arm(waits.first * 1000, `首次响应超时，模型 ${waits.first} 秒内没有输出正文或思考内容。` + waitSettingHint('first'))
+    else arm(waits.total * 1000, `整次等待超时，模型 ${waits.total} 秒内没有返回完整结果。` + waitSettingHint('total'))
+  }
+  const resetIdle = () => {
+    if (streaming && !controller.signal.aborted) arm(waits.idle * 1000, `模型 ${waits.idle} 秒没有新的输出，已停止本次请求。` + waitSettingHint('idle'))
+  }
   const abort = () => controller.abort(userSignal?.reason)
   const dispose = () => {
     clearTimeout(timer)
@@ -140,7 +148,7 @@ function mergeSignals(userSignal?: AbortSignal, timeoutMs?: number, idleTimeoutM
   }
 
   controller.signal.addEventListener('abort', dispose, { once: true })
-  return { signal: controller.signal, dispose, resetIdle }
+  return { signal: controller.signal, dispose, start, resetIdle }
 }
 
 class AiHttpError extends Error {
@@ -290,6 +298,17 @@ function modelBaseUrl(model: Pick<ModelConfig, 'baseUrl'>): string {
   return url.href.replace(/\/$/, '')
 }
 
+const goBases = new Set(['https://opencode.ai/zen/go/v1', 'https://opencode.ai/inference/go/v1',
+  'https://opencode.ai/inference/go/openai/v1'])
+
+// 每段对话独立。不会把本地作品编号、消息内容或密钥发作会话头。
+async function goSessionId(conversationId?: string) {
+  if (!conversationId) return crypto.randomUUID()
+  const bytes = new TextEncoder().encode('mobish/opencode-go/' + conversationId)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+}
+
 async function chatCompletion(options: ChatCompletionOptions, probe = false): Promise<ChatCompletionResult> {
   const { model, messages, signal, maxTokens } = options
   if (webChatBlocked(model.baseUrl)) throw new Error(WEB_CHAT_BLOCKED)
@@ -298,9 +317,13 @@ async function chatCompletion(options: ChatCompletionOptions, probe = false): Pr
     ...structuredRequestFields(model, options.structuredOutput),
     ...disableThinkingFields(model, options.disableThinking),
   })
-  const url = modelBaseUrl(model) + requestData.path
+  const base = modelBaseUrl(model)
+  const go = goBases.has(base)
+  const url = (go && protocol === 'chat-completions' ? 'https://opencode.ai/inference/go/openai/v1' : base) + requestData.path
+  const headers = aiHeaders(protocol, model.apiKey.trim())
+  if (go) headers['x-opencode-session'] = await goSessionId(options.conversationId)
   let stream = Boolean(options.stream && options.onChunk)
-  const request = mergeSignals(signal, options.timeoutMs ?? (stream ? STREAM_TIMEOUT : NON_STREAM_TIMEOUT), options.idleTimeoutMs)
+  const request = mergeSignals(signal, modelTimeouts(model.timeouts), options.timeoutMs)
   const requestStreamingUsage = protocol === 'chat-completions' && new URL(url).hostname === 'api.openai.com'
   let body: Record<string, unknown> = requestData.body
   if (probe) {
@@ -316,10 +339,11 @@ async function chatCompletion(options: ChatCompletionOptions, probe = false): Pr
   try {
     for (let attempt = 1; ; attempt++) {
       request.signal.throwIfAborted()
+      request.start(stream)
       const response = await fetch(url, {
-        method: 'POST', headers: aiHeaders(protocol, model.apiKey.trim()), signal: request.signal,
+        method: 'POST', headers, signal: request.signal,
         body: JSON.stringify({ ...body, stream, ...(stream && requestStreamingUsage ? { stream_options: { include_usage: true } } : {}) }),
-        ...(protocol === 'anthropic' ? { redirect: 'error' } : {}),
+        ...(go || protocol === 'anthropic' ? { redirect: 'error' } : {}),
       })
       request.signal.throwIfAborted()
       const canRetry = !options.noAutomaticRetry && attempt < MAX_REQUEST_ATTEMPTS
@@ -361,13 +385,14 @@ export async function listAvailableModels(
   if (!model.apiKey.trim() && !isLocalModelUrl(model.baseUrl)) throw new Error('请先填写 API 密钥')
 
   let payload: unknown
-  const request = mergeSignals(signal, 30_000)
+  const request = mergeSignals(signal, modelTimeouts(), 30_000)
   try {
     request.signal.throwIfAborted()
     const protocol = model.kind === 'embedding' || model.kind === 'image' ? 'chat-completions' : resolveAiProtocol(model)
     const headers = aiHeaders(protocol, model.apiKey.trim())
     delete headers['Content-Type']
-    const response = await fetch(`${baseUrl}/models`, {
+    const directory = goBases.has(baseUrl) ? 'https://opencode.ai/inference/go/v1' : baseUrl
+    const response = await fetch(`${directory}/models`, {
       method: 'GET',
       headers,
       ...(protocol === 'anthropic' ? { redirect: 'error' } : {}),
@@ -495,7 +520,7 @@ export async function callAI(options: ChatCompletionOptions): Promise<ChatComple
 export async function testConnection(model: ModelConfig): Promise<{ ok: boolean; message: string; detail?: string; latency?: number; detectedProtocol?: AiProtocol }> {
   const start = Date.now()
   const preferred = resolveAiProtocol(model)
-  const candidates: AiProtocol[] = model.apiProtocol || preferred === 'anthropic' ? [preferred] : ['chat-completions', 'responses', 'anthropic']
+  const candidates: AiProtocol[] = model.apiProtocol || preferred === 'anthropic' || goBases.has(openAiV1BaseUrl(model.baseUrl)) ? [preferred] : ['chat-completions', 'responses', 'anthropic']
   const activity = startAiActivity('AI 连接测试')
   try {
     for (const [index, protocol] of candidates.entries()) {
@@ -516,7 +541,8 @@ export async function testConnection(model: ModelConfig): Promise<{ ok: boolean;
   } catch (err: unknown) {
     const { hint, detail } = explainAiError(safeAiErrorMessage(err, [model.apiKey.trim()]))
     finishAiActivity(activity, new Error(hint))
-    return { ok: false, message: `连接失败：${hint}`, detail }
+    const advice = goBases.has(openAiV1BaseUrl(model.baseUrl)) ? ' 请核对 Go 订阅、模型编号及客户端使用权限。' : ''
+    return { ok: false, message: `连接失败：${hint}${advice}`, detail }
   } finally {
     if (activity.status === 'running') finishAiActivity(activity)
   }

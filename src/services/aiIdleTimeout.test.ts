@@ -3,9 +3,9 @@ import { callAI } from './ai'
 
 const options = {
   model: { id: 'model', name: 'Model', baseUrl: 'https://example.test/v1', apiKey: 'test', modelName: 'model',
-    maxTokens: 100, temperature: 0.5, topP: 1, apiProtocol: 'chat-completions' as const },
+    timeouts: { first: 60, idle: 60, total: 600 }, maxTokens: 100, temperature: 0.5, topP: 1, apiProtocol: 'chat-completions' as const },
   messages: [{ role: 'user' as const, content: '摘要' }],
-  stream: true, onChunk: () => {}, idleTimeoutMs: 60_000, noAutomaticRetry: true,
+  stream: true, onChunk: () => {}, noAutomaticRetry: true,
 }
 
 function mockStream() {
@@ -46,7 +46,7 @@ describe('AI idle timeout', () => {
   it('times out with no new text despite receiving a stream event', async () => {
     vi.useFakeTimers()
     const emit = mockStream()
-    const stopped = expect(callAI(options)).rejects.toThrow('模型 60 秒没有新的输出，已停止本次请求')
+    const stopped = expect(callAI(options)).rejects.toThrow('首次响应超时，模型 60 秒')
     await vi.advanceTimersByTimeAsync(59_000)
     emit('{"choices":[{"delta":{"role":"assistant"}}]}')
     await vi.advanceTimersByTimeAsync(1_000)
@@ -71,11 +71,27 @@ describe('AI idle timeout', () => {
   it('still times out when reasoning events carry no text', async () => {
     vi.useFakeTimers()
     const emit = mockStream()
-    const stopped = expect(callAI(options)).rejects.toThrow('模型 60 秒没有新的输出，已停止本次请求')
+    const stopped = expect(callAI(options)).rejects.toThrow('首次响应超时，模型 60 秒')
     await vi.advanceTimersByTimeAsync(59_000)
     emit('{"choices":[{"delta":{"reasoning_content":""}}]}')
     await vi.advanceTimersByTimeAsync(1_000)
     await stopped
+  })
+
+  it('switches to a distinct idle deadline after reasoning and renews it for text only', async () => {
+    vi.useFakeTimers()
+    const emit = mockStream()
+    const pending = callAI({ ...options, model: { ...options.model, timeouts: { first: 500, idle: 25, total: 60 } } })
+    const stopped = expect(pending).rejects.toThrow(/模型 25 秒没有新的输出.*模型配置 → 等待时间」中调高「输出间隔」/)
+    await vi.advanceTimersByTimeAsync(490_000)
+    emit('{"choices":[{"delta":{"reasoning_content":"思考"}}]}')
+    await vi.advanceTimersByTimeAsync(24_000)
+    emit('{"choices":[{"delta":{"content":"字"}}]}')
+    await vi.advanceTimersByTimeAsync(24_000)
+    emit('{"choices":[{"delta":{}}]}')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await stopped
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('honors user cancellation without waiting for the idle deadline', async () => {

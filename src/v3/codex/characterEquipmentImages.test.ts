@@ -39,6 +39,25 @@ describe('character equipment image bindings', () => {
     expect(characterCarriedItems(book, book.characters[1], manifest)[0].image?.assetId).toBe('asset')
   })
 
+  it('交接从该章末生效，改名保留持有人，失效的证据不会推断归属', () => {
+    const book = novel()
+    book.chapters = [{ id: 'ch2', chapterIndex: 1, content: '甲将青锋交给乙。' } as Novel['chapters'][number]]
+    const item = ensureEquipmentItemPanel(book, { name: '青锋', category: '装备', ownerCharacterId: 'a' })
+    const carried = (who: number, atChapterIndex: number) =>
+      characterCarriedItems(book, book.characters[who], manifest, { atChapterIndex }).map(row => row.name)
+    expect(() => transferEquipmentOwner(book, item.id, 'b', { name: '剑', chapterId: 'ch2', quote: '无效' })).toThrow()
+    expect(carried(0, 1)).toEqual(['青锋'])
+    transferEquipmentOwner(book, item.id, 'b', { name: '青锋', chapterId: 'ch2', quote: '青锋交给乙' })
+    transferEquipmentOwner(book, item.id, undefined, { name: '剑' })
+    expect(carried(0, 0)).toEqual(['剑'])
+    expect(carried(1, 0)).toEqual([])
+    expect(carried(0, 1)).toEqual([])
+    expect(carried(1, 1)).toEqual(['剑'])
+    book.chapters[0].content = '没有交接'
+    expect(carried(1, 1)).toEqual([])
+    expect(carried(0, 1)).toEqual([])
+  })
+
   it('filters consumed and lost items while respecting a projected snapshot', () => {
     const book = novel()
     const panel = ensureCharacterDataPanel(book, book.characters[0])

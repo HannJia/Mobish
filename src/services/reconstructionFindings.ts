@@ -62,7 +62,8 @@ function makeFinding(input: {
   quote?: string
   type?: ReviewFindingType
 }): ReviewFinding {
-  const quote = input.quote || extractQuote(input.explanation)
+  const quote = input.quote ?? extractQuote(input.explanation)
+  const evidence = evidenceRef(input.chapterId, input.sourceVersionId, input.content, quote, input.id)
   return {
     id: input.id,
     type: input.type || findingType(input.title + input.explanation),
@@ -73,8 +74,8 @@ function makeFinding(input: {
     sourceVersionId: input.sourceVersionId,
     quotedText: quote || undefined,
     suggestedFix: input.suggestedFix,
-    ...(input.replacementText ? { replacementText: input.replacementText } : {}),
-    evidence: evidenceRef(input.chapterId, input.sourceVersionId, input.content, quote, input.id),
+    ...(input.replacementText && evidence.length ? { replacementText: input.replacementText } : {}),
+    evidence,
     blocksFinalization: input.severity === 'blocker',
     status: 'open',
   }
@@ -148,9 +149,9 @@ export function parseReviewFindings(input: {
       severity,
       title,
       explanation,
-      quote: extractQuote(quoteLine || explanation),
+      quote: quoteLine ? extractQuote(quoteLine) : extractQuote(details.slice(0, fixIndex < 0 ? undefined : fixIndex).filter(line => !detailLabel.test(line)).join('\n')),
       suggestedFix: fixLines.join('\n').trim() || undefined,
-      replacementText: replacement,
+      replacementText: quoteLine && extractQuote(quoteLine) ? replacement : undefined,
     }))
     itemLines = []
   }

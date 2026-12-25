@@ -27,6 +27,19 @@ function book(): Novel {
 describe('本章细纲面板', () => {
   beforeEach(() => { setActivePinia(createPinia()); Object.values(toast).forEach(fn => fn.mockReset()) })
 
+  it('原纲导入的章节只有目标时，查看和补成细纲都带上该目标', async () => {
+    const novel = book()
+    const goal = '陈江在旧档案里比对两份乘客名单。'
+    novel.chapterPlans = [{ ...plan(3, ''), outline: undefined, title: '回声', objective: goal }]
+    const wrapper = mount(ChapterOutlinePanel, { props: { novel, chapterNumber: 3 } })
+    expect(wrapper.get('.ol-sec h4').text()).toContain('章节目标')
+    expect(wrapper.get('.ol-plot').text()).toBe(goal)
+    await wrapper.findAll('button').find(button => button.text().includes('补成细纲'))!.trigger('click')
+    expect(wrapper.get('textarea[aria-label="剧情"]').element).toHaveProperty('value', goal)
+    expect(novel.chapterPlans[0].outline).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('显示章末落点和前后章，并说明导出不带细纲', () => {
     const wrapper = mount(ChapterOutlinePanel, { props: { novel: book(), chapterNumber: 2 } })
     expect(wrapper.get('h3').text()).toBe('第 2 章 · 细纲2')

@@ -47,8 +47,8 @@ if (isSmokeTest) {
   app.commandLine.appendSwitch('no-sandbox')
   app.commandLine.appendSwitch('disable-gpu')
   app.commandLine.appendSwitch('disable-gpu-compositing')
-  app.commandLine.appendSwitch('in-process-gpu')
   app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  // 不要加 in-process-gpu：退出时会随机以 0x80000003 崩溃。
 }
 
 if (isSmokeTest) {
@@ -420,6 +420,8 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      // 窗口最小化、被完全挡住或显示器关闭时，页面照常运行：否则动画帧停发，PDF 页面识别会一直停在当前页。
+      backgroundThrottling: false,
     },
   })
   if (mainWindow.webContents.session?.webRequest) {

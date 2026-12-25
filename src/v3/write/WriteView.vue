@@ -95,7 +95,8 @@
         :current-chapter-id="chapterId" :current-content="session.content.value" :apply-replace="applyBookReplace" :undo-replace="undoBookReplace" @jump="onFind" />
       <WriteChapterTree ref="chapterTree" :visible="!find.open" :groups="chapterGroups" :closed-groups="closedGroups" :current-chapter-id="chapterId"
         :active-chapter-id="session.chapter.value.id" :live="treeLive" :pending-chapter-id="pendingChapterId" :delete-disabled="busyExceptSave || deletingChapter"
-        :scenes="scenes" :selected-scene-id="selectedSceneId" @open="openChapter" @delete="askDeleteChapter" @scene="openScene" @toggle="toggleGroup" />
+        :scenes="scenes" :selected-scene-id="selectedSceneId" @open="openChapter" @delete="askDeleteChapter" @scene="openScene" @toggle="toggleGroup"
+        @plan="number => router.push({ path: `/plan/${novelId}`, query: { view: 'outlines', planChapter: String(number) } })" />
       <div v-show="!find.open" class="tree-foot">
         <div class="tree-progress"><span>{{ currentGroup?.label || '全书' }} · 定稿</span><span class="m-num">{{ groupFinalized }} / {{ currentGroup?.chapters.length || 0 }}</span></div>
         <div class="m-prog"><i :style="{ width: groupProgress + '%' }" /></div>
@@ -165,6 +166,8 @@
           <input v-model="session.title.value" class="chapter-title" :readonly="editorReadonly" aria-label="章节标题" placeholder="章节标题" @blur="saveTitle">
           <div class="paper-meta">
             <button type="button" class="paper-stage" :class="stageTone" data-guide="write.review" title="本章进度，点开看完成本章的步骤" @click="openFinish"><i />{{ WORKFLOW_STEPS[workflowIndex]?.label || '起草' }}</button>
+            <button v-if="latestSelection" type="button" class="revision-link" title="在案头「候选」里查看本章最新的选区修改"
+              @click="showCandidate('r:' + latestSelection.id, true)"><V3Icon name="spark" size="s" />查看{{ latestSelection.label }}<V3Icon name="chevR" size="s" /></button>
             <button v-if="openFindings.length" type="button" class="paper-findings" title="打开右栏「审校」" @click="showDesk('review')">审校 {{ openFindings.length }} 条未处理</button>
             <span><V3Icon name="type" size="s" />{{ wordCount.toLocaleString() }} 字</span>
             <span class="m-num" :title="writingStatsTooltip">今日 {{ todayWordStats.total.toLocaleString() }} 字</span>
@@ -200,7 +203,7 @@
               <button type="button" class="m-btn xs" @click="showCandidate(item.id)">核对候选 <V3Icon name="chevR" size="s" /></button>
             </article>
             <article v-else-if="item.revisionId && revisionMap[item.revisionId]" class="margin-slip" :data-guide="firstMarginRevisionId === item.id ? 'write.candidate' : undefined">
-              <div class="slip-head"><span>正文修订候选</span><span>未入正文</span></div>
+              <div class="slip-head"><span>{{ revisionMap[item.revisionId].label }}</span><span>未入正文</span></div>
               <RevisionDiffView class="slip-body" :diff="revisionMap[item.revisionId].diff" :skipped="revisionSkips[item.revisionId]" />
               <div class="slip-acts">
                 <button type="button" class="m-btn xs pri" :disabled="busy || locked || revisionMap[item.revisionId].picked === 0" @click="onboarding.markSeen('write.candidate'); acceptRevision(item.revisionId)">{{ revisionMap[item.revisionId].picked < revisionMap[item.revisionId].diff.blocks ? '采纳勾选的' : '采纳' }}</button>
@@ -287,11 +290,18 @@
 
       <section v-else-if="activeTab === 'candidate'" id="desk-panel-candidate" class="desk-panel" role="tabpanel" aria-labelledby="desk-tab-candidate">
         <div class="panel-title"><strong>待确认候选</strong></div>
+        <RevisionHistory v-if="session.novel.value && session.revisionHistory?.value.length" :novel="session.novel.value" :rows="session.revisionHistory.value" @open="openChapter" />
         <div v-if="revisionViews.length > 1" class="revision-bulk">正文修订候选 {{ revisionViews.length }} 条
           <button type="button" class="m-btn xs" :disabled="busy" @click="askRejectAllRevisions">全部不用（{{ revisionViews.length }}）</button></div>
-        <article v-for="item in revisionViews" :key="item.id" class="candidate revision-card" :data-candidate="'r:' + item.id">
-          <div class="finding-head"><span class="m-tag jin">未入正文</span><strong>正文修订候选</strong><span v-if="parkedRevisions.has(item.id)" class="m-tag dai">已暂存</span></div>
-          <p>{{ item.row.reason }}</p>
+        <article v-for="item in revisionViews" :key="item.id" class="candidate revision-card" :data-candidate="'r:' + item.id" tabindex="-1" :aria-label="item.label">
+          <div class="finding-head"><span class="m-tag jin">未入正文</span><strong>{{ item.label }}</strong><span v-if="parkedRevisions.has(item.id)" class="m-tag dai">已暂存</span></div>
+          <p v-if="!item.row.selection || item.row.reason !== '选区候选：' + item.row.selection.mode">{{ item.row.reason }}</p>
+          <details>
+            <summary>变更包 · {{ item.row.source === 'review' ? '审校' : item.row.source === 'ai' ? 'AI 改稿' : '手动修改' }}</summary>
+            <p>第 {{ session.chapter.value.chapterIndex + 1 }} 章 · {{ item.start === item.end ? '在字符位置 ' + item.start + ' 后插入' : '字符 ' + (item.start + 1) + ' 至 ' + item.end }}</p>
+            <p v-if="item.before" class="quote">{{ item.before.slice(0, 180) }}{{ item.before.length > 180 ? '…' : '' }}</p>
+            <p class="m-muted m-tiny">仅写入本章。{{ laterReviewed.length ? `采纳后会核对后面已审校的${chapterNumbers(laterReviewed)}，审校依据变了的需要重审。` : '后面没有已审校的章节，采纳后只需重审本章。' }}</p>
+          </details>
           <p v-if="!item.current" class="revision-stale" role="alert">正文已变化，这一版不能直接采纳，可以换一版。</p>
           <p v-if="item.diff.blocks > 1" class="m-muted m-tiny">共 {{ item.diff.blocks }} 处改动，取消勾选的保留原文。</p>
           <RevisionDiffView class="revision-diff" :diff="item.diff" :skipped="revisionSkips[item.id]" :selectable="item.diff.blocks > 1" @toggle="block => toggleRevisionBlock(item.id, block)" />
@@ -318,7 +328,7 @@
         <StoryCandidateEditor v-if="editingCandidate" :key="editingCandidate.id" :candidate="editingCandidate" :busy="decisionBusy"
           :disabled="busy || editingDecisionVersion !== session.reviewSourceVersion.value" @confirm="confirmEditedCandidate" @cancel="editingCandidate = undefined" />
         <div v-if="causalityCandidateId"><button class="m-btn xs" @click="causalityCandidateId = ''">收起因果核对</button><EventCausalityPanel :novel="session.novel.value" :focus-candidate-id="causalityCandidateId" /></div>
-        <p v-if="!pendingCandidates.length" class="m-muted desk-empty">没有待确认候选。</p>
+        <p v-if="!pendingCandidates.length" class="m-muted desk-empty">没有待确认的故事变化。</p>
         <article v-for="candidate in pendingCandidates" :key="candidate.id" class="candidate" :data-candidate="'c:' + candidate.id">
           <div class="finding-head"><span class="m-tag zhu">{{ candidateTypeLabel[candidate.type] }}</span><strong>{{ previewCandidate(candidate).title }}</strong></div>
           <pre class="candidate-preview">{{ previewCandidate(candidate).detail }}</pre>
@@ -389,26 +399,30 @@
   </div>
 
   <div v-if="selectedText && selectionRect && !busy && !styleSample" ref="selectionTools" class="selection-tools" role="toolbar" aria-label="选区 AI 操作" :style="selectionToolStyle" @mousedown.prevent>
-    <span>{{ selectedText.length }} 字</span>
-    <template v-if="!locked">
-      <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button>
-      <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen; if (skillPickOpen) toneKnobOpen = false">按技能改写</button>
-      <button type="button" :aria-expanded="toneKnobOpen" @click="toneKnobOpen = !toneKnobOpen; if (toneKnobOpen) skillPickOpen = false">语气微调<span v-if="toneKnobCount"> · {{ toneKnobCount }}</span></button><i />
-      <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionDirections()">接下来怎么写</button>
-      <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button><button type="button" @click="imageStudioOpen = true">生成配图</button>
-      <GuideBeacon :visible="writeBeacons.includes('write.selection')" beacon-id="write.selection" />
-    </template>
-    <button type="button" @click="openSampleStyle">提炼写法</button>
-    <div v-if="skillPickOpen && !locked && onDemandSkills.length" class="selection-skills" role="group" aria-label="按技能改写">
-      <button v-for="skill in onDemandSkills" :key="skill.id" type="button" :title="skill.description" @click="runSkillRewrite(skill)">{{ skill.name }}</button>
-    </div>
-    <div v-if="toneKnobOpen && !locked" class="selection-tone" role="group" aria-label="语气微调">
-      <div v-for="group in toneKnobGroups" :key="group.key" class="selection-tone-group">
-        <strong>{{ group.label }}</strong>
-        <button v-for="option in group.options" :key="option.value" type="button" :class="{ on: toneKnobs[group.key] === option.value }" @click="setToneKnob(group.key, option.value)">{{ option.label }}</button>
+    <button type="button" class="selection-toggle" :aria-expanded="!toolsCollapsed" :aria-label="toolsCollapsed ? '展开选区工具' : '收起选区工具'"
+      @click="toolsCollapsed = !toolsCollapsed">{{ toolsCollapsed ? '展开选区工具' : '收起' }}</button>
+    <template v-if="!toolsCollapsed">
+      <span>{{ selectedText.length }} 字</span>
+      <template v-if="!locked">
+        <button v-for="item in selectionActions" :key="item.mode" type="button" :data-guide="item.mode === 'rewrite' ? 'write.selection' : undefined" @click="onboarding.markSeen('write.selection'); runSelection(item.mode)">{{ item.label }}</button>
+        <button v-if="onDemandSkills.length" type="button" :aria-expanded="skillPickOpen" @click="skillPickOpen = !skillPickOpen; if (skillPickOpen) toneKnobOpen = false">按技能改写</button>
+        <button type="button" :aria-expanded="toneKnobOpen" @click="toneKnobOpen = !toneKnobOpen; if (toneKnobOpen) skillPickOpen = false">语气微调<span v-if="toneKnobCount"> · {{ toneKnobCount }}</span></button><i />
+        <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionDirections()">接下来怎么写</button>
+        <button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('check')">设定核对</button><button type="button" @click="onboarding.markSeen('write.selection'); openSelectionChat('chat')">问 AI</button><button type="button" @click="imageStudioOpen = true">生成配图</button>
+        <GuideBeacon :visible="writeBeacons.includes('write.selection')" beacon-id="write.selection" />
+      </template>
+      <button type="button" @click="openSampleStyle">提炼写法</button>
+      <div v-if="skillPickOpen && !locked && onDemandSkills.length" class="selection-skills" role="group" aria-label="按技能改写">
+        <button v-for="skill in onDemandSkills" :key="skill.id" type="button" :title="skill.description" @click="runSkillRewrite(skill)">{{ skill.name }}</button>
       </div>
-      <div class="selection-tone-actions"><button type="button" @click="resetToneKnobs">重置</button><button type="button" class="on" :disabled="!toneKnobCount" @click="runToneKnobRewrite">按微调改写</button></div>
-    </div>
+      <div v-if="toneKnobOpen && !locked" class="selection-tone" role="group" aria-label="语气微调">
+        <div v-for="group in toneKnobGroups" :key="group.key" class="selection-tone-group">
+          <strong>{{ group.label }}</strong>
+          <button v-for="option in group.options" :key="option.value" type="button" :class="{ on: toneKnobs[group.key] === option.value }" @click="setToneKnob(group.key, option.value)">{{ option.label }}</button>
+        </div>
+        <div class="selection-tone-actions"><button type="button" @click="resetToneKnobs">重置</button><button type="button" class="on" :disabled="!toneKnobCount" @click="runToneKnobRewrite">按微调改写</button></div>
+      </div>
+    </template>
   </div>
   <V3Modal v-if="reviewReplacement" :show="true" title="采纳审校修改" :closable="!busy" @update:show="reviewReplacement = undefined">
     <blockquote>{{ reviewReplacement.quote }}</blockquote>
@@ -469,11 +483,13 @@ import { useStyleLearningStore } from '@/stores/styleLearning'
 import { revisionSegments } from '@/services/styleLearning'
 import { useConfigStore } from '@/stores/config'
 import BookChat from '@/v3/write/BookChat.vue'
+import RevisionHistory from '@/v3/write/RevisionHistory.vue'
+import { chaptersAfterRevision } from '@/services/revisionImpact'
 import CharacterDeskPanel from '@/v3/write/CharacterDeskPanel.vue'
 import WriteRecoveryNotice from './WriteRecoveryNotice.vue'
 import ChapterOutlinePanel from '@/v3/outline/ChapterOutlinePanel.vue'
 import { useChapterSession } from './useChapterSession'
-import { chapterHeading, chapterTitleForDisplay } from './chapterNumber'
+import { chapterHeading, chapterNumbers, chapterTitleForDisplay } from './chapterNumber'
 import ChapterTimePanel from './ChapterTimePanel.vue'
 import WriteSearchPanel from './WriteSearchPanel.vue'
 import { activeToneKnobCount, buildToneKnobInstruction, DEFAULT_TONE_KNOBS, TONE_KNOB_GROUPS, type ToneKnobs } from './selectionToneKnobs'
@@ -494,7 +510,7 @@ import { anchorFindings, candidateAnchor, locateQuote, relocateFindings, revisio
 import { editedSegment, revisionDiff } from './revisionDiff'
 import RevisionDiffView from './RevisionDiffView.vue'
 import { getApprovedPlanning } from '@/services/reconstructionPlanning'
-import { getChapterOutlineView } from '@/services/chapterOutline'
+import { getChapterOutlineView, unwrittenPlansByVolume } from '@/services/chapterOutline'
 import { newChapterDefaults } from '@/services/chapterCreationDefaults'
 import { withCurrentStoryEntities } from '@/services/effectiveStory'
 import type { EditorDraft } from '@/types/editorRecovery'
@@ -664,6 +680,7 @@ watch(termOpen, open => {
 })
 const selectionRect = ref<SelectionInfo['rect']>(null)
 const selectionTools = ref<HTMLElement>()
+const toolsCollapsed = ref(false)
 const selectionToolsSize = ref({ width: 0, height: 0 })
 let selectionToolsObserver: ResizeObserver | undefined
 watch(selectionTools, element => {
@@ -684,7 +701,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', closeFinishOutside, true)
 })
 watch([sideOpen, deskOpen, focused], () => { selectionRect.value = null })
-watch(selectionRect, () => { skillPickOpen.value = false; toneKnobOpen.value = false })
+watch(selectionRect, () => { toolsCollapsed.value = false; skillPickOpen.value = false; toneKnobOpen.value = false })
 const completionOpen = ref(false), confirmationVersion = ref(''), completionDialog = ref<HTMLElement>()
 const sealVisible = ref(false)
 let completionTrigger: HTMLElement | null = null
@@ -775,11 +792,14 @@ const reviewReplacement = ref<{ id: string; version: string; content: string; qu
 const candidateTypeLabel: Record<CandidateChange['type'], string> = { fact: '事实', state: '状态', relationship: '关系', timeline: '时间', plotline: '情节线', foreshadowing: '伏笔', knowledge: '知情', event_causality: '因果' }
 const chapters = computed(() => [...(session.novel.value?.chapters || [])].sort((a, b) => a.chapterIndex - b.chapterIndex))
 const chapterGroups = computed(() => {
-  const volumes = [...(session.novel.value?.volumes || [])].sort((a, b) => a.volumeIndex - b.volumeIndex)
+  const novel = session.novel.value
+  if (!novel) return []
+  const plans = unwrittenPlansByVolume(novel)
+  const volumes = [...novel.volumes].sort((a, b) => a.volumeIndex - b.volumeIndex)
   const groups = volumes.map(volume => ({ key: volume.id, label: `卷${volume.volumeIndex + 1} · ${volume.title || '未命名'}`,
-    chapters: chapters.value.filter(chapter => chapter.volumeIndex === volume.volumeIndex) }))
+    chapters: chapters.value.filter(chapter => chapter.volumeIndex === volume.volumeIndex), plans: plans.get(volume.id) || [] }))
   const ungrouped = chapters.value.filter(chapter => !volumes.some(volume => volume.volumeIndex === chapter.volumeIndex))
-  if (ungrouped.length) groups.push({ key: 'ungrouped', label: '未分卷', chapters: ungrouped })
+  if (ungrouped.length || plans.has(undefined)) groups.push({ key: 'ungrouped', label: '未分卷', chapters: ungrouped, plans: plans.get(undefined) || [] })
   return groups
 })
 const currentGroup = computed(() => chapterGroups.value.find(group => group.chapters.some(chapter => chapter.id === chapterId.value)))
@@ -870,9 +890,12 @@ const pendingRevisionRows = computed(() => session.pendingRevisions?.value ?? (s
 const revisionSkips = ref<Record<string, ReadonlySet<number>>>({})
 const revisionViews = computed(() => pendingRevisionRows.value.map(row => {
   const diff = revisionDiff(row)
-  return { id: row.id, row, diff, picked: diff.blocks - (revisionSkips.value[row.id]?.size ?? 0),
+  const action = selectionActions.find(item => item.mode === row.selection?.mode)
+  return { id: row.id, row, diff, label: action ? action.label + '候选' : '正文修订候选', picked: diff.blocks - (revisionSkips.value[row.id]?.size ?? 0),
     ...revisionPreview(row, session.content.value, session.contextVersion.value) }
 }))
+// 会话已按创建时间倒序排列。暂存只收起页边卡片，仍可从章标题下打开。
+const latestSelection = computed(() => revisionViews.value.find(item => item.row.selection))
 function toggleRevisionBlock(id: string, block: number) {
   const next = new Set(revisionSkips.value[id])
   if (!next.delete(block)) next.add(block)
@@ -890,11 +913,16 @@ const selectionToolStyle = computed(() => {
   const doc = editorHost.value?.querySelector<HTMLElement>('.pte-doc')
   const column = doc?.getBoundingClientRect()
   const paddingRight = doc ? parseFloat(getComputedStyle(doc).paddingRight) || 0 : 0
+  // 稿纸底部有随光标预留的空白，按首末段的实际位置判断，避免扫描整章。
+  const viewport = editorHost.value?.getBoundingClientRect()
+  const first = doc?.firstElementChild?.getBoundingClientRect()
+  const last = doc?.lastElementChild?.getBoundingClientRect()
+  const text = first && last && viewport ? { top: Math.max(first.top, viewport.top), bottom: Math.min(last.bottom, viewport.bottom) } : undefined
   return placeSelectionToolbar(rect, {
     left: Math.max(12, column?.width ? column.left : 12),
     right: Math.min(window.innerWidth - 12, column?.width ? column.right - paddingRight : window.innerWidth - 12),
     top: 60, bottom: window.innerHeight - 38,
-  }, selectionToolsSize.value)
+  }, selectionToolsSize.value, text)
 })
 const pendingCandidates = computed(() => session.candidates.value.filter(row => ['proposed', 'deferred'].includes(row.status)
   && (!row.sourceVersionId || row.sourceVersionId === session.contentVersion.value)))
@@ -1351,7 +1379,8 @@ async function proposeRevision(mode: SelectionRevisionMode, instruction: string,
   if (created && skillIds?.length) revisionSkills.set(created.id, skillIds)
   await nextTick()
   if (!showMargins.value || !marginsVisible()) {
-    showDesk('candidate')
+    if (created) showCandidate('r:' + created.id)
+    else showDesk('candidate')
     return
   }
   const view = created ? revisionMap.value[created.id] : undefined
@@ -1438,12 +1467,15 @@ async function restoreDraft(draft: EditorDraft) {
   await runDecision(async () => { await session.restoreDraft(draft); selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null }, true)
 }
 async function discardDraft(draft: EditorDraft) { await runDecision(() => session.discardDraft(draft)) }
-function showCandidate(id: string) {
+function showCandidate(id: string, focus = false) {
   showDesk('candidate')
   void nextTick(() => {
-    document.querySelectorAll<HTMLElement>('[data-candidate]').forEach(element => {
-      if (element.dataset.candidate === id) element.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    })
+    for (const element of document.querySelectorAll<HTMLElement>('#desk-panel-candidate [data-candidate]')) {
+      if (element.dataset.candidate !== id) continue
+      if (focus) element.focus({ preventScroll: true })
+      element.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+      break
+    }
   })
 }
 function onMarkClick(id: string) {
@@ -1519,6 +1551,18 @@ async function confirmEditedCandidate(candidate: CandidateChange, value: string,
 async function openCausality(candidate: CandidateChange) { if (await session.saveNow()) causalityCandidateId.value = candidate.id }
 async function rejectCandidate(candidate: CandidateChange) { await runDecision(() => ai.rejectCandidate(candidate)) }
 async function deferCandidate(candidate: CandidateChange) { await runDecision(() => ai.deferCandidate(candidate)) }
+/** 待采纳的变更包：后面哪些章已经审校过，采纳后可能要重审。 */
+const laterReviewed = computed(() => {
+  const own = session.chapter.value
+  return own ? (session.novel.value?.chapters || []).filter(chapter => chapter.chapterIndex > own.chapterIndex && chapter.contentReviewSignature) : []
+})
+/** 刚采纳的修订实际影响了哪些后续章节。 */
+function affectedNote() {
+  const novel = session.novel.value
+  const latest = [...session.revisionHistory?.value || []].filter(row => row.status === 'accepted').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+  const later = novel && latest && chaptersAfterRevision(novel, workspace.getImpactReports(novel.id), latest)
+  return later?.length ? `${chapterNumbers(later)}的审校依据跟着变了，也需要重审。` : ''
+}
 async function acceptRevision(id: string) {
   if (!revisionMap.value[id]?.current || locked.value) return
   await runDecision(async () => {
@@ -1527,8 +1571,8 @@ async function acceptRevision(id: string) {
     if (await session.acceptRevision(id, partial)) {
       selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null
       revisionInstructions.delete(id)
-      ai.statusText.value = partial === undefined ? '修订已采纳。改动处的批注待重审，其余批注仍在原处。'
-        : '已采纳勾选的改动，没勾选的保留原文。改动处的批注待重审。'
+      ai.statusText.value = (partial === undefined ? '修订已采纳。改动处的批注待重审，其余批注仍在原处。'
+        : '已采纳勾选的改动，没勾选的保留原文。改动处的批注待重审。') + affectedNote()
     }
   }, true)
 }
@@ -1547,7 +1591,7 @@ async function confirmEditAccept() {
       editAccept.value = undefined
       selection.value = { start: 0, end: 0, text: '' }; selectionRect.value = null
       revisionInstructions.delete(target.id)
-      ai.statusText.value = '已采纳改后的文字，改动处的批注待重审。'
+      ai.statusText.value = '已采纳改后的文字，改动处的批注待重审。' + affectedNote()
     }
   }, true)
 }
@@ -1791,8 +1835,9 @@ const previousPendingCanon = computed(() => {
 .write-type-field { display: grid; grid-template-columns: 1fr auto; gap: 7px 12px; padding: 8px 0; color: var(--ink-2); font-size: 12px; }
 .write-type-field output { color: var(--ink-3); font: 12px var(--f-num); }
 .write-type-field input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--zhu); }
-.selection-tools { position: fixed; z-index: 60; display: flex; flex-wrap: wrap; width: max-content; box-sizing: border-box; align-items: center; justify-content: center; gap: 3px; padding: 5px 8px; border-radius: 8px; background: var(--rail); color: var(--rail-hi); box-shadow: var(--shadow-3); font: 12px/1.5 var(--f-ui); }
-.selection-tools > span { color: var(--rail-ink); font: 11px var(--f-num); padding: 0 6px; }.selection-tools button { padding: 6px 7px; border-radius: 4px; white-space: nowrap; }.selection-tools button:hover { background: var(--rail-active); }.selection-tools button:disabled { opacity: .4; cursor: not-allowed; }.selection-tools i { height: 16px; border-left: 1px solid var(--rail-line); margin: 0 3px; }
+.selection-tools { position: fixed; z-index: 60; display: flex; flex-wrap: wrap; width: max-content; max-height: calc(100vh - 98px); overflow-y: auto; box-sizing: border-box; align-items: center; justify-content: center; gap: 3px; padding: 5px 8px; border-radius: 8px; background: var(--rail); color: var(--rail-hi); box-shadow: var(--shadow-3); font: 12px/1.5 var(--f-ui); }
+.selection-toggle { color: var(--rail-ink); }
+.selection-tools > span { color: var(--rail-ink); font: 11px var(--f-num); padding: 0 6px; }.selection-tools button { padding: 5px 7px; border-radius: 4px; white-space: nowrap; }.selection-tools button:hover { background: var(--rail-active); }.selection-tools button:disabled { opacity: .4; cursor: not-allowed; }.selection-tools i { height: 16px; border-left: 1px solid var(--rail-line); margin: 0 3px; }
 .selection-skills { display: flex; flex-basis: 100%; flex-wrap: wrap; justify-content: center; gap: 3px; padding-top: 4px; margin-top: 2px; border-top: 1px solid var(--rail-line); }
 .selection-tone { display: grid; flex-basis: 100%; gap: 6px; padding-top: 6px; margin-top: 2px; border-top: 1px solid var(--rail-line); }
 .selection-tone-group { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px; }
@@ -1816,8 +1861,10 @@ const previousPendingCanon = computed(() => {
 .side-tabs { display: inline-flex; gap: 2px; }
 .side-tabs button { padding: 2px 10px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-3); font: 13px var(--f-ui); cursor: pointer; }
 .side-tabs button[aria-selected="true"] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }.panel-title strong { font: 600 14px var(--f-serif); }
-.outline-link { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--zhu-mid); border-radius: 11px; color: var(--zhu); background: var(--zhu-soft); font-size: 12px; }
-.outline-link:hover { border-color: var(--zhu); }
+.outline-link, .revision-link { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--zhu-mid); border-radius: 11px; color: var(--zhu); background: var(--zhu-soft); font-size: 12px; }
+.outline-link:hover, .revision-link:hover { border-color: var(--zhu); }
+.revision-link { min-height: 24px; white-space: nowrap; }
+.revision-card:focus { border-color: var(--zhu); }
 .outline-link.none { color: var(--ink-3); border-color: var(--line-2); background: transparent; }
 .outline-board-link { display: inline-block; margin-top: 16px; font-size: 13px; }
 .review-seg { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }

@@ -1,7 +1,12 @@
 <template>
   <div v-show="visible" ref="root" class="chapter-tree">
+    <p v-if="groups.some(group => group.plans.length)" class="tree-guide">全书连续编号。标有「计划」的章节尚未建正文，点击查看章纲。</p>
     <section v-for="group in groups" :key="group.key" class="tree-volume">
-      <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="emit('toggle', group.key)"><V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span><small v-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small></button>
+      <button type="button" class="volume-head" :aria-expanded="!closedGroups.has(group.key)" @click="emit('toggle', group.key)">
+        <V3Icon :name="closedGroups.has(group.key) ? 'chevR' : 'chevD'" size="s" /><span>{{ group.label }}</span>
+        <small v-if="group.plans.length" class="plan-count">{{ group.plans.length }} 条计划</small>
+        <small v-else-if="group.chapters.length">{{ group.chapters[0].chapterIndex + 1 }}–{{ group.chapters[group.chapters.length - 1].chapterIndex + 1 }}</small>
+      </button>
       <template v-if="!closedGroups.has(group.key)">
         <template v-for="item in group.chapters" :key="item.id">
           <WriteChapterTreeRow :chapter="item" :live="item.id === currentChapterId ? live : undefined" :active="item.id === activeChapterId"
@@ -10,7 +15,13 @@
             <button v-for="scene in scenes" :key="scene.id" type="button" :class="{ on: selectedSceneId === scene.id }" @click="emit('scene', scene.id)"><i class="m-dot outlined" />{{ scene.title }}</button>
           </div>
         </template>
-        <p v-if="!group.chapters.length" class="tree-empty">尚无章节</p>
+        <button v-for="plan in group.plans" :key="plan.id" type="button" class="tree-plan"
+          :title="`查看第 ${plan.targetChapterStart + 1} 章计划 · ${plan.title}`" @click="emit('plan', plan.targetChapterStart + 1)">
+          <span class="m-num">{{ plan.targetChapterStart + 1 }}</span>
+          <span class="plan-title">{{ chapterTitleForDisplay(plan.title, plan.targetChapterStart, '未命名') }}</span>
+          <small class="m-tag dai">计划</small>
+        </button>
+        <p v-if="!group.chapters.length && !group.plans.length" class="tree-empty">尚无章节</p>
       </template>
     </section>
     <div v-if="menu" ref="menuEl" class="tree-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }">
@@ -27,12 +38,13 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import V3Icon from '../components/V3Icon.vue'
 import WriteChapterTreeRow, { type ChapterTreeLive } from './WriteChapterTreeRow.vue'
-import type { Chapter } from '@/types/novel'
+import { chapterTitleForDisplay } from './chapterNumber'
+import type { Chapter, ChapterPlan } from '@/types/novel'
 
 defineProps<{
   /** 显隐用属性传进来、在根元素上 v-show：写在组件标签上的指令会让写作台每次重画都强制重画目录。 */
   visible: boolean
-  groups: { key: string; label: string; chapters: Chapter[] }[]
+  groups: { key: string; label: string; chapters: Chapter[]; plans: ChapterPlan[] }[]
   closedGroups: Set<string>
   /** 路由上的章：它那一行用实时数据、下面挂场景计划。 */
   currentChapterId: string
@@ -44,7 +56,7 @@ defineProps<{
   scenes: { id: string; title: string }[]
   selectedSceneId: string
 }>()
-const emit = defineEmits<{ open: [id: string]; delete: [id: string]; scene: [id: string]; toggle: [key: string] }>()
+const emit = defineEmits<{ open: [id: string]; plan: [chapterNumber: number]; delete: [id: string]; scene: [id: string]; toggle: [key: string] }>()
 const root = ref<HTMLElement>()
 
 /** 把当前章滚到目录可见处（写作台在界面更新后调用）。 */
@@ -79,6 +91,12 @@ onBeforeUnmount(() => listen(false))
 </script>
 
 <style scoped>
+.tree-guide { margin: var(--space-sm); color: var(--ink-3); font-size: 12px; line-height: 1.6; }
+.volume-head small.plan-count { flex: none; color: var(--dai); font: 12px var(--f-ui); }
+.tree-plan { display: flex; align-items: center; width: 100%; gap: var(--space-sm); padding: 5px 8px 5px 12px; font-size: 13px; color: var(--ink-2); border-radius: var(--r-s); text-align: left; content-visibility: auto; contain-intrinsic-block-size: auto 32px; }
+.tree-plan:hover { background: var(--hover); }
+.tree-plan .m-num { flex: 0 0 37px; font-size: 11px; color: var(--ink-3); }
+.plan-title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chapter-tree { flex: 1; overflow: auto; padding: 0 8px 12px; }.tree-volume { margin-top: 8px; }
 .volume-head { display: flex; gap: 6px; align-items: center; width: 100%; padding: 6px 8px; color: var(--ink-3); font-size: 12px; text-align: left; border-radius: 6px; }
 .volume-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.volume-head small { margin-left: auto; font: 11px var(--f-num); color: var(--ink-3); }.volume-head:hover { background: var(--hover); }

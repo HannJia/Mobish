@@ -7,9 +7,10 @@ import type { ReviewContext } from '@/services/context'
 import type { ChatMessage } from '@/services/ai'
 import type { ChapterEndingCheck } from '@/services/chapterEnding'
 import { genres } from '@/data/genres'
+import { formatWritingStyle } from '@/data/styles'
 import { DATA_MEMORY_OUTPUT, DATA_MEMORY_RULES } from '@/services/dataPanelExtraction'
 import { chapterLengthPrompt, resolveChapterLengthPolicy } from './chapterLength'
-import { countNovelWords } from '@/utils/format'
+import { countNovelWords, wordTargetText } from '@/utils/format'
 import { contractContent } from './storyContract'
 
 // 查找分类名称
@@ -43,30 +44,6 @@ export function formatSettings(novel: Novel): string {
   return parts.join('\n\n')
 }
 
-// 格式化写作风格
-function formatStyle(novel: Novel): string {
-  const ws = novel.writingStyle
-  const map: Record<string, string> = {
-    'first-person': '第一人称', 'third-limited': '第三人称限知', 'third-omniscient': '第三人称全知', 'multi-pov': '多视角切换',
-    'hot-blooded': '热血燃文', 'humorous': '轻松幽默', 'dark': '暗黑压抑', 'classical': '古典文雅', 'modern': '现代白话', 'healing': '温馨治愈', 'epic': '悲壮史诗', 'calm-calculated': '冷静克制',
-    'detailed': '精细描写', 'balanced': '适中平衡', 'concise': '简洁明快',
-    'crisp': '简洁利落', 'colloquial': '生活化口语', 'classical-chinese': '古风文言', 'humorous-retort': '幽默吐槽', 'formal': '正式严肃',
-    'explosive': '热血燃爆', 'strategic': '策略智斗', 'realistic': '写实残酷', 'elegant': '飘逸流畅', 'tactical': '战术博弈',
-    'fast': '快节奏', 'normal': '正常节奏', 'slow': '慢节奏', 'slow-burn': '慢热铺垫',
-    'restrained': '内敛含蓄', 'intense': '直接强烈', 'nuanced': '细腻层次丰富',
-  }
-  return [
-    `叙事视角：${map[ws.narrativePov] || ws.narrativePov}`,
-    `文风基调：${map[ws.toneStyle] || ws.toneStyle}`,
-    `描写密度：${map[ws.descriptionDensity] || ws.descriptionDensity}`,
-    `对话风格：${map[ws.dialogueStyle] || ws.dialogueStyle}`,
-    `战斗描写：${map[ws.combatStyle] || ws.combatStyle}`,
-    `节奏控制：${map[ws.pacingControl] || ws.pacingControl}`,
-    `情感表达：${map[ws.emotionExpression] || ws.emotionExpression}`,
-    ws.sampleRules ? `作者确认的本书写法：\n${ws.sampleRules}` : '',
-  ].filter(Boolean).join('\n')
-}
-
 function chapterWordLimitRule(novel: Novel): string {
   const policy = resolveChapterLengthPolicy(novel.chapterLengthPolicy)
   return `${chapterLengthPrompt(policy)}\n规划章节数时，按本卷/全书预估字数除以每章 ${policy.minWords}~${policy.maxWords} 字倒推章节数，不得使用与本书篇幅设置矛盾的估算。`
@@ -78,9 +55,9 @@ function planningContract(draft?: CreationDraft) {
 
 function planningWordTarget(novel: Novel, draft?: CreationDraft): string {
   const contract = planningContract(draft)
-  if (!contract) return `${novel.targetWordCountMin * 10000}~${novel.targetWordCountMax * 10000} 字`
-  const { targetWordCountMin: min, targetWordCountMax: max } = contract
-  return min && max ? `${min}~${max} 字` : min ? `至少 ${min} 字` : max ? `最多 ${max} 字` : '暂不确定，等待作者确认'
+  const target = contract ? wordTargetText(contract.targetWordCountMin, contract.targetWordCountMax)
+    : wordTargetText(novel.targetWordCountMin * 10000, novel.targetWordCountMax * 10000)
+  return target || '暂不确定，等待作者确认'
 }
 
 function planningChapterRule(novel: Novel, draft?: CreationDraft): string {
@@ -116,7 +93,7 @@ ${planningWordTarget(novel, draft)}
 ${planningChapterRule(novel, draft)}
 
 【写作风格】
-${contract ? [contract.pointOfView, contract.tense, contract.styleDirection].filter(Boolean).join('；') || '暂不确定' : formatStyle(novel)}
+${contract ? [contract.pointOfView, contract.tense, contract.styleDirection].filter(Boolean).join('；') || '暂不确定' : formatWritingStyle(novel.writingStyle)}
 
 【核心设定】
 ${formatSettings(novel)}
@@ -215,7 +192,7 @@ ${isContinuation ? chapterLengthPrompt(lengthPolicy) : `【自动写作篇幅合
 【章节收束原则】接近目标 ${lengthPolicy.targetWords} 字时主动收束当前场景，不得为了凑字开启新场景或新冲突。不得在动作、对话、决定或场景目标尚未产生结果时停笔；先完成当前剧情节拍，再结束本章。${isContinuation ? `当前本章已写 ${existingWordCount} 字，请只续写完成本章节拍所需的内容。` : ''}
 
 【写作风格要求】
-${formatStyle(novel)}`
+${formatWritingStyle(novel.writingStyle)}`
 
   let wordRequirement: string
   if (isContinuation) {
@@ -590,7 +567,7 @@ ${content.substring(0, 3000)}
 }
 
 // 全维度内容审查 Prompt（角色一致性、世界观、剧情连贯性等）
-export function buildContentReviewPrompt(reviewContext: ReviewContext, chapterIndex: number): ChatMessage[] {
+export function buildContentReviewPrompt(reviewContext: ReviewContext, chapterIndex: number, styleText = reviewContext.style): ChatMessage[] {
 
   return [
     {
@@ -605,7 +582,7 @@ export function buildContentReviewPrompt(reviewContext: ReviewContext, chapterIn
 ${reviewContext.settings}
 
 ======== 写作风格要求 ========
-${reviewContext.style}
+${styleText}
 
 ======== 角色设定 ========
 ${reviewContext.characters}

@@ -244,10 +244,11 @@ async function phaseWrite() {
   await until(() => novels.getNovel(novel.id)!.chapters.find(item => item.id === chapterId)!.content.startsWith('潮水漫上石阶，'), '改后的文字没有写入正文')
   assert(useStyleLearningStore().state.totalEditCount >= 1, '改后采纳没有记入文风学习')
 
-  // 5. 文风标签：本地体检与 AI 逐段体检
-
-  stage('5. 文风标签：本地体检与 AI 逐段体检')
-  document.getElementById('desk-tab-style')!.click(); await nextTick()
+  stage('5. 审校 → 文风检查：本地体检与 AI 逐段体检')
+  await until(() => document.getElementById('desk-tab-review'), '写作台没有审校标签')
+  document.getElementById('desk-tab-review')!.click()
+  await click('文风检查')
+  await until(() => document.querySelector('#desk-panel-style .style-panel'), '没有打开文风检查面板')
   await click('本地体检')
   await until(() => document.querySelector('.style-panel .style-list li'), '本地体检没有列出命中')
   await clickPrefix('AI 逐段体检')

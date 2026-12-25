@@ -326,7 +326,7 @@ describe('V3 chapter session recovery lifecycle', () => {
     else await expect(work).resolves.toBe(true)
     expect(order).toEqual(['propose', 'accept', 'reject'])
     expect(stores.novels.proposeChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', edited.proposedContent,
-      'user', '作者改写后采纳', { selection: original.selection, expectedBaseContent: original.baseContent })
+      'user', '作者改写后采纳 · 来源修订 original', { selection: original.selection, expectedBaseContent: original.baseContent })
     expect(stores.novels.acceptChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', 'edited')
     expect(stores.novels.rejectChapterRevision).toHaveBeenCalledWith('original')
     expect(session.content.value).toBe(edited.proposedContent)

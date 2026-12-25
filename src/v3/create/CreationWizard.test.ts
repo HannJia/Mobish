@@ -270,6 +270,12 @@ describe('independent writing and settings choices', () => {
     } else {
       await wrapper.findAll('.genre-btn').find(button => button.text() === '都市')!.trigger('click')
       await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
+      expect(wrapper.findAll('.dim-btn--active')).toHaveLength(0)
+      const style = (label: string) => wrapper.findAll('.dim-btn').find(button => button.text() === label)!
+      await style('冷静克制').trigger('click')
+      await style('快节奏').trigger('click')
+      await style('快节奏').trigger('click')
+      expect(wrapper.findAll('.dim-btn--active').map(button => button.text())).toEqual(['冷静克制'])
     }
     await flushPromises()
     expect(store.novels).toHaveLength(setup === 'inspiration' ? 1 : 0)
@@ -284,6 +290,8 @@ describe('independent writing and settings choices', () => {
     expect(store.novels).toHaveLength(1)
     expect(useReconstructionWorkspaceStore().getCreationDraft(store.novels[0].id)?.contract.approval).toBe('draft')
     expect(useReconstructionWorkspaceStore().getCreationDraft(store.novels[0].id)?.approval.contract).toBeUndefined()
+    expect(useReconstructionWorkspaceStore().getCreationDraft(store.novels[0].id)?.contract).toMatchObject({
+      pointOfView: '', styleDirection: setup === 'custom' ? '冷静克制' : '' })
     expect(store.novels[0].writingMode).toBe(writing)
     if (setup === 'inspiration') {
       expect(store.novels[0].settings.protagonist.name).toBe('陈安')
@@ -331,14 +339,16 @@ describe('independent writing and settings choices', () => {
     const wrapper = shallowMount(CreateWizard, options)
     await choose(wrapper, 'manual', 'inspiration')
     const chat = wrapper.findComponent(InspirationChat)
-    chat.vm.$emit('draft-change', { ...proposal('manual'), workingTitle: '半圈青漆', storyTimeOrigin: { day: 1, label: '秋雨' } })
+    chat.vm.$emit('draft-change', { ...proposal('manual'), workingTitle: '半圈青漆', storyTimeOrigin: { day: 1, label: '秋雨' }, format: 'complete' })
     await flushPromises()
     expect(chat.props('form').workingTitle).toBe('半圈青漆')
+    expect(chat.props('form').format).toBe('complete')
     chat.vm.$emit('session-reset')
     chat.vm.$emit('session-change', 'session-book-2')
     chat.vm.$emit('draft-change', { ...proposal('manual'), workingTitle: '钟表街七号' })
     await flushPromises()
     expect(chat.props('form').workingTitle).toBe('钟表街七号')
+    expect(chat.props('form').format).toBeUndefined()
     chat.vm.$emit('apply', { ...proposal('manual'), workingTitle: '钟表街七号' }, [{ role: 'user', content: '第二本书灵感' }])
     await flushPromises()
     expect(useNovelStore().novels[0].storyClock?.origin).toBeUndefined()
@@ -373,6 +383,30 @@ describe('参考小说设定导入（其他 AI 返回的 JSON）', () => {
     wrapper.unmount()
   })
 
+  it('目标字数可以不填；只填最小值时说明要补什么，填好后按所填的显示', async () => {
+    const wrapper = shallowMount(CreateWizard, withModal)
+    await choose(wrapper, 'manual', 'custom')
+    await wrapper.findAll('.genre-btn').find(button => button.text() === '都市')!.trigger('click')
+    await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
+    const next = () => wrapper.get('#wizard-next-btn').attributes('disabled')
+    const fill = async (label: string, value: number | null) => {
+      wrapper.findAllComponents({ name: 'V3Number' }).find(item => item.attributes('aria-label') === label)!.vm.$emit('update:value', value)
+      await flushPromises()
+    }
+    expect(wrapper.text()).toContain('目标字数尚未填写')
+    expect(next()).toBeUndefined()
+    await fill('最少字数（万字）', 4)
+    expect(next()).toBeDefined()
+    expect(wrapper.get('.footer-issue').text()).toContain('补上目标字数的最大值')
+    await fill('最多字数（万字）', 5)
+    expect(next()).toBeUndefined()
+    expect(wrapper.text()).toContain('目标字数4~5 万字')
+    await fill('最少字数（万字）', null)
+    expect(next()).toBeUndefined()
+    expect(wrapper.text()).toContain('目标字数最多 5 万字')
+    wrapper.unmount()
+  })
+
   it('认不出的大类和超出 1–999 万字的字数不写进表单，第二步仍能继续', async () => {
     const wrapper = shallowMount(CreateWizard, withModal)
     await choose(wrapper, 'manual', 'custom')
@@ -380,7 +414,7 @@ describe('参考小说设定导入（其他 AI 返回的 JSON）', () => {
     await wrapper.findAll('.sub-genre-btn').find(button => button.text() === '商战职场')!.trigger('click')
     await wrapper.get('#wizard-next-btn').trigger('click')
     await importJson(wrapper, '{"genreLabel":"蒸汽朋克","targetWordCountMin":3000,"targetWordCountMax":3200}')
-    expect(wrapper.text()).toContain('80 万 — 120 万字')
+    expect(wrapper.text()).toContain('目标字数尚未填写')
     expect(wrapper.text()).toContain('商战职场')
     expect(wrapper.get('#wizard-next-btn').attributes('disabled')).toBeUndefined()
     wrapper.unmount()

@@ -1,6 +1,8 @@
 import type { EmbeddingConfig } from '@/stores/config'
 
-const EMBEDDING_TIMEOUT = 120_000
+import { waitSeconds } from './modelTimeouts'
+
+export const embeddingWait = (value?: number) => waitSeconds(value, 120)
 
 export function embeddingEndpoint(baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, '')
@@ -33,7 +35,8 @@ async function requestBatch(config: EmbeddingConfig, inputs: string[], signal?: 
   const controller = new AbortController()
   const abort = () => controller.abort(signal?.reason)
   signal?.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(() => controller.abort(new Error('Embedding 请求超时')), EMBEDDING_TIMEOUT)
+  const seconds = embeddingWait(config.timeoutSeconds)
+  const timer = setTimeout(() => controller.abort(new Error(`向量请求超时（${seconds}秒），可在语义检索高级设置中延长等待时间。`)), seconds * 1000)
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (config.apiKey.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`

@@ -175,6 +175,7 @@ export function useChapterAi(options: ChapterAiOptions) {
         novelId: novel.id,
         model,
         buildContext: source.buildContext,
+        styleText: source.styleText,
         ensureCurrent: () => ensureCurrent(baseContent, baseContext),
         checkpoint: chapter.contentReviewCoverage?.checkpoint,
         checkpointKey: source.signature,

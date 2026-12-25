@@ -60,7 +60,13 @@
     <V3Modal v-model:show="itemEditOpen" title="编辑道具/装备" size="small">
       <div class="m-form-grid">
         <label class="m-field"><span class="m-field-l">名称</span><input v-model="itemEditName" class="m-input" /></label>
-        <label class="m-field"><span class="m-field-l">持有人</span><select v-model="itemEditOwner" class="m-input m-select"><option value="">解除归属</option><option v-for="character in novelCharacters" :key="character.id" :value="character.id">{{ character.name }}</option></select></label>
+        <label class="m-field"><span class="m-field-l">持有人</span><select v-model="itemEditOwner" class="m-input m-select"><option value="">保持原归属</option><option value=":clear">解除归属</option><option v-for="character in novelCharacters" :key="character.id" :value="character.id">{{ character.name }}</option></select></label>
+        <V3Field v-if="itemEditOwner" label="归属从何时生效" class="span-2">
+          <V3Select v-model:value="ownerChapter" :options="ownerChapters" />
+        </V3Field>
+        <V3Field v-if="itemEditOwner && ownerChapter" label="粘贴该章中唯一的交接原句" class="span-2">
+          <V3Input v-model:value="ownerQuote" />
+        </V3Field>
       </div>
       <template #footer><button type="button" class="m-btn" @click="itemEditOpen = false">取消</button><button type="button" class="m-btn zhu" :disabled="!itemEditName.trim()" @click="saveItemEdit">保存</button></template>
     </V3Modal>
@@ -84,6 +90,9 @@ import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
 import { deleteBookImageAsset } from '@/services/imageGenerationFlow'
 import type { ImageAssetRef, ImageGenerationRecord, ImagePlacement, ImageProjectManifest } from '@/types/image'
 import { useNovelStore } from '@/stores/novel'
+import V3Field from '@/v3/components/form/V3Field.vue'
+import V3Input from '@/v3/components/form/V3Input.vue'
+import V3Select from '@/v3/components/form/V3Select.vue'
 import { transferEquipmentOwner } from './characterEquipmentImages'
 
 defineOptions({ name: 'BookImageGallery' })
@@ -143,20 +152,22 @@ const itemOwnerLabel = (id: string) => {
 }
 const novelCharacters = computed(() => novels?.getNovel(props.novelId)?.characters || [])
 const itemEditOpen = ref(false), itemEditId = ref(''), itemEditName = ref(''), itemEditOwner = ref('')
+const ownerChapter = ref(''), ownerQuote = ref('')
+const ownerChapters = computed(() => [{ label: '全书设定', value: '' }, ...(novels?.getNovel(props.novelId)?.chapters || [])
+  .map(ch => ({ label: '第' + (ch.chapterIndex + 1) + '章 · ' + ch.title, value: ch.id }))])
 function editItem(assetId: string) {
   const placement = placementFor(assetId), item = placement && novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === placement.targetId)
   if (!item) return
   itemEditId.value = item.id; itemEditName.value = item.name
-  const owner = novels?.getNovel(props.novelId)?.dataPanels.find(panel => panel.id === item.ownerItemId)
-  itemEditOwner.value = novelCharacters.value.find(character => character.name === owner?.name)?.id || ''
+  itemEditOwner.value = ownerChapter.value = ownerQuote.value = ''
   itemEditOpen.value = true
 }
 async function saveItemEdit() {
   const novel = novels?.getNovel(props.novelId), item = novel?.dataPanels.find(panel => panel.id === itemEditId.value)
   if (!novel || !item || !itemEditName.value.trim()) return
   try {
-    item.name = itemEditName.value.trim()
-    transferEquipmentOwner(novel, item.id, itemEditOwner.value || null)
+    transferEquipmentOwner(novel, item.id, itemEditOwner.value === ':clear' ? null : itemEditOwner.value || undefined,
+      { name: itemEditName.value, chapterId: itemEditOwner.value && ownerChapter.value, quote: ownerQuote.value })
     await novels!.saveNovelNow(props.novelId)
     itemEditOpen.value = false
     await load()

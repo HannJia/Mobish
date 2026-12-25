@@ -37,10 +37,6 @@ export class AiTaskQueue {
     void this.runNext()
   }
 
-  enqueueBatch(groupName: string, items: Array<{ name: string; task: QueueTask }>): void {
-    for (const item of items) this.enqueue(item.name, item.task, groupName)
-  }
-
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
