@@ -49,10 +49,15 @@ describe('chapter planning', () => {
     })
     try {
       const model = { maxTokens: 4096 } as ModelConfig
-      const first = await generateVolumeChapterPlanDrafts(novel, volume, model)
+      const batches: number[][] = []
+      const first = await generateVolumeChapterPlanDrafts(novel, volume, model, [], (_completed, _total, drafts) => {
+        batches.push(drafts.map(draft => draft.targetChapterStart + 1))
+      })
       expect(first.missing).toBe(0)
       expect(first.drafts.map(draft => draft.targetChapterStart + 1)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1))
       expect(first.drafts.every(draft => draft.targetChapterEnd === draft.targetChapterStart)).toBe(true)
+      expect(batches[0]).toEqual([])
+      expect(batches.slice(1).every(batch => batch.length > 0)).toBe(true)
       expect(request).toHaveBeenCalledTimes(10)
       const firstPrompt = String(request.mock.calls[0][0].messages[1].content)
       expect(firstPrompt).toContain('转折：账簿被调换')

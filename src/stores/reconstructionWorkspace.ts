@@ -20,9 +20,9 @@ import { decideAutonomousDraft } from '@/services/autonomousDraftDecisions'
 import { isAutonomousRunActive } from '@/services/reconstructionAutonomous'
 import type { AiChapterDraft } from '@/types/reconstruction'
 import type { ProjectWorkspaceSnapshot } from '@/services/projectBackup'
-import { markCandidateStaleIfSourceChanged } from '@/services/reconstructionReview'
+import { latestChapterReview, markCandidateStaleIfSourceChanged } from '@/services/reconstructionReview'
 import { readStoryAggregate, saveStoryAggregate, type RevisionAcceptance, type StoryAggregate } from '@/services/storyAggregate'
-import { acceptStoryChange, rejectStoryChange, deferStoryChange, resolveStoryFinding, finalizeStoryChapter, storyDecisionSourceVersion,
+import { acceptStoryChange, rejectStoryChange, deferStoryChange, resolveStoryFinding, reopenStoryFinding, finalizeStoryChapter, storyDecisionSourceVersion,
   type StoryDecisionOptions, type FindingDecisionStatus } from '@/services/storyDecisions'
 import type { ImportDraft } from '@/services/manuscriptFullImport'
 import { applyDraftToNovel, draftField } from '@/services/manuscriptFullImportAnalysis'
@@ -40,10 +40,13 @@ import { saveCharacterScan } from '@/services/characterScanTransactions'
 import { CHARACTER_CANON_FIELDS } from '@/types/entityProvenance'
 import { characterFieldSettings } from '@/services/characterFields'
 import { commitChapterAnalysis, type ChapterAnalysisSubmission } from '@/services/chapterAnalysisTransactions'
+import { carryConfirmedStoryChanges as carryStoryChanges, finishChapterCarry } from '@/services/chapterStoryCarry'
+import { carryDataPanelReferences } from '@/services/dataPanelProposalSource'
 import { saveWritingSuggestion, type SaveWritingSuggestionInput } from '@/services/writingSuggestionTransactions'
 import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
 import { prepareStoryReviewIdentities, reviewWarmupDelay, withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
+import { retainFinalizedChapterStatuses } from '@/services/chapterReviewInvalidationRequests'
 import type { ChapterOrderOperation } from '@/services/chapterDeletionTransactions'
 import { projectTransferBusy, cloudApplyBusy, appUpdateInstalling, isDraftFlushTokenActive, type DraftFlushToken } from '@/services/appLifecycle'
 import type { Novel } from '@/types/novel'
@@ -252,13 +255,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   }
 
   function getLatestChapterReview(novelId: string, chapterId: string): ChapterReview | undefined {
-    return getChapterReviews(novelId, chapterId)
-      .slice()
-      .sort((left, right) => {
-        const leftTime = left.completedAt || left.startedAt
-        const rightTime = right.completedAt || right.startedAt
-        return rightTime.localeCompare(leftTime)
-      })[0]
+    return latestChapterReview(reviewsByNovel.value[novelId], chapterId)
   }
 
   function replaceChapterReview(novelId: string, review: ChapterReview) {
@@ -857,22 +854,38 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     const captured = JSON.parse(JSON.stringify(input)) as StoryStateScanSubmission
     return transactStory(novelId, aggregate => {
       signal?.throwIfAborted()
+      retainFinalizedChapterStatuses(aggregate.novel)
       return commitStoryStateScan(aggregate, captured, new Date().toISOString())
     }, count => count === 0)
   }
 
-  async function saveChapterAnalysis(novelId: string, input: ChapterAnalysisSubmission, signal?: AbortSignal) {
+  async function carryConfirmedStoryChanges(novelId: string, chapterId: string, signal?: AbortSignal, ensureCurrent?: () => void) {
+    const result = await transactStory(novelId, aggregate => {
+      signal?.throwIfAborted()
+      const { novel } = aggregate, now = new Date().toISOString()
+      const count = carryStoryChanges(aggregate, chapterId, now)
+      const dataChanged = carryDataPanelReferences(novel, novel.chapters.find(row => row.id === chapterId)!)
+      if (!count && dataChanged) finishChapterCarry(novel, chapterId, now)
+      return { count, dataChanged }
+    }, value => !value.count && !value.dataChanged, ensureCurrent)
+    return result.count
+  }
+
+  async function saveChapterAnalysis(novelId: string, input: ChapterAnalysisSubmission, signal?: AbortSignal, assertLive?: () => void) {
     const captured = JSON.parse(JSON.stringify(input)) as ChapterAnalysisSubmission
     return transactStory(novelId, aggregate => {
       signal?.throwIfAborted()
+      retainFinalizedChapterStatuses(aggregate.novel)
       return commitChapterAnalysis(aggregate, captured, new Date().toISOString(), () => crypto.randomUUID())
-    }, result => !result.changed)
+    }, result => !result.changed, assertLive)
   }
 
   async function commitWritingSuggestion(novelId: string, input: SaveWritingSuggestionInput) {
     const captured = JSON.parse(JSON.stringify(input)) as SaveWritingSuggestionInput
-    return transactStory(novelId, aggregate => saveWritingSuggestion(aggregate, captured, new Date().toISOString(),
-      useKnowledgeStore().knowledgeBases), result => !result.changed)
+    return transactStory(novelId, aggregate => {
+      retainFinalizedChapterStatuses(aggregate.novel)
+      return saveWritingSuggestion(aggregate, captured, new Date().toISOString(), useKnowledgeStore().knowledgeBases)
+    }, result => !result.changed)
   }
 
   function retireScanEditorDraft(snapshot: ReconstructionWorkspaceSnapshot, novelId: string, checkpoint: EditorDraft): boolean {
@@ -938,6 +951,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       const chapter = aggregate.novel.chapters.find(row => row.id === chapterId)
       if (!chapter || buildAnalysisSourceVersionId(chapter.content) !== sourceVersion
         || JSON.stringify(aggregate.novel.characters) !== characterBaseline) throw new Error('正文或角色资料已变化，请重新扫描关系。')
+      retainFinalizedChapterStatuses(aggregate.novel)
       const ids = new Set(aggregate.workspace.candidates.map(row => row.id))
       let added = 0
       for (const candidate of captured) {
@@ -999,16 +1013,21 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     return transactStory(novelId, aggregate => resolveStoryFinding(aggregate, findingId, status, now, useKnowledgeStore().knowledgeBases, captured))
   }
 
+  async function reopenStoryReviewFinding(novelId: string, findingId: string, now: string, options?: StoryDecisionOptions<ReviewFinding>): Promise<void> {
+    const captured = await captureDecision(novelId, getReviewFindings(novelId).find(item => item.id === findingId), options)
+    return transactStory(novelId, aggregate => reopenStoryFinding(aggregate, findingId, now, useKnowledgeStore().knowledgeBases, captured))
+  }
+
   async function finalizeChapter(novelId: string, chapterId: string, expectedVersion: string, now: string): Promise<ChapterReview> {
     return transactStory(novelId, aggregate => finalizeStoryChapter(aggregate, chapterId, expectedVersion, now, useKnowledgeStore().knowledgeBases))
   }
 
-  async function commitChapterReview(novelId: string, input: ChapterReviewSubmission, signal?: AbortSignal) {
+  async function commitChapterReview(novelId: string, input: ChapterReviewSubmission, signal?: AbortSignal, assertLive?: () => void) {
     const captured: ChapterReviewSubmission = JSON.parse(JSON.stringify(input))
     return transactStory(novelId, aggregate => {
       signal?.throwIfAborted()
       return saveChapterReviewSnapshot(aggregate, captured, new Date().toISOString(), useKnowledgeStore().knowledgeBases)
-    }, result => !result.changed)
+    }, result => !result.changed, assertLive)
   }
 
   async function confirmChapterCompletionClock(novelId: string, chapterId: string, days: number, baseline: string) {
@@ -1016,12 +1035,12 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       new Date().toISOString(), () => crypto.randomUUID()), changed => !changed)
   }
 
-  async function completeChapter(novelId: string, input: ChapterCompletionInput, signal?: AbortSignal) {
+  async function completeChapter(novelId: string, input: ChapterCompletionInput, signal?: AbortSignal, assertLive?: () => void) {
     const captured = { ...input }
     return transactStory(novelId, aggregate => {
       signal?.throwIfAborted()
       return commitChapterCompletion(aggregate, captured, new Date().toISOString(), () => crypto.randomUUID(), useKnowledgeStore().knowledgeBases)
-    }, result => !result.changed)
+    }, result => !result.changed, assertLive)
   }
 
   function captureEventCausalityOpenBaseline(novelId: string): string {
@@ -1031,7 +1050,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   }
   function saveEventCausality(novelId: string, input: EventCausalityEdit) {
     const captured: EventCausalityEdit = JSON.parse(JSON.stringify(input))
-    return transactStory(novelId, aggregate => commitEventCausality(aggregate, captured, new Date().toISOString(), () => crypto.randomUUID()))
+    return transactStory(novelId, aggregate => commitEventCausality(aggregate, captured, new Date().toISOString(), () => crypto.randomUUID(),
+      useKnowledgeStore().knowledgeBases))
   }
   return {
     prepareStoryReview,
@@ -1054,6 +1074,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     publishImportCandidates,
     applyImportDraft,
     commitWritingSuggestion,
+    carryConfirmedStoryChanges,
     saveChapterAnalysis,
     prepareChapterAnalysis,
     saveStoryStateScan,
@@ -1094,6 +1115,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     rejectStoryCandidate,
     deferStoryCandidate,
     resolveStoryReviewFinding,
+    reopenStoryReviewFinding,
     finalizeChapter,
     getCreationDraft,
     setCreationDraft,

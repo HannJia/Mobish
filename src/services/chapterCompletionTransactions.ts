@@ -6,6 +6,7 @@ import { storyDecisionSourceVersion, finalizeStoryChapter } from './storyDecisio
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { canFinalizeChapter } from './reconstructionReview'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
+import { retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
 import { getChapterSummaryStatus } from './derivedSources'
 import { captureChapterAnalysisBaseline } from './chapterAnalysisTransactions'
 import { captureDataClockBaseline, confirmStoryTimeRelative, queueDataPanelAutomation } from './dataPanelTransactions'
@@ -67,6 +68,7 @@ export function commitChapterCompletion(aggregate: StoryAggregate, input: Chapte
   if (!pending && chapter.status === 'finalized' && review.status === 'approved') return { pending: 0, changed: false }
   if (!input.analysisComplete) throw new Error('章节分析尚未成功保存，本章尚未完成。')
   if (input.analysisBaseline !== captureChapterAnalysisBaseline(novel, chapter, workspace.canonMutations)) throw new Error('分析依据已经变化，请重新分析后完成本章。')
+  retainFinalizedChapterStatuses(novel)
   const queued = queueDataPanelAutomation(novel, chapter.chapterIndex, input.content, now, nextId)
   if (storyDecisionSourceVersion(aggregate, chapter.id, knowledge) !== version) throw new Error('自动提案改变了审校输入，请重新审校。')
   if (pending) {

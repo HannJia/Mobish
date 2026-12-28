@@ -1,6 +1,7 @@
 import type { StructuredChapterPlan, CreationDraft, ScenePlan } from '@/types/reconstruction'
 import type { Novel } from '@/types/novel'
 import { invalidateSceneApprovals, syncCreationDraftPlanning } from './reconstructionCreation'
+import { contractContent } from './storyContract'
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 const text = (value: unknown, max = 1200): string => typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -98,12 +99,14 @@ export function approveScenePlans(draft: CreationDraft, planId: string, sceneIds
 }
 
 /** 只投影当前章可用的作者确认内容，供提示、缓存和审核版本共用。 */
-export function getApprovedPlanning(draft: CreationDraft | undefined, chapterIndex: number, novel?: Novel) {
+export function getApprovedPlanning(draft: CreationDraft | undefined, chapterIndex: number, novel?: Novel, review = false) {
   if (!draft) return undefined
   // 章节计划可能在场景页未挂载时被修改/删除，消费前也要核对来源，不能依赖页面同步。
   if (novel) draft = syncCreationDraftPlanning(draft, novel, draft.updatedAt)
   try { requireConfirmedStory(draft) } catch { return undefined }
   const { updatedAt: _updated, approval: _approval, cardConfirmations: _cards, ...contract } = draft.contract
+  // 审校资料已用于计算旧作品的审校版本，去掉契约历史会让已完成的审校全部过期。
+  if (!review) delete contract.cardHistory
   const outlineIds = new Set(novel?.chapterPlans?.filter(plan => plan.outline)
     .map(plan => 'chapter-plan:' + plan.id))
   const plans = draft.chapterPlans.filter(item => item.approval === 'approved' && item.status !== 'archived'
@@ -114,8 +117,8 @@ export function getApprovedPlanning(draft: CreationDraft | undefined, chapterInd
       .sort((a, b) => a.order - b.order).map(({ status: _sceneStatus, approval: _sceneApproval, ...scene }) => scene) })) }
 }
 
-export function formatApprovedPlanning(draft: CreationDraft | undefined, chapterIndex: number, novel?: Novel): string {
-  const approved = getApprovedPlanning(draft, chapterIndex, novel)
+export function formatApprovedPlanning(draft: CreationDraft | undefined, chapterIndex: number, novel?: Novel, review = false): string {
+  const approved = getApprovedPlanning(draft, chapterIndex, novel, review)
   if (!approved) return ''
   return '【作者确认的作品契约与本章场景计划】\n以下是创作约束及待发生的计划，不是已经发生的事实。创作方向以已确认契约为准；与正文事实冲突时应指出并交作者处理，不擅自改写事实。未批准的场景不得作为既定方向。\n' + JSON.stringify(approved)
 }
@@ -125,7 +128,7 @@ export function buildScenePlanningPrompt(draft: CreationDraft, planId: string, c
   const plan = requireSceneParent(draft, planId)
   return '将作者确认的本章计划拆成 2–6 个连续场景，每个场景写明目的、冲突、必须动作、谁获得什么信息以及结束状态。遵守禁止揭露的秘密；不把计划视为已发生事实。只输出 JSON：'
     + '{"scenes":[{"title":"","purpose":"","viewpointCharacterId":"角色ID或空串","locationId":"地点名称","conflict":"","requiredActions":[""],"informationChanges":[""],"outputState":""}]}\n'
-    + JSON.stringify({ contract: draft.contract, skeleton: draft.skeletons.find(item => item.id === draft.selectedSkeletonId), chapter: plan, characters,
+    + JSON.stringify({ contract: contractContent(draft.contract), skeleton: draft.skeletons.find(item => item.id === draft.selectedSkeletonId), chapter: plan, characters,
       ...(input ? { authorInstructions: input.instructions, editingCandidate: input.scenes, previousAlternatives: input.alternatives,
         request: '这次只生成一个完整的新方案，供作者比较；不要把已有候选当成已批准场景。' } : {}) })
 }

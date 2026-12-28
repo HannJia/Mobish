@@ -3,6 +3,25 @@ import { buildChapterAnalysisCandidates } from './reconstructionCandidates'
 import type { Chapter, Novel } from '@/types/novel'
 
 describe('chapter analysis candidate extraction', () => {
+  it('先纠正知情及关系双方的编号，再生成候选编号', () => {
+    const chapter = { id: 'chapter-1', chapterIndex: 0, content: '阿蘅信任白河。' } as Chapter
+    const novel = { id: 'novel-1', characters: [
+      { id: 'a', name: '阿蘅', aliases: ['小蘅'] }, { id: 'b', name: '白河', aliases: [] },
+    ] } as Novel
+    const build = (characterId: string, targetCharacterId: string, subjectId?: string) =>
+      buildChapterAnalysisCandidates(novel, chapter, 'version', {
+        knowledgeChanges: [{ characterId, characterName: '小 蘅', subjectId, objectId: 'b', fact: '渡口已封' }],
+        relationshipChanges: [{ characterId, characterName: '阿蘅', targetCharacterId, targetCharacterName: '白河', relation: '信任' }],
+      })
+    const corrected = build('a-b', 'b-a', 'missing')
+    expect(corrected.map(row => row.id)).toEqual(build('a', 'b').map(row => row.id))
+    expect(corrected.map(row => row.targetId)).toEqual(['a', 'a'])
+    const [knowledge, relation] = corrected.map(row => JSON.parse(row.proposedValue))
+    expect(knowledge).toMatchObject({ characterId: 'a', objectId: 'b' })
+    expect(knowledge).not.toHaveProperty('subjectId')
+    expect(relation).toMatchObject({ characterId: 'a', targetCharacterId: 'b' })
+  })
+
   it('keeps AI story changes out of Canon and attaches chapter evidence when present', () => {
     const chapter = {
       id: 'chapter-1',

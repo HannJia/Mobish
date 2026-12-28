@@ -42,6 +42,16 @@ describe('author candidate editor', () => {
     expect(wrapper.emitted('confirm')).toBeUndefined()
     wrapper.unmount()
   })
+  it('已有人物：描述先放人物卡里写好的内容，提取到的写在旁边', () => {
+    const { novel } = characterStateFixture()
+    Object.assign(novel.characters[0], { description: '左耳听不见。', identity: '灯楼看守' })
+    const wrapper = mount(StoryCandidateEditor, { props: { candidate: { ...candidate, novelId: novel.id, chapterId: novel.chapters[0].id,
+      proposedValue: JSON.stringify({ kind: 'character', name: novel.characters[0].name, identity: '守灯人', description: '拒绝了二十块灵石' }) } } })
+    expect(wrapper.get<HTMLTextAreaElement>('[aria-label="角色说明"]').element.value).toBe('左耳听不见。')
+    expect(wrapper.get<HTMLInputElement>('[aria-label="身份"]').element.value).toBe('守灯人')
+    expect(wrapper.get('.edit-kept').text()).toContain('拒绝了二十块灵石')
+    wrapper.unmount()
+  })
   it('lets the author pick the same matter by chapter and quote, without internal ids', async () => {
     const { novel } = characterStateFixture()
     novel.characters.push({ ...novel.characters[1], id: 'person-2', firstAppearChapter: 1 })

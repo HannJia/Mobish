@@ -33,6 +33,15 @@ describe('autonomous structured review', () => {
     expect(failed.findings[0]).toMatchObject({ severity: 'blocker', type: 'timeline' })
   })
 
+  it('自动候选稿不采用手动审校的建议或有意设计规则', () => {
+    for (const report of [passed.replace('可通过', '建议修改'), '总体判断：必须修改\n必改数量：1\n## 必改问题\n1. [时间] 日期冲突']) {
+      const { review } = buildAutonomousChapterReview({ chapter, contextVersion: 'context-1', report })
+      expect(review).toMatchObject({ semanticChecksPassed: false, status: 'needs_revision' })
+      expect(review).not.toHaveProperty('adviceOnly')
+      expect(review).not.toHaveProperty('requiredFindingIds')
+    }
+  })
+
   it('blocks finalization when story-memory extraction is incomplete even if prose passes', () => {
     const result = buildAutonomousChapterReview({ chapter, contextVersion: 'context-1', report: passed, candidateExtractionError: '结构化输出不完整' })
     expect(result.review.status).toBe('needs_revision')

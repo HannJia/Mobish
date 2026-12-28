@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture } from '@/test/characterStateFixture'
 import type { DataPanelChange } from '@/types/novel'
 import type { StoryAggregate } from './storyAggregate'
-import { bindDataPanelProposalSource } from './dataPanelProposalSource'
+import { bindDataPanelProposalSource, carryDataPanelReferences } from './dataPanelProposalSource'
 import { captureDataPanelBaseline, decideDataPanelProposals, editDataPanel, queueDataPanelAutomation } from './dataPanelTransactions'
 import { buildSemanticRecords } from './semanticIndex'
 import { captureDataPanelReferenceItem, dataPanelReferenceState, getDataPanelFieldTemporalKind, projectDataPanelReferences, recordDataPanelReference } from './dataPanelReference'
@@ -38,6 +38,60 @@ function setup(automation = false) {
 }
 
 describe('accepted data in chapter references', () => {
+  it('改字后按唯一原句接回数值和公式，不追加来源记录', () => {
+    const { novel, chapter, data } = setup()
+    chapter.content = '天亮了。林澈清点背包，铜钱现有 七枚。'
+    expect(data()).not.toContain('铜钱:7枚')
+    expect(carryDataPanelReferences(novel, chapter)).toBe(true)
+    expect(data()).toContain('铜钱:7枚')
+    expect(data()).toContain('折算:70')
+    expect(projectDataPanelReferences(novel).issues).toEqual([])
+    expect(novel.dataPanels[0].referenceHistory!.revisions).toMatchObject([{ source: { quote: '铜钱现有 七枚' } }])
+    expect(carryDataPanelReferences(novel, chapter)).toBe(false)
+    const restored = parseProjectBackup(JSON.stringify(createTestProjectBackup([novel], []))).novels[0]
+    expect(projectDataPanelReferences(restored, 2)).toMatchObject({ issues: [], items: [{ fields: [{ value: '7' }, { value: '70' }] }] })
+  })
+
+  it.each(['改掉', '重复', '调序'])('原句或章节位置变化时不接回（%s）', edit => {
+    const { novel, chapter } = setup()
+    if (edit === '改掉') chapter.content = '铜钱现有九枚。'
+    if (edit === '重复') chapter.content += '铜钱现有七枚。'
+    if (edit === '调序') {
+      chapter.content += '天亮了。'
+      chapter.chapterIndex = 2
+      novel.chapters[2].chapterIndex = 1
+    }
+    expect(carryDataPanelReferences(novel, chapter)).toBe(false)
+    const result = projectDataPanelReferences(novel)
+    expect(result.issues.join()).toContain('来源正文或章节位置已变化')
+    expect(result.items[0].fields).toEqual([])
+  })
+
+  it.each(['作者', '第二章'])('沿用第一章的单价不覆盖%s的后续修改', later => {
+    const { novel } = characterStateFixture()
+    const [first, second] = novel.chapters
+    const aggregate: StoryAggregate = { novel, workspace: { candidates: [], canonMutations: [], reviewFindings: [] } }
+    const field = { id: 'price', name: '单价', value: '8', unit: '', note: '' }
+    novel.dataPanels = [{ id: 'resin', category: '资源', name: '鲛脂', fields: [field], relatedKeywords: [], createdAt: now, updatedAt: now }]
+    function apply(chapter: typeof first, newValue: string) {
+      chapter.content = '鲛脂单价' + newValue
+      const proposal: DataPanelChange = { id: id(), itemId: 'resin', itemName: '鲛脂', fieldId: field.id, fieldName: field.name,
+        oldValue: field.value, newValue, reason: chapter.content, chapterIndex: chapter.chapterIndex, createdAt: now, status: 'pending' }
+      proposal.sourceBinding = bindDataPanelProposalSource(novel, chapter, proposal, 'chapter')
+      novel.dataPanelChanges.push(proposal)
+      expect(decideDataPanelProposals(aggregate, [proposal.id], 'accept', {}, now, id)).toBe(1)
+    }
+    apply(first, '12')
+    if (later === '第二章') apply(second, '20')
+    else editDataPanel(aggregate, { action: 'update', itemId: 'resin', item: { fields: [{ ...field, value: '20' }] } },
+      captureDataPanelBaseline(novel, 'resin'), now, id)
+    first.content += '。天亮了。'
+    expect(carryDataPanelReferences(novel, first)).toBe(true)
+    if (later === '第二章') expect(projectDataPanelReferences(novel, 1).items[0].fields[0].value).toBe('12')
+    expect(projectDataPanelReferences(novel).items[0].fields[0].value).toBe('20')
+    expect(novel.dataPanels[0].referenceHistory!.revisions).toHaveLength(2)
+  })
+
   it('projects explicit bindings on the same chapter boundary as their revisions and ignores orphan IDs', () => {
     const { novel, proposal } = setup()
     const panel = novel.dataPanels[0]

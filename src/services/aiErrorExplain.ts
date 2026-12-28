@@ -18,7 +18,11 @@ export function explainAiError(raw: string, context: 'test' | 'request' = 'test'
   const text = raw.toLowerCase()
   const status = statusOf(raw)
   let hint: string
-  if (/abort|已取消|cancel/.test(text) && !status) hint = '测试已取消。'
+  const contextLengthExceeded = /maximum context length|context_length_exceeded|context window|prompt is too long|input is too long/.test(text)
+    || (status !== 429 && /too many tokens/.test(text))
+    || /上下文/.test(text) && /超出|超过|过长/.test(text)
+  if (contextLengthExceeded) hint = '发送的内容超过了模型的上下文长度：请换用上下文更长的模型，或减少挂载的知识库；如果「最大输出 Token 数」填得很大，也可以调小后再试。'
+  else if (/abort|已取消|cancel/.test(text) && !status) hint = '测试已取消。'
   else if (/超时|timeout|timed out/.test(text)) hint = '请求超时：服务商长时间没有响应。请稍后再试，或检查网络、代理设置；境外服务在国内通常需要代理。'
   else if (status === 401 || /invalid[_ ]?api[_ ]?key|incorrect api key|unauthori[sz]ed|authentication/.test(text)) {
     hint = '密钥无效（401）：请检查 API 密钥是否填对、复制完整、前后没有多余空格，以及是否已在服务商后台被删除或过期。'

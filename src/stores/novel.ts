@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { canUseReviewFinding, carryReviewFindings, localFindingRange } from '@/services/reviewFindingCarry'
+import { applyFindingEdits, type FindingTextEdit } from '@/services/findingEdits'
 import { storyDecisionSourceVersion } from '@/services/storyDecisions'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { ref, computed } from 'vue'
@@ -25,17 +26,19 @@ import { buildBoundKnowledgeSignature } from '@/services/knowledgeContext'
 import { syncDiscussionKnowledgeBaseForBook } from '@/services/chatKnowledgeDocument'
 import { useKnowledgeStore } from './knowledge'
 import { useReconstructionWorkspaceStore } from './reconstructionWorkspace'
-import { createChapterSourceBinding } from '@/services/derivedSources'
+import { createChapterSourceBinding, getCurrentChapterSummary } from '@/services/derivedSources'
+import { previewChanged, type BookTextEdit } from '@/services/bookTextReplace'
+import { prepareTextEdits } from '@/services/bookTextTransactions'
 import { appendEntityRevision, captureEntityRevision } from '@/services/entityProvenance'
 import type { EntityDefinitionEdit } from '@/services/entityDefinitionEditing'
-import { createStoryClock, invalidateStoryTimeSources, type StoryTimeConfirmation } from '@/services/storyTime'
+import { createStoryClock, invalidateStoryTimeSources, rebindStoryTimeSource, type StoryTimeConfirmation } from '@/services/storyTime'
 import { confirmDataChapterTime, confirmStoryTimeRelative } from '@/services/dataPanelTransactions'
 import type { StoryImpactChange, StoryImpactKind } from '@/types/storyImpact'
 import { captureStoryImpact } from '@/services/storyImpactAnalysis'
 import { appendStoryImpactReport, captureStoryContextBaseline, editCharacterFieldsWithImpact, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
   editVolumeWithImpact, editVolumeCollectionWithImpact, invalidateWrittenChapterReviews,
   type StoryContextField } from '@/services/storyImpactTransactions'
-import { captureReplacementBodies, retainChapterStatus } from '@/services/chapterReviewInvalidationRequests'
+import { captureReplacementBodies, retainChapterStatus, retainFinalizedChapterStatuses } from '@/services/chapterReviewInvalidationRequests'
 import { normalizeSecretSettings } from '@/services/storySecrets'
 import { applyStoryArcEdit, type StoryArcEdit, type ArcEditImpact } from '@/services/storyArcEditing'
 import { storyProposalSourceIsCurrent } from '@/services/storyProposalSource'
@@ -106,6 +109,8 @@ export function createNovelDraft(form: CreateWizardForm, now = new Date().toISOS
     eventLog: [],
     storyArcs: [],
     chapterPlans: [],
+    // 明确写成未确认：数据库读回来也是 false，重新打开后不会被当成「设定有变化」。
+    chapterPlanConfirmed: false,
     storyStateProposals: [],
     dataPanels: [],
     dataPanelChanges: [],
@@ -461,6 +466,7 @@ export const useNovelStore = defineStore('novel', () => {
       const signature = (item: Chapter) => buildChapterReviewSignature(item.content, buildReviewContextVersion(novel, item,
         useKnowledgeStore().knowledgeBases, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories))
       const inputs = new Map(novel.chapters.filter(item => item.content.trim()).map(item => [item.id, signature(item)]))
+      retainFinalizedChapterStatuses(novel)
       chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), '恢复前版本')
       Object.assign(chapter, updates, { wordCount: countNovelWords(updates.content), updatedAt: now })
       invalidateStoryTimeSources(novel)
@@ -485,37 +491,68 @@ export const useNovelStore = defineStore('novel', () => {
    */
   async function replaceChapterContents(novelId: string, edits: ReadonlyArray<{ chapterId: string; expected: string; next: string }>,
     label: string): Promise<string[]> {
-    if (!edits.length) return []
+    return (await saveBookText(novelId, edits, label)).chapterIds
+  }
+
+  function replaceBookText(novelId: string, request: {
+    chapters: ReadonlyArray<{ chapterId: string; expected: string; next: string }>
+    places: ReadonlyArray<BookTextEdit>
+  }, label: string) {
+    return saveBookText(novelId, request.chapters, label, request.places)
+  }
+
+  async function saveBookText(novelId: string, edits: ReadonlyArray<{ chapterId: string; expected: string; next: string }>,
+    label: string, places?: ReadonlyArray<BookTextEdit>): Promise<{ chapterIds: string[]; placeKeys: string[] }> {
+    if (!edits.length && !places?.length) return { chapterIds: [], placeKeys: [] }
     return useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
       const { novel, workspace } = aggregate
       const chapters = new Map(novel.chapters.map(row => [row.id, row]))
       const targets = edits.map(edit => {
         const chapter = chapters.get(edit.chapterId)
-        if (!chapter) throw new Error('有章节已被删除，请重新预览。')
-        if (chapter.status === 'locked') throw new Error(`「${chapter.title || '未命名章节'}」已锁定，不能替换。`)
-        if (chapter.content !== edit.expected) throw new Error('有章节的正文已经变化，请重新预览。')
+        if (!chapter) throw new Error(places ? previewChanged : '有章节已被删除，请重新预览。')
+        if (chapter.status === 'locked') throw new Error(places ? previewChanged : '「' + (chapter.title || '未命名章节') + '」已锁定，不能替换。')
+        if (chapter.content !== edit.expected) throw new Error(places ? previewChanged : '有章节的正文已经变化，请重新预览。')
         return { chapter, next: edit.next }
       }).filter(({ chapter, next }) => chapter.content !== next)
-      if (!targets.length) return []
+      const { changes, placeKeys, apply } = prepareTextEdits(aggregate, places || [])
+      const chapterIds = targets.map(({ chapter }) => chapter.id)
+      if (!chapterIds.length && !placeKeys.length) return { chapterIds, placeKeys }
       const before = captureStoryImpact(novel, workspace), now = new Date().toISOString()
-      captureReplacementBodies(novel, targets.map(({ chapter }) => chapter))
-      for (const { chapter, next } of targets) {
+      // 只换正文时才可以跳过前文的审校比较。
+      if (!placeKeys.length) captureReplacementBodies(novel, targets.map(({ chapter }) => chapter))
+      const impacts = apply(before, label, now, generateId)
+      const bodies = new Map(targets.map(({ chapter, next }) => [chapter, next]))
+      for (const chapter of novel.chapters) {
+        const edit = changes.get(chapter), next = bodies.get(chapter)
+        if (!edit && next === undefined) continue
+        const fields = edit ? [...edit.fields] : []
+        // 只换字，剧情没变：原来有效的总结跟着新正文走，不用重写。
+        const current = places && (fields.includes('summary') || next !== undefined) && getCurrentChapterSummary(chapter)
         chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), label)
-        const status: Chapter['status'] = !next.trim() ? 'draft' : chapter.status === 'draft' ? 'writing' : chapter.status
-        Object.assign(chapter, { content: next, wordCount: countNovelWords(next), updatedAt: now, status,
-          contentReviewSignature: '', contentReviewCoverage: undefined, reviewRewriteBlockedSignature: '' })
+        edit?.writes.forEach(write => write())
+        if (next !== undefined) {
+          if (next.trim()) rebindStoryTimeSource(novel, chapter.id, chapter.content, next)
+          const status: Chapter['status'] = !next.trim() ? 'draft' : chapter.status === 'draft' ? 'writing' : chapter.status
+          Object.assign(chapter, { content: next, wordCount: countNovelWords(next), status,
+            contentReviewSignature: '', contentReviewCoverage: undefined, reviewRewriteBlockedSignature: '' })
+          fields.push('content')
+        }
+        if (current && chapter.summary.trim() && chapter.content.trim()) {
+          chapter.summarySource = createChapterSourceBinding(chapter, chapter.summary, chapter.summarySource!.origin, now)
+          fields.push('summarySource')
+        }
+        chapter.updatedAt = now
+        impacts.push({ target: { kind: 'chapter', id: chapter.id, label: chapter.title || '未命名章节' }, action: 'update', fields })
       }
-      // 作者选的是「替换后保留完成状态」：这次替换让哪些章的审校失效，都只清审校，不把章改回写作中。
       for (const item of novel.chapters) retainChapterStatus(novel, item)
-      invalidateStoryTimeSources(novel)
-      novel.currentWordCount = novel.chapters.reduce((sum, item) => sum + item.wordCount, 0)
+      if (chapterIds.length) {
+        invalidateStoryTimeSources(novel)
+        novel.currentWordCount = novel.chapters.reduce((sum, item) => sum + item.wordCount, 0)
+      }
       novel.updatedAt = now
-      // 事务协调器在比较真实审校输入后回填报告，不能只看直接替换的章节。
-      appendStoryImpactReport(aggregate, before, targets.map(({ chapter }) => ({
-        target: { kind: 'chapter' as const, id: chapter.id, label: chapter.title || '未命名章节' }, action: 'update' as const, fields: ['content'] })),
-      [], now, generateId, undefined, 'changed-inputs')
-      return targets.map(({ chapter }) => chapter.id)
-    }, changed => !changed.length)
+      appendStoryImpactReport(aggregate, before, impacts, [], now, generateId, undefined, 'changed-inputs')
+      return { chapterIds, placeKeys }
+    }, result => !result.chapterIds.length && !result.placeKeys.length)
   }
 
   /**
@@ -543,7 +580,7 @@ export const useNovelStore = defineStore('novel', () => {
   }
 
   async function saveChapterSummary(novelId: string, chapterId: string, expectedContent: string, expectedSummary: string,
-    summary = expectedSummary, origin: 'ai' | 'author' = 'author'): Promise<void> {
+    summary = expectedSummary, origin: 'ai' | 'author' = 'author', assertLive?: () => void): Promise<void> {
     await useReconstructionWorkspaceStore().transactStory(novelId, aggregate => {
       const { novel, workspace } = aggregate
       const chapter = novel.chapters.find(item => item.id === chapterId)
@@ -559,6 +596,7 @@ export const useNovelStore = defineStore('novel', () => {
         useKnowledgeStore().knowledgeBases, workspace.creationDraft, workspace.canonMutations, workspace.storyMemories))
       const inputs = new Map(novel.chapters.map(item => [item.id, signature(item)]))
       const fields = chapter.summary === summary ? ['summarySource'] : ['summary', 'summarySource']
+      retainFinalizedChapterStatuses(novel)
       chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), '更新总结前版本')
       Object.assign(chapter, { summary, summarySource: binding, updatedAt: now })
       novel.updatedAt = now
@@ -566,7 +604,7 @@ export const useNovelStore = defineStore('novel', () => {
       appendStoryImpactReport(aggregate, before, [{ target: { kind: 'chapter', id: chapter.id, label: chapter.title || '未命名章节' },
         action: 'update', fields }], invalidateWrittenChapterReviews(aggregate, unchanged), now, generateId, undefined, 'changed-inputs')
       return true
-    }, changed => !changed)
+    }, changed => !changed, assertLive)
   }
 
   async function proposeChapterRevision(
@@ -575,7 +613,7 @@ export const useNovelStore = defineStore('novel', () => {
     proposedContent: string,
     source: ChapterRevisionSource = 'ai',
     reason = '',
-    options: { selection?: ChapterSelectionRevision; expectedBaseContent?: string } = {},
+    options: { selection?: ChapterSelectionRevision; expectedBaseContent?: string; assertLive?: () => void } = {},
   ): Promise<ChapterRevision | null> {
     assertChapterEditAvailable(novelId)
     const chapter = novels.value.find(n => n.id === novelId)?.chapters.find(c => c.id === chapterId)
@@ -590,11 +628,13 @@ export const useNovelStore = defineStore('novel', () => {
         || options.selection.contextVersion !== buildReviewContextVersion(currentNovel, currentChapter, useKnowledgeStore().knowledgeBases,
           expected.workspace.creationDraft, expected.workspace.canonMutations, expected.workspace.storyMemories)) throw new Error('正文或写作依据已经变化，请重新生成选区候选。')
     }
+    options.assertLive?.()
     return createChapterRevision(novelId, chapterId, baseContent, proposedContent, source, reason, options.selection)
   }
 
   async function acceptChapterRevision(novelId: string, chapterId: string, revisionId: string,
-    reviewEdit?: { findingId: string; reviewVersion: string }): Promise<ChapterRevision | null> {
+    reviewEdit?: { findingId: string; reviewVersion: string } | { edits: FindingTextEdit[] }): Promise<ChapterRevision | null> {
+    const review = reviewEdit && 'edits' in reviewEdit ? { edits: reviewEdit.edits } : { reviewEdit }
     if (!getNovel(novelId)?.chapters.some(chapter => chapter.id === chapterId)) return null
     type RevisionPreparation = { revision: ChapterRevision | null; acceptedAt?: string }
     type RevisionOutcome = { kind: 'missing' | 'unchanged' | 'stale' | 'accepted'; revision: ChapterRevision | null }
@@ -608,6 +648,26 @@ export const useNovelStore = defineStore('novel', () => {
         if (!revision || !chapter || revision.novelId !== novelId || revision.chapterId !== chapterId) return { kind: 'missing', revision: null }
         if (revision.status !== 'pending') return { kind: 'unchanged', revision }
         if (chapter.status === 'locked') throw new Error('Locked chapters cannot be changed')
+        const { edits, reviewEdit } = review
+        if (edits) {
+          const changed = new Error('批注或原句已变化，请重新核对。')
+          if (chapter.content !== revision.baseContent) throw changed
+          let proposed: string
+          try { proposed = applyFindingEdits(chapter.content, edits) }
+          catch { throw changed }
+          if (proposed !== revision.proposedContent) throw changed
+          const open = new Map(workspace.reviewFindings.filter(row => row.chapterId === chapterId && row.status === 'open')
+            .map(row => [row.id, row]))
+          const chosen = edits.flatMap(edit => edit.findingIds).map(id => {
+            const finding = open.get(id)
+            if (!finding) throw changed
+            return finding
+          })
+          for (const finding of chosen) {
+            finding.status = 'accepted'
+            finding.authorNote = '作者采纳了此处修改。'
+          }
+        }
         if (chapter.content !== revision.baseContent) return { kind: 'stale', revision }
         validateSelectionRevision(revision)
         if (revision.selection && revision.selection.contextVersion !== buildReviewContextVersion(novel, chapter, useKnowledgeStore().knowledgeBases,
@@ -633,6 +693,7 @@ export const useNovelStore = defineStore('novel', () => {
 
         const before = captureStoryImpact(novel, workspace)
         const now = new Date().toISOString()
+        retainFinalizedChapterStatuses(novel)
         chapter.versions = appendSnapshot<ChapterVersion>(chapter.versions, chapterSnapshot(chapter), '接受修订前版本')
         Object.assign(chapter, { content: revision.proposedContent, status: 'writing', contentReviewSignature: '',
           contentReviewCoverage: undefined, reviewRewriteBlockedSignature: '', wordCount: countNovelWords(revision.proposedContent), updatedAt: now })
@@ -1309,6 +1370,7 @@ export const useNovelStore = defineStore('novel', () => {
     const chapter = novel.chapters.find(item => item.chapterIndex === proposal.chapterIndex)
     if (!storyProposalSourceIsCurrent(novel, proposal)) return unchanged()
     if (proposal.source === 'ai' && (!chapter || !storyStateProposalTargetAllowed(novel, chapter, proposal))) return unchanged()
+    if (proposal.source === 'ai') retainFinalizedChapterStatuses(novel)
     const now = new Date().toISOString()
     const before = captureStoryImpact(novel, workspace)
 
@@ -1517,6 +1579,7 @@ export const useNovelStore = defineStore('novel', () => {
       if (!sourceChapterId || !novel.chapters.some(chapter => chapter.id === sourceChapterId && chapter.chapterIndex === chapterIndex)) {
         throw new Error('自动推算所依据的章节已变化，请重新核对。')
       }
+      retainFinalizedChapterStatuses(novel)
       return queueDataPanelAutomation(novel, chapterIndex, expectedContent, new Date().toISOString(), generateId)
     }, result => !result.changed)
     return result.added
@@ -1579,6 +1642,7 @@ export const useNovelStore = defineStore('novel', () => {
     addSceneNote,
     restoreChapterVersion,
     replaceChapterContents,
+    replaceBookText,
     saveSecretSettings,
     proposeChapterRevision,
     acceptChapterRevision,

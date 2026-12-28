@@ -355,6 +355,6 @@ export async function runDesktopWorkflow(phase: 'write' | 'reopen' | 'verify-sta
   const version = storyDecisionSourceVersion({ novel: aggregate.novel, workspace: aggregate.workspace }, chapter.id, [])
   assert(!workspace.getChapterReviews(novel.id, chapter.id).some(review => canFinalizeChapter(review, version)), 'Old review remains valid after editing evidence')
   await openCompletionCheck('完成本章')
-  await until(() => document.querySelector('.gate-list')?.textContent?.includes('当前正文尚未审校'), 'Stale report still appears to describe current prose')
+  await until(() => document.querySelector('.gate-list')?.textContent?.includes('完成本章时自动审校'), 'Stale report still appears to describe current prose')
   return { phase, passed: true, status: chapter.status, canonHistory: 1, contractRecovery: 'reopened', memory: 'stale', staleSourcesExcluded: true, automatic, batchReview, autoControls }
 }

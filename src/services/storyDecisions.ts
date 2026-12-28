@@ -1,15 +1,17 @@
 import type { CandidateChange, CanonMutationRecord, ChapterReview, ReviewFinding } from '@/types/reconstruction'
 import type { StoryAggregate } from './storyAggregate'
-import { acceptCandidateChange, canFinalizeChapter, isFindingBlocking, resolveFinding } from './reconstructionReview'
+import { acceptCandidateChange, canFinalizeChapter, resolveFinding, reviewChecksPassed } from './reconstructionReview'
+import { DEFAULT_INTENTIONAL_NOTE } from './reviewDecisions'
+import { isReviewCoverageComplete } from './chapterReviewAcceptance'
 import { applyCandidateChangeToCanon } from './reconstructionCanon'
 import type { CharacterMemoryAuthorDecision } from '@/types/characterMemory'
 import { assertRepeatedCharacterMemoryDecision } from './characterMemoryIdentity'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
-import { buildReviewContextVersion, buildChapterReviewSourceVersion, type ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
+import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion, type ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
 import { getApprovedPlanning } from './reconstructionPlanning'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './storyImpactTransactions'
-import { retainCompletedCandidateSource } from './chapterReviewInvalidationRequests'
+import { keepReviewsThroughChapter, retainCompletedCandidateSource, retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
 import type { StoryImpactChange, StoryImpactKind } from '@/types/storyImpact'
 
 export interface StoryDecisionOptions<T> {
@@ -21,10 +23,15 @@ export interface StoryDecisionOptions<T> {
 export type FindingDecisionStatus = 'accepted' | 'intentional' | 'deferred'
 
 export function storyDecisionSourceVersion(aggregate: StoryAggregate, chapterId: string, knowledge: ReviewKnowledgeRevisions): string {
+  return storyReviewIdentity(aggregate, chapterId, knowledge).version
+}
+
+function storyReviewIdentity(aggregate: StoryAggregate, chapterId: string, knowledge: ReviewKnowledgeRevisions) {
   const chapter = aggregate.novel.chapters.find(chapter => chapter.id === chapterId)
   if (!chapter) throw new Error('来源章节已不存在。')
-  return buildChapterReviewSourceVersion(chapter.content, buildReviewContextVersion(aggregate.novel, chapter, knowledge,
-    aggregate.workspace.creationDraft, aggregate.workspace.canonMutations, aggregate.workspace.storyMemories))
+  const context = buildReviewContextVersion(aggregate.novel, chapter, knowledge,
+    aggregate.workspace.creationDraft, aggregate.workspace.canonMutations, aggregate.workspace.storyMemories)
+  return { version: buildChapterReviewSourceVersion(chapter.content, context), context }
 }
 
 function assertDecision<T extends CandidateChange | ReviewFinding>(aggregate: StoryAggregate, record: T,
@@ -47,17 +54,20 @@ function assertPendingCandidate(aggregate: StoryAggregate, candidate: CandidateC
   if (candidate.status !== 'proposed' && candidate.status !== 'deferred') throw new Error('该候选已处理或已失效，请重新核对。')
 }
 
-function refreshDecisionSnapshot(aggregate: StoryAggregate, chapterId: string, version: string, now: string) {
+export function refreshDecisionSnapshot(aggregate: StoryAggregate, chapterId: string, version: string, now?: string) {
   const chapter = aggregate.novel.chapters.find(chapter => chapter.id === chapterId)!
   const contentVersion = buildAnalysisSourceVersionId(chapter.content)
   for (const review of aggregate.workspace.chapterReviews || []) {
-    if (review.chapterId !== chapterId || review.sourceVersionId !== version || review.status === 'approved') continue
-    review.findings = aggregate.workspace.reviewFindings.filter(finding => finding.chapterId === chapterId)
+    if (review.chapterId !== chapterId || review.sourceVersionId !== version) continue
+    // 采纳只更新候选，不能把没审完的记录变成已完成。
+    if (now !== undefined) {
+      if (review.status === 'approved') continue
+      review.findings = aggregate.workspace.reviewFindings.filter(finding => finding.chapterId === chapterId)
+      review.status = reviewChecksPassed(review) ? 'ready_to_finalize' : 'needs_revision'
+      review.completedAt = now
+    }
     review.candidateChanges = aggregate.workspace.candidates.filter(candidate => candidate.chapterId === chapterId
       && (!candidate.sourceVersionId || candidate.sourceVersionId === contentVersion))
-    review.status = review.deterministicChecksPassed && review.semanticChecksPassed === true && !review.findings.some(isFindingBlocking)
-      ? 'ready_to_finalize' : 'needs_revision'
-    review.completedAt = now
   }
 }
 
@@ -110,6 +120,8 @@ export function acceptStoryChange(aggregate: StoryAggregate, candidateId: string
   }
   assertPendingCandidate(aggregate, candidate)
   const version = assertDecision(aggregate, candidate, knowledge, options)
+  retainFinalizedChapterStatuses(aggregate.novel)
+  keepReviewsThroughChapter(aggregate.novel, candidate.chapterId)
   retainCompletedCandidateSource(aggregate.novel, candidate.chapterId)
   const accepted = acceptCandidateChange(candidate, now, editedValue)
   if (options?.authorNote?.trim()) accepted.authorNote = options.authorNote.trim()
@@ -119,12 +131,10 @@ export function acceptStoryChange(aggregate: StoryAggregate, candidateId: string
   aggregate.workspace.candidates = aggregate.workspace.candidates.map(candidate => candidate.id === candidateId ? accepted : candidate)
   aggregate.workspace.canonMutations.push(record)
   aggregate.novel.updatedAt = now
-  refreshDecisionSnapshot(aggregate, candidate.chapterId, version, now)
+  refreshDecisionSnapshot(aggregate, candidate.chapterId, version)
   if (mutation.changed) {
     const change = impactChangeForAcceptedCandidate(aggregate, accepted, record, beforeImpact)
     if (change) {
-      // The coordinator still invalidates a changed source review. Only its
-      // completed analysis can survive an own-candidate decision on the same body.
       const reviewChapterIds = invalidateWrittenChapterReviews(aggregate, [candidate.chapterId])
       appendStoryImpactReport(aggregate, beforeImpact, [change], reviewChapterIds, now, () => candidateId)
     }
@@ -159,9 +169,19 @@ export function resolveStoryFinding(aggregate: StoryAggregate, findingId: string
   if (!finding) throw new Error('审校问题已不存在。')
   if (finding.status !== 'open' && finding.status !== 'deferred') throw new Error('该审校问题已处理或已失效，请重新审校。')
   const version = assertDecision(aggregate, finding, knowledge, options)
-  const note = options?.authorNote?.trim() || finding.authorNote || (status === 'intentional' ? '作者确认这是有意设计。'
+  const note = options?.authorNote?.trim() || finding.authorNote || (status === 'intentional' ? DEFAULT_INTENTIONAL_NOTE
     : status === 'deferred' ? '作者延后处理；阻塞问题仍需在定稿前解决。' : '作者已处理该问题。')
   Object.assign(finding, resolveFinding(finding, status, note))
+  refreshDecisionSnapshot(aggregate, finding.chapterId, version, now)
+}
+
+export function reopenStoryFinding(aggregate: StoryAggregate, findingId: string, now: string,
+  knowledge: ReviewKnowledgeRevisions = [], options?: StoryDecisionOptions<ReviewFinding>): void {
+  const finding = aggregate.workspace.reviewFindings.find(row => row.id === findingId)
+  if (finding?.status !== 'intentional') throw new Error('只能撤回已标为「有意设计」的批注。')
+  const version = assertDecision(aggregate, finding, knowledge, options)
+  finding.status = 'open'
+  delete finding.authorNote
   refreshDecisionSnapshot(aggregate, finding.chapterId, version, now)
 }
 
@@ -172,10 +192,17 @@ export function finalizeStoryChapter(aggregate: StoryAggregate, chapterId: strin
   const impactRoots: Array<{ kind: 'plan' | 'scene'; id: string; action: 'create' | 'confirm'; fields: string[] }> = []
   const chapter = novel.chapters.find(chapter => chapter.id === chapterId)
   if (!chapter || chapter.status === 'locked') throw new Error('章节不存在或已锁定。')
-  const currentVersion = storyDecisionSourceVersion(aggregate, chapterId, knowledge)
+  const { version: currentVersion, context } = storyReviewIdentity(aggregate, chapterId, knowledge)
   if (currentVersion !== expectedVersion) throw new Error('正文或审校依据已经变化，请重新审校后定稿。')
   const review = (workspace.chapterReviews || []).find(review => review.chapterId === chapterId && review.sourceVersionId === currentVersion)
   if (!review) throw new Error('当前正文缺少有效的结构化审校记录。')
+  // 恢复旧正文可能再次匹配历史版本号，但已清除本章审校覆盖。
+  if (review.adviceOnly || review.requiredFindingIds) {
+    const signature = buildChapterReviewSignature(chapter.content, context)
+    if (chapter.contentReviewSignature !== signature || !isReviewCoverageComplete(chapter.contentReviewCoverage, signature, chapter.content)) {
+      throw new Error('章节审校已过期，请重新审校。')
+    }
+  }
   const findings = new Map<string, ReviewFinding>(review.findings.map(finding => [finding.id, finding]))
   for (const finding of workspace.reviewFindings.filter(finding => finding.chapterId === chapterId)) findings.set(finding.id, finding)
   if (!canFinalizeChapter({ ...review, findings: [...findings.values()] }, currentVersion)) throw new Error('章节审校尚未通过，或仍有阻塞问题未处理。')
@@ -185,6 +212,7 @@ export function finalizeStoryChapter(aggregate: StoryAggregate, chapterId: strin
   if (candidates.some(candidate => candidate.status === 'proposed' || candidate.status === 'deferred')) throw new Error('还有故事变化候选待处理，不能定稿。')
   if (candidates.some(candidate => ['accepted', 'edited'].includes(candidate.status)
     && !workspace.canonMutations.some(record => record.candidateId === candidate.id))) throw new Error('存在已确认但未成功入库的候选，请先完成入库。')
+  retainFinalizedChapterStatuses(novel)
   Object.assign(review, { findings: [...findings.values()], candidateChanges: candidates, status: 'approved', completedAt: now })
   chapter.status = 'finalized'
   chapter.updatedAt = now
@@ -205,10 +233,12 @@ export function finalizeStoryChapter(aggregate: StoryAggregate, chapterId: strin
   for (const plan of workspace.creationDraft?.chapterPlans || []) {
     const approved = approvedPlans.find(item => item.id === plan.id)
     if (!approved || plan.number < 1 || !rangeFinalized(plan.number - 1, (plan.endNumber ?? plan.number) - 1)) continue
-    plan.status = 'completed'
-    impactRoots.push({ kind: 'plan', id: plan.id, action: 'confirm', fields: ['status'] })
+    if (plan.status !== 'completed') {
+      plan.status = 'completed'
+      impactRoots.push({ kind: 'plan', id: plan.id, action: 'confirm', fields: ['status'] })
+    }
     for (const scene of workspace.creationDraft?.scenePlans || []) {
-      if (approved.scenes.some(item => item.id === scene.id)) {
+      if (scene.status !== 'completed' && approved.scenes.some(item => item.id === scene.id)) {
         scene.status = 'completed'
         impactRoots.push({ kind: 'scene', id: scene.id, action: 'confirm', fields: ['status'] })
       }
@@ -231,7 +261,8 @@ export function finalizeStoryChapter(aggregate: StoryAggregate, chapterId: strin
     const changes = impactRoots.map(root => ({ ...root, target: after.refs.get(JSON.stringify([root.kind, root.id])) || beforeImpact.refs.get(JSON.stringify([root.kind, root.id])) }))
       .filter((change): change is typeof change & { target: NonNullable<typeof change.target> } => Boolean(change.target))
       .map(({ target, action, fields }) => ({ target, action, fields }))
-    if (changes.length) appendStoryImpactReport(aggregate, beforeImpact, changes, [], now, () => 'finalize:' + chapter.id, after)
+    // 改过正文的章会再次定稿，编号带上时间才不会和上次的重复。
+    if (changes.length) appendStoryImpactReport(aggregate, beforeImpact, changes, [], now, () => 'finalize:' + chapter.id + ':' + now, after)
   }
   return review
 }

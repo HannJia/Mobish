@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contentReviewVerdict, extractActionableReview, reviewNeedsRewrite } from './contentReview'
+import { contentReviewVerdict, extractActionableReview, isAdviceOnlyReview, reviewNeedsRewrite } from './contentReview'
 
 describe('actionable review excerpt', () => {
   it('keeps only concrete local, required and suggested issues with their evidence', () => {
@@ -78,6 +78,16 @@ describe('content review verdict', () => {
 
   it.each(['建议修改', '必须修改', '未通过', '不通过', '不能通过', '不可通过'])('blocks the explicit verdict %s', verdict => {
     expect(contentReviewVerdict(`总体判断：${verdict}\n必改数量：0`)).toBe('changes-required')
+  })
+
+  it('只有建议要求每处数量明确为零，没有必改条目或本地硬伤', () => {
+    const advice = '**总体判断：** ⚠️建议修改\n**必改数量：** 0\n## 必改问题\n无。'
+    expect(isAdviceOnlyReview(advice)).toBe(true)
+    for (const report of ['总体判断：建议修改', advice.replace('建议修改', '必须修改'), advice.replace('建议修改', '不通过'),
+      advice + '\n1. [时间] 日期冲突', advice + '\n## 本地硬伤预检\n1. 天数错误',
+      advice + '\n## 结论\n总体判断：建议修改', advice + '\n## 结论\n总体判断：建议修改\n必改数量：1']) {
+      expect(isAdviceOnlyReview(report)).toBe(false)
+    }
   })
 
   it('does not let a passed label override a positive required count or concrete critical issue', () => {

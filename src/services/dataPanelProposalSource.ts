@@ -1,8 +1,8 @@
 import type { Chapter, DataPanelChange, DataPanelProposalSource, DataPanelRuleStep, Novel, DataPanelAutomationRule, DataPanelAutomationTime, DataPanelItem } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
-import { findDataPanelField, initializeElapsedRuleBaselines, STORY_CLOCK_SOURCE } from './dataPanel'
-import { captureStoryTimePoint, storyTimePointIsCurrent, type StoryTimePointSource } from './storyTime'
-import { dataPanelReferenceState, projectDataPanelReferences } from './dataPanelReference'
+import { findDataPanelField, initializeElapsedRuleBaselines, itemIsMentioned, STORY_CLOCK_SOURCE } from './dataPanel'
+import { captureStoryTimePoint, rebindDataPanelTimeSources, storyTimePointIsCurrent, type StoryTimePointSource } from './storyTime'
+import { dataPanelInputRules, dataPanelReferenceState, projectDataPanelReferences } from './dataPanelReference'
 
 type Proposal = Omit<DataPanelChange, 'id' | 'status' | 'createdAt' | 'sourceBinding'>
 
@@ -83,6 +83,11 @@ function withoutPending(value: unknown): unknown {
   return value
 }
 
+/** 只有名字、还没有任何字段的角色，多半是应用他的东西时顺手建的，可以再补资料。 */
+export function isEmptyDataPanelRole(item: DataPanelItem) {
+  return item.category === '角色' && item.fields.length === 0
+}
+
 /** Bind interpretation and rule inputs; the private mutation also checks the actual old value. */
 export function dataProposalReferenceVersion(novel: Novel, proposal: Proposal, kind: 'chapter' | 'automation', ruleSteps: DataPanelRuleStep[] = []): string {
   const item = novel.dataPanels.find(row => row.id === proposal.itemId)
@@ -95,7 +100,8 @@ export function dataProposalReferenceVersion(novel: Novel, proposal: Proposal, k
       ruleSteps, automationTime(novel, proposal, ruleSteps)]
   } else if (proposal.mutation?.kind === 'create') {
     const draft = proposal.mutation.item
-    reference = [draft.name, draft.category, novel.dataPanels.filter(row => row.name === draft.name && row.category === draft.category).map(row => row.id)]
+    reference = [draft.name, draft.category, novel.dataPanels.filter(row => row.name === draft.name && row.category === draft.category
+      && !isEmptyDataPanelRole(row)).map(row => row.id)]
   } else {
     const field = findDataPanelField(item, proposal.fieldId, proposal.fieldName)
     const definition = field ? [field.id, field.name, field.unit, field.note, field.type, field.formula, field.autoCalculate, field.modifier] : null
@@ -105,13 +111,38 @@ export function dataProposalReferenceVersion(novel: Novel, proposal: Proposal, k
   return buildAnalysisSourceVersionId(JSON.stringify(reference))
 }
 
-function uniqueOriginalQuote(content: string, reason: string): string {
+function uniqueOriginalQuote(content: string, reason: string): string | undefined {
   const text = content.replace(/\s/g, ''), quote = reason.replace(/\s/g, '')
   const start = text.indexOf(quote)
-  if (quote.length < 2 || start < 0 || start !== text.lastIndexOf(quote)) throw new Error('数据提案需要当前正文中唯一的连续原文依据。')
+  if (quote.length < 2 || start < 0 || start !== text.lastIndexOf(quote)) return
   const offsets: number[] = []
   for (let index = 0; index < content.length; index++) if (!/\s/.test(content[index])) offsets.push(index)
   return content.slice(offsets[start], offsets[start + quote.length - 1] + 1)
+}
+
+/** 正文改过以后，原句还在的已应用数据接着算数。直接换来源、不追加记录，历史不会越改越长。返回有没有改动。 */
+export function carryDataPanelReferences(novel: Novel, chapter: Chapter): boolean {
+  let changed = rebindDataPanelTimeSources(novel)
+  if (!chapter.content.trim()) return changed
+  const sourceVersionId = buildAnalysisSourceVersionId(chapter.content)
+  for (const item of novel.dataPanels) for (const revision of item.referenceHistory?.revisions || []) {
+    const { source } = revision
+    if (source.kind === 'author' || source.kind === 'unverified' || source.novelId !== novel.id
+      || source.chapterId !== chapter.id || source.chapterIndex !== chapter.chapterIndex || source.sourceVersionId === sourceVersionId) continue
+    if (source.kind === 'chapter') {
+      const quote = uniqueOriginalQuote(chapter.content, source.quote)
+      if (!quote) continue
+      source.quote = quote
+    } else {
+      // 按当时参与结算的规则判断，作者之后可能改过规则。
+      const rules = dataPanelInputRules(revision)
+      if (!source.ruleSteps.every(step => rules.some(rule => rule.id === step.ruleId
+        && (rule.trigger !== 'on_mention' || itemIsMentioned(item, chapter.content))))) continue
+    }
+    source.sourceVersionId = sourceVersionId
+    changed = true
+  }
+  return changed
 }
 
 function ownerTarget(novel: Novel, proposal: Proposal): DataPanelProposalSource['ownerTarget'] {
@@ -130,7 +161,11 @@ export function bindDataPanelProposalSource(novel: Novel, chapter: Chapter, prop
     || ruleSteps.some(row => !Number.isSafeInteger(row.steps) || row.steps < 1))) throw new Error('自动提案缺少有效计算步数。')
   const source = { novelId: novel.id, chapterId: chapter.id, sourceVersionId: buildAnalysisSourceVersionId(chapter.content),
     referenceVersion: dataProposalReferenceVersion(novel, proposal, kind, ruleSteps), ownerTarget: ownerTarget(novel, proposal) }
-  if (kind === 'chapter') return { ...source, kind, quote: uniqueOriginalQuote(chapter.content, proposal.reason) }
+  if (kind === 'chapter') {
+    const quote = uniqueOriginalQuote(chapter.content, proposal.reason)
+    if (!quote) throw new Error('数据提案需要当前正文中唯一的连续原文依据。')
+    return { ...source, kind, quote }
+  }
   if (!ruleSteps?.length || ruleSteps.some(row => !Number.isInteger(row.steps) || row.steps < 1)
     || new Set(ruleSteps.map(row => row.ruleId)).size !== ruleSteps.length) throw new Error('自动提案缺少完整计算步数。')
   if (!automationFieldInputsCurrent(novel, chapter.chapterIndex, proposal.itemId, proposal.fieldId)) throw new Error('自动推算所依赖的数据来源已失效。')
@@ -147,7 +182,8 @@ export function dataPanelProposalSourceIsCurrent(novel: Novel, change: DataPanel
   if (!source) return false
   try {
     const owner = ownerTarget(novel, change)
-    if (source.ownerTarget?.name !== owner?.name || source.ownerTarget?.itemId !== owner?.itemId) return false
+    if (source.ownerTarget?.name !== owner?.name
+      || source.ownerTarget?.itemId !== null && source.ownerTarget?.itemId !== owner?.itemId) return false
   } catch { return false }
   if (source.kind === 'author') return source.novelId === novel.id && source.referenceVersion === dataProposalReferenceVersion(novel, change, 'chapter')
   const chapter = novel.chapters.find(row => row.id === source.chapterId && row.chapterIndex === change.chapterIndex)
@@ -170,5 +206,51 @@ export function dataPanelProposalSourceIsCurrent(novel: Novel, change: DataPanel
           && (!usesStoryTime(rule) || !!source.time && dataPanelTimeCursorIsCurrent(novel, rule)
             && entry.steps === Math.floor(Math.max(0, source.time.end.day - rule.storyTimeCursor!.value) / Math.max(1, rule.interval)))))
   }
-  try { return uniqueOriginalQuote(chapter.content, change.reason) === source.quote } catch { return false }
+  const quote = uniqueOriginalQuote(chapter.content, change.reason)
+  return quote !== undefined && quote === source.quote
+}
+
+/** 两条变化说的是不是同一处。新增的对象还没有编号，按名字认，换了分类也算同一个。 */
+export function dataPanelProposalTarget(proposal: Proposal): string {
+  const mutation = proposal.mutation
+  if (mutation?.kind === 'create') return JSON.stringify([proposal.itemName])
+  const field = mutation?.kind === 'equipment' ? '__equipment__' : mutation?.kind === 'field' ? 'new:' + mutation.field.name : proposal.fieldId
+  return JSON.stringify([proposal.itemId, field])
+}
+
+export function sameDataPanelChange(left: Proposal, right: Proposal): boolean {
+  return left.itemId === right.itemId && left.fieldId === right.fieldId && left.chapterIndex === right.chapterIndex
+    && left.oldValue === right.oldValue && left.newValue === right.newValue
+}
+
+/** 整理本章失效的待确认变化：原句还在、数据没变的接着用，其余去掉（自动推算随后会重算）。没有要整理的就返回原列表。 */
+export function reconcileDataPanelProposals(novel: Novel, chapter: Chapter, kind: 'chapter' | 'automation',
+  targets?: ReadonlySet<string>): DataPanelChange[] {
+  const stale = new Map<DataPanelChange, DataPanelProposalSource>()
+  const current = new Set<string>()
+  for (const change of novel.dataPanelChanges) {
+    const source = change.sourceBinding
+    if (change.status !== 'pending' || source?.kind !== kind || source.chapterId !== chapter.id) continue
+    if (targets && !targets.has(dataPanelProposalTarget(change))) continue
+    if (dataPanelProposalSourceIsCurrent(novel, change)) current.add(dataPanelProposalTarget(change))
+    else stale.set(change, source)
+  }
+  if (!stale.size) return novel.dataPanelChanges
+
+  const sourceVersionId = buildAnalysisSourceVersionId(chapter.content)
+  const latest = new Map<string, string>()
+  return novel.dataPanelChanges.flatMap(change => {
+    const source = stale.get(change)
+    if (!source) return [change]
+    if (source.kind !== 'chapter') return []
+    const target = dataPanelProposalTarget(change)
+    if (current.has(target)) return []
+    // 新的排在前面，同一版里同一字段可能连续变化多次。
+    if (!latest.has(target)) latest.set(target, source.sourceVersionId)
+    if (latest.get(target) !== source.sourceVersionId) return []
+    const quote = uniqueOriginalQuote(chapter.content, change.reason)
+    if (!quote) return []
+    const carried = { ...change, sourceBinding: { ...source, sourceVersionId, quote } }
+    return dataPanelProposalSourceIsCurrent(novel, carried) ? [carried] : []
+  })
 }

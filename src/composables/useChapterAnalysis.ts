@@ -8,11 +8,13 @@ import { equipmentSnapshot, formatEquipmentTotals } from '@/services/dataPanelEq
 import { projectDataPanelReferences } from '@/services/dataPanelReference'
 import type { DataPanelItem } from '@/types/novel'
 import { parseAiJsonArray, parseAiJsonObject } from '@/utils/aiJson'
-import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates, isCompleteChapterAnalysis, type ChapterAnalysisCandidatePayload } from '@/services/reconstructionCandidates'
+import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates, isCompleteChapterAnalysis, withAnalysisPayloadId,
+  type ChapterAnalysisCandidatePayload } from '@/services/reconstructionCandidates'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
-import { formatCharacterAnalysisReferences, formatCharacterStateContext } from '@/services/reconstructionCharacterState'
+import { formatCharacterAnalysisProfiles, formatCharacterAnalysisReferences, formatCharacterStateContext } from '@/services/reconstructionCharacterState'
 import type { CandidateChange } from '@/types/reconstruction'
-import { captureChapterAnalysisBaseline, formatChapterAnalysisPlans, type ChapterAnalysisSubmission } from '@/services/chapterAnalysisTransactions'
+import { captureChapterAnalysisBaseline, formatChapterAnalysisPlans, reviewedChapterChanges, type ChapterAnalysisSubmission } from '@/services/chapterAnalysisTransactions'
+import { candidatePreview } from '@/v3/selectors/candidatePreview'
 import { assertStructuredOutputComplete } from '@/services/aiDiagnostics'
 import { formatEventCausalityAnalysisReferences } from '@/services/eventCausality'
 
@@ -23,6 +25,8 @@ export interface ChapterStructureAnalysisOptions {
   includeDataChanges?: boolean
   activityParentId?: string
   signal?: AbortSignal
+  ensureCurrent?: () => void
+  onSaving?: () => void
 }
 
 export interface DataPanelScanTarget {
@@ -96,26 +100,27 @@ function formatDataPanelText(panels: DataPanelItem[]): string {
   }).join('\n')
 }
 
+const pendingAnalyses = ref<Record<string, { novelId: string; chapterIndex: number; options: string; input: ChapterAnalysisSubmission; error: string }>>({})
+
 export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
   const novelStore = useNovelStore()
   const configStore = useConfigStore()
   const workspace = useReconstructionWorkspaceStore()
   const scanningDataChanges = ref(false)
-  const structureTasks = new Map<string, { selection: string; task: Promise<boolean> }>()
+  const structureTasks = new Map<string, { selection: string; signal?: AbortSignal; task: Promise<boolean> }>()
   const dataTasks = new Map<string, Promise<void>>()
-  const pendingAnalyses = ref<Record<string, { novelId: string; chapterIndex: number; options: string; input: ChapterAnalysisSubmission; error: string }>>({})
   const analysisKey = (novelId: string, chapterId: string) => JSON.stringify([novelId, chapterId])
   const pendingChapterAnalysis = computed(() => pendingAnalyses.value[analysisKey(options.currentNovelId.value, options.currentChapterId.value)])
   const pendingDataAnalysis = computed(() => pendingAnalyses.value[analysisKey(options.currentNovelId.value, options.currentChapterId.value) + ':data'])
   function discardPendingChapterAnalysis() { delete pendingAnalyses.value[analysisKey(options.currentNovelId.value, options.currentChapterId.value)] }
   function discardPendingDataAnalysis() { delete pendingAnalyses.value[analysisKey(options.currentNovelId.value, options.currentChapterId.value) + ':data'] }
 
-  async function savePendingAnalysis(key: string, signal?: AbortSignal) {
+  async function savePendingAnalysis(key: string, signal?: AbortSignal, ensureCurrent?: () => void) {
     const pending = pendingAnalyses.value[key]
     if (!pending) return false
     signal?.throwIfAborted()
     try {
-      const saved = await workspace.saveChapterAnalysis(pending.novelId, pending.input, signal)
+      const saved = await workspace.saveChapterAnalysis(pending.novelId, pending.input, signal, ensureCurrent)
       if (pendingAnalyses.value[key] === pending) delete pendingAnalyses.value[key]
       options.onCandidatesDetected?.({ novelId: pending.novelId, chapterId: pending.input.chapterId,
         chapterIndex: pending.chapterIndex, sourceVersionId: pending.input.sourceVersionId, candidates: pending.input.candidates })
@@ -134,12 +139,12 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
       analysisOptions.target?.chapterId || options.currentChapterId.value)
     const active = structureTasks.get(key)
     const selection = JSON.stringify([analysisOptions.includeTimeline ?? true, analysisOptions.includeCharacters ?? true, analysisOptions.includeDataChanges ?? true])
-    if (active) {
+    if (active && !active.signal?.aborted) {
       if (active.selection !== selection) throw new Error('本章正在分析不同范围，请等当前任务完成。')
       return active.task
     }
     const task = performChapterStructureAnalysis(model, analysisOptions)
-    structureTasks.set(key, { selection, task })
+    structureTasks.set(key, { selection, signal: analysisOptions.signal, task })
     try { return await task } finally { if (structureTasks.get(key)?.task === task) structureTasks.delete(key) }
   }
 
@@ -153,16 +158,27 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
     const includeCharacters = analysisOptions.includeCharacters ?? true
     const includeDataChanges = analysisOptions.includeDataChanges ?? true
     const key = analysisKey(targetNovelId, targetChapterId), selection = JSON.stringify([includeTimeline, includeCharacters, includeDataChanges])
+    const { signal, ensureCurrent, onSaving } = analysisOptions
     if (pendingAnalyses.value[key]) {
       if (pendingAnalyses.value[key].options !== selection) throw new Error('还有不同范围的分析结果待保存，请先处理或放弃。')
-      return savePendingAnalysis(key, analysisOptions.signal)
+      ensureCurrent?.()
+      onSaving?.()
+      return savePendingAnalysis(key, signal, ensureCurrent)
     }
     const source = await workspace.prepareChapterAnalysis(targetNovelId), targetNovel = source.novel
     const targetChapter = targetNovel.chapters.find(item => item.id === targetChapterId)
     if (!targetChapter) return false
-    analysisOptions.signal?.throwIfAborted()
+    signal?.throwIfAborted()
+    ensureCurrent?.()
     const baseline = captureChapterAnalysisBaseline(targetNovel, targetChapter, source.canonMutations)
     const sourceContent = targetChapter.content
+    const sourceVersionId = buildAnalysisSourceVersionId(sourceContent)
+    const confirmedChanges = reviewedChapterChanges(targetChapter, sourceVersionId, workspace.getCandidates(targetNovelId))
+      .filter(row => row.sourceVersionId === sourceVersionId)
+      .map(row => {
+        const { title, detail } = candidatePreview(row, targetNovel.characters, targetNovel.eventLog, targetNovel.storyArcs)
+        return (row.type === 'plotline' ? title + ' ' + detail : detail).replace(/\s+/g, ' ')
+      }).join('\n')
     let result = ''
     const response = await callAI({
       model,
@@ -175,14 +191,18 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
         formatCharacterAnalysisReferences(targetNovel, targetChapter.chapterIndex),
         formatCharacterStateContext(targetNovel, source.canonMutations, targetChapter.chapterIndex),
         formatEventCausalityAnalysisReferences(targetNovel, targetChapter.chapterIndex),
+        formatCharacterAnalysisProfiles(targetNovel, targetChapter),
+        confirmedChanges,
       ),
       stream: true,
       taskName: '更新章节记忆',
       noAutomaticRetry: true,
       activityParentId: analysisOptions.activityParentId,
-      signal: analysisOptions.signal,
+      signal,
       onChunk: chunk => { result += chunk },
     })
+    signal?.throwIfAborted()
+    ensureCurrent?.()
     assertStructuredOutputComplete(response, '章节记忆')
 
     const parsed = parseAiJsonObject<ChapterAnalysisPayload>(response.content || result)
@@ -190,14 +210,12 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
       options.onWarning?.('故事变化提取不完整或因果条目格式无效；需要事件、角色、知情与关系数组，可选因果条目须使用有效ID、方向、类型和说明。请重新分析。')
       return false
     }
-    if (analysisOptions.signal?.aborted) throw analysisOptions.signal.reason
     if (novelStore.getNovel(targetNovelId)?.chapters.find(item => item.id === targetChapterId)?.content !== sourceContent) {
       options.onWarning?.('正文已变化，已跳过旧版本的分析结果')
       return false
     }
 
     const elapsedDays = Math.max(0, Number(parsed.timeAdvanceDays) || 0)
-    const sourceVersionId = buildAnalysisSourceVersionId(sourceContent)
 
     const candidates = buildChapterAnalysisCandidates(targetNovel, targetChapter, sourceVersionId, {
       events: includeTimeline ? parsed.events : [],
@@ -210,9 +228,10 @@ export function useChapterAnalysis(options: UseChapterAnalysisOptions) {
     })
     pendingAnalyses.value[key] = { novelId: targetNovelId, chapterIndex: targetChapter.chapterIndex, options: selection, error: '',
       input: { chapterId: targetChapterId, sourceVersionId, baseline,
-        candidates: candidates.map(candidate => ({ ...candidate, id: candidate.id + ':payload:' + buildAnalysisSourceVersionId(candidate.proposedValue) })),
+        candidates: candidates.map(withAnalysisPayloadId),
         dataProposals: includeDataChanges ? buildDataMemoryProposals(targetNovel, targetChapter.chapterIndex, sourceContent, parsed) : [] } }
-    return savePendingAnalysis(key, analysisOptions.signal)
+    onSaving?.()
+    return savePendingAnalysis(key, signal, ensureCurrent)
   }
 
   async function scanDataPanelChanges(modelArg?: ModelConfig, target?: DataPanelScanTarget) {

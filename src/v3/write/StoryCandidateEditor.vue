@@ -6,6 +6,7 @@
     <p v-for="evidence in baseline.evidence" :key="evidence.id" class="edit-evidence">证据：{{ evidence.quote || evidence.label || '缺少正文引文' }}</p>
     <label v-for="field in fields" :key="field.key">
       <span>{{ field.label }}<span v-if="field.required"> *</span></span>
+      <span v-if="kept[field.key]" class="edit-kept">这里先放你人物卡里的内容。本章提取到的是：{{ kept[field.key] }}</span>
       <select v-if="field.kind === 'select'" v-model="draft[field.key]" :aria-label="field.label" :disabled="busy || disabled || field.readonly">
         <option value="">{{ field.required ? '请选择' : '未指定' }}</option>
         <option v-if="draft[field.key] && !field.options?.some(option => option.value === draft[field.key])" :value="draft[field.key]">{{ draft[field.key] }}（需核对）</option>
@@ -47,6 +48,7 @@
 import { computed, ref, watch } from 'vue'
 import type { CandidateChange } from '@/types/reconstruction'
 import { candidateFieldValues, parseEditableCandidate, type CandidateField } from '@/services/candidateEditing'
+import { findCandidateCharacter, mergeKeptCharacterFields, planCharacterFields } from '@/services/characterCandidateMerge'
 import { memoryCandidateFields, memoryCandidateValue } from '@/services/characterMemoryCandidateEditing'
 import { knowledgeResolutionSignature } from '@/services/characterMemoryIdentity'
 import { getCharacterStateSnapshot, getPropositionCatalog, knowledgeStateLabels, propositionLabel } from '@/services/reconstructionCharacterState'
@@ -107,6 +109,8 @@ watch(() => [targetId.value, mergeFromId.value].map(id => propositions.value.fin
 const draft = ref<Record<string, string>>({})
 const fields = ref<CandidateField[]>([])
 const authorNote = ref('')
+/** 人物卡里写好的描述和性格不被提取内容顶掉；提取到的写在旁边供参考。 */
+const kept = ref<Record<string, string>>({})
 const parseError = ref('')
 const identity = ref('')
 watch(() => props.candidate.id, () => {
@@ -114,16 +118,24 @@ watch(() => props.candidate.id, () => {
   authorNote.value = props.candidate.authorNote || ''
   identityAction.value = 'new'; targetId.value = ''; mergeFromId.value = ''; identityReason.value = ''; identityConfirmed.value = false
   resolveConflicts.value = false
-  parseError.value = ''; fields.value = []; draft.value = {}; identity.value = ''
+  parseError.value = ''; fields.value = []; draft.value = {}; identity.value = ''; kept.value = {}
   try {
     const value = parseEditableCandidate(baseline.value)
     fields.value = memoryCandidateFields(baseline.value, value, book.value?.characters || [])
     draft.value = candidateFieldValues(fields.value, value)
+    const existing = book.value && findCandidateCharacter(book.value, baseline.value)
+    if (existing) {
+      kept.value = Object.fromEntries(planCharacterFields(existing, baseline.value.proposedValue).filter(row => row.action === 'keep').map(row => [row.key, row.after]))
+      draft.value = candidateFieldValues(fields.value, JSON.parse(mergeKeptCharacterFields(existing, baseline.value.proposedValue, 'keep')))
+    }
     if (baseline.value.type === 'relationship' && String(value.dimension || '').startsWith('custom:')) { draft.value.dimension = 'custom'; draft.value.dimensionName = String(value.dimension).slice(7) }
     const actor = value.characterName || '已关联角色'
     if (baseline.value.type === 'relationship') identity.value = actor + ' → ' + (value.targetCharacterName || '已关联对象') + '（关系方向固定）'
     else if (['knowledge', 'state'].includes(baseline.value.type)) identity.value = '角色：' + actor
-    else if (baseline.value.type === 'plotline') identity.value = '沿用原提案关联的事件或剧情线。'
+    else if (baseline.value.type === 'plotline') {
+      const title = [...book.value?.eventLog || [], ...book.value?.storyArcs || []].find(item => item.id === baseline.value.targetId)?.title
+      identity.value = title ? `情节线：${title}` : '沿用原提案关联的事件或剧情线。'
+    }
   } catch (cause) { parseError.value = (cause as Error).message }
 }, { immediate: true })
 const serialized = computed(() => {
@@ -161,6 +173,7 @@ function confirm() {
 .same-wording p { margin: 0; font-size: 13px; color: var(--ink-2); }
 .same-wording button { justify-self: start; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink); cursor: pointer; text-align: left; }
 .edit-hint, .edit-evidence, .fixed-identity { margin: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.edit-kept { font-size: 12px; line-height: 1.6; color: var(--ink-3); overflow-wrap: anywhere; }
 .edit-error { color: var(--zhu); }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .edit-actions button { padding: 7px 10px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink); cursor: pointer; }

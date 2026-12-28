@@ -1,6 +1,7 @@
 import type { DataPanelChange, DataPanelField, DataPanelItem, DataPanelItemDraft, EquipmentState, Novel } from '@/types/novel'
 import { createDataPanelId } from './dataPanel'
 import { equipmentSnapshot, equipmentStateLabel } from './dataPanelEquipment'
+import { findByIdOrUniqueName } from './candidateReferences'
 
 type Proposal = Omit<DataPanelChange, 'id' | 'createdAt' | 'status'>
 type RecordValue = Record<string, unknown>
@@ -38,10 +39,7 @@ export function buildDataMemoryProposals(novel: Novel, chapterIndex: number, con
     const evidence = text(raw.reason).replace(/\s/g, '')
     return raw.confidence === 'clear' && evidence.length >= 2 && normalizedContent.includes(evidence)
   }
-  const findItem = (raw: RecordValue) => {
-    const matches = panels.filter(item => raw.itemId ? item.id === raw.itemId : item.name === text(raw.itemName || raw.name))
-    return matches.length === 1 ? matches[0] : undefined
-  }
+  const findItem = (raw: RecordValue) => findByIdOrUniqueName(panels, raw.itemId, item => item.name === text(raw.itemName || raw.name))
   for (const raw of rows(parsed.newItems)) {
     const name = text(raw.name)
     if (!evidenced(raw) || !name || name.length > 100 || !content.includes(name)) continue
@@ -95,10 +93,9 @@ export function buildDataMemoryProposals(novel: Novel, chapterIndex: number, con
     if (item.category === '角色' && equipmentAttribute && raw.valueKind !== 'base') continue
     const newValue = text(raw.newValue)
     if (!newValue) continue
-    const oldValue = text(raw.oldValue) || field?.value || '未记录'
-    if (newValue === oldValue) continue
+    const reported = text(raw.oldValue)
     if (!field) {
-      if (!evidenced(raw)) continue
+      if (newValue === (reported || '未记录') || !evidenced(raw)) continue
       const addedField = parseFields([{ ...raw, name: fieldName, value: newValue }])[0]
       if (!addedField) continue
       proposals.push({
@@ -107,6 +104,10 @@ export function buildDataMemoryProposals(novel: Novel, chapterIndex: number, con
         mutation: { kind: 'field', field: addedField },
       })
     } else {
+      const previous = proposals.filter(row => row.itemId === item.id && row.fieldId === field.id)
+      const oldValue = reported === field.value || previous.some(row => row.newValue === reported)
+        ? reported : previous[previous.length - 1]?.newValue ?? field.value
+      if (newValue === oldValue) continue
       proposals.push({
         itemId: item.id, fieldId: field.id, itemName: item.name, fieldName,
         oldValue, newValue, reason: text(raw.reason), confidence: 'clear', chapterIndex,

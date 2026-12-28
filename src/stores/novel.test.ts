@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getCurrentChapterSummary, getChapterSummaryStatus } from '@/services/derivedSources'
+import { createChapterSourceBinding, getCurrentChapterSummary, getChapterSummaryStatus } from '@/services/derivedSources'
 import { createPinia, setActivePinia } from 'pinia'
 import { createNovelDraft, useNovelStore } from '@/stores/novel'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { bindStoryProposalSource } from '@/services/storyProposalSource'
 import { chapterPlanningSourceVersion, type ChapterPlanInput } from '@/services/storyPlanTransactions'
+import { findBookTextPlaces } from '@/services/bookTextReplace'
+import { createCreationDraftFromNovel } from '@/services/reconstructionCreation'
+import { projectStoryTime, recordStoryTime } from '@/services/storyTime'
 import * as storyAggregate from '@/services/storyAggregate'
+import * as chapterRevisions from '@/services/db/chapterRevisions'
 import * as reviewProjection from '@/services/chapterReviewProjection'
 import { INSPIRATION_KB_DESC } from '@/services/chatKnowledgeDocument'
 
@@ -184,6 +188,27 @@ describe('novel store data panel integration', () => {
     expect(second.writingMode).toBe('ai')
   })
 
+  it.each(['采纳修订', '恢复旧版本'])('第一章%s只撤本章定稿，第二章保留定稿', async action => {
+    mockStoryPersistence()
+    const store = useNovelStore(), novel = createBook('城门')
+    const first = store.addChapter(novel.id, { content: '林澈进城。', summary: '林澈进了旧城。' })!
+    const second = store.addChapter(novel.id, { content: '城门在他身后关上。' })!
+    const revised = '林澈在城外停步。'
+    if (action === '恢复旧版本') store.updateChapter(novel.id, first.id, { content: revised })
+    for (const row of [first, second]) store.updateChapter(novel.id, row.id, { status: 'finalized', contentReviewSignature: 'old-review' })
+    if (action === '采纳修订') {
+      vi.spyOn(chapterRevisions, 'getChapterRevision').mockResolvedValue({
+        id: 'revision', novelId: novel.id, chapterId: first.id, baseContent: first.content, proposedContent: revised,
+        source: 'ai', status: 'pending', diff: '', reason: '', createdAt: first.createdAt, updatedAt: first.updatedAt,
+      })
+      await store.acceptChapterRevision(novel.id, first.id, 'revision')
+    } else {
+      await store.restoreChapterVersion(novel.id, first.id, first.versions![0].id)
+    }
+    expect(first).toMatchObject({ status: 'writing', contentReviewSignature: '' })
+    expect(second).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
+  })
+
   it('binds author summaries, keeps old bindings after prose edits, and restores their original versions', async () => {
     vi.spyOn(storyAggregate, 'readStoryAggregate').mockResolvedValue({ novel: null, workspace: { candidates: [], reviewFindings: [], canonMutations: [] } })
     vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
@@ -222,6 +247,32 @@ describe('novel store data panel integration', () => {
     expect(getCurrentChapterSummary(chapter)).toBe('')
   })
 
+  it('预览后副本或正文有一处变化就不保存，锁定后也不能用旧预览替换', async () => {
+    mockStoryPersistence()
+    const store = useNovelStore(), novel = createBook('旧名')
+    const chapter = store.addChapter(novel.id, { content: '旧名', title: '旧名', summary: '旧名' })!
+    const draft = createCreationDraftFromNovel(novel, novel.updatedAt)
+    useReconstructionWorkspaceStore().setCreationDraft(novel.id, draft)
+    const find = () => findBookTextPlaces(novel, draft, '旧名', '新名')
+    const places = find().map(place => ({ key: place.key,
+      copies: place.copies.map(copy => ({ key: copy.key, expected: copy.before, next: copy.after })) }))
+    const chapters = [{ chapterId: chapter.id, expected: '旧名', next: '新名' }]
+    const save = () => store.replaceBookText(novel.id, { chapters, places }, '全书替换前版本')
+    draft.contract.title = '再改'
+    await expect(save()).rejects.toThrow('有内容在预览后变过，请重新预览。')
+    draft.contract.title = '旧名'
+    chapters[0].expected = '过期'
+    await expect(save()).rejects.toThrow('有内容在预览后变过，请重新预览。')
+    chapters[0].expected = '旧名'
+    store.updateChapter(novel.id, chapter.id, { status: 'locked' })
+    expect(find().some(row => row.area === 'chapter')).toBe(false)
+    await expect(save()).rejects.toThrow('有内容在预览后变过，请重新预览。')
+    await expect(store.replaceBookText(novel.id, { places, chapters: [] }, '全书替换前版本')).rejects.toThrow('重新预览')
+    expect(storyAggregate.saveStoryAggregate).not.toHaveBeenCalled()
+    expect(novel.title).toBe('旧名')
+    expect(chapter).toMatchObject({ title: '旧名', content: '旧名', summary: '旧名' })
+  })
+
   it('replaces several chapters in one transaction, keeping a version per chapter and the finished status of each chapter', async () => {
     vi.spyOn(storyAggregate, 'readStoryAggregate').mockResolvedValue({ novel: null, workspace: { candidates: [], reviewFindings: [], canonMutations: [] } })
     const save = vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
@@ -254,6 +305,31 @@ describe('novel store data panel integration', () => {
       { chapterId: second.id, expected: '林澈出城，林澈回头。', next: '乙' },
     ], '全书替换前版本')).rejects.toThrow('正文已经变化')
     expect(store.getNovel(novel.id)!.chapters.find(chapter => chapter.id === first.id)!.content).toBe('林澄进城。')
+  })
+
+  it('全书替换和撤销都保留确认过的故事时间和有效的总结，原先失效的不会变有效', async () => {
+    mockStoryPersistence()
+    const store = useNovelStore(), novel = createBook('时间')
+    const first = store.addChapter(novel.id, { content: '林澈进城。' })!
+    const second = store.addChapter(novel.id, { content: '林澈出城。' })!
+    const now = novel.updatedAt
+    const confirm = (chapter: typeof first, id: string) => recordStoryTime(novel, { chapterId: chapter.id, chapterIndex: chapter.chapterIndex,
+      content: chapter.content, mode: 'absolute', startDay: 1, endDay: 2, source: 'author' }, now, () => id)
+    confirm(first, 'a'); confirm(second, 'b')
+    for (const chapter of [first, second]) Object.assign(chapter, { summary: '赶路。', summarySource: createChapterSourceBinding(chapter, '赶路。', 'ai', now) })
+    store.updateChapter(novel.id, second.id, { content: '林澈连夜出城。' })
+    const known = () => [first, second].map(row => novel.chapters.find(chapter => chapter.id === row.id)!)
+      .map(chapter => [projectStoryTime(novel, chapter).known, getChapterSummaryStatus(chapter)])
+    const expected = [[true, 'current'], [false, 'stale']]
+    expect(known()).toEqual(expected)
+    const edits = [
+      { chapterId: first.id, expected: '林澈进城。', next: '林墨进城。' },
+      { chapterId: second.id, expected: '林澈连夜出城。', next: '林墨连夜出城。' },
+    ]
+    await store.replaceBookText(novel.id, { chapters: edits, places: [] }, '全书替换前版本')
+    expect(known()).toEqual(expected)
+    await store.replaceBookText(novel.id, { chapters: edits.map(edit => ({ ...edit, expected: edit.next, next: edit.expected })), places: [] }, '撤销')
+    expect(known()).toEqual(expected)
   })
 
   it('少量替换与撤销只比较后续有正文的章节，锁定章不能改，仍可因前文失效', async () => {

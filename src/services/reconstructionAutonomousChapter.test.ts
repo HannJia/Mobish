@@ -26,7 +26,7 @@ vi.mock('@/services/context', () => ({
 }))
 vi.mock('@/services/prompts', () => ({ buildChapterPrompt: mocks.buildChapterPrompt }))
 vi.mock('@/services/chapterReview', () => ({ requestCoveredContentReview: mocks.requestCoveredContentReview }))
-vi.mock('@/services/contentReview', () => ({ contentReviewVerdict: mocks.contentReviewVerdict }))
+vi.mock('@/services/contentReview', async importOriginal => ({ ...await importOriginal<typeof import('@/services/contentReview')>(), contentReviewVerdict: mocks.contentReviewVerdict }))
 
 import { createAutonomousEmptyChapterProcessor } from './reconstructionAutonomousChapter'
 

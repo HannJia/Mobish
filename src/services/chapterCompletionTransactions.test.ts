@@ -211,6 +211,9 @@ describe.each(['sql', 'kernel'] as const)('chapter completion transactions (%s)'
     await workspace.confirmChapterCompletionClock(novel.id, chapter.id, 2, baseline)
     expect(chapter.status).toBe('writing'); expect(chapter.storyDay).toBe(2)
     expect(novel.storyClock!.currentDay).toBe(2)
+    const confirmed = workspace.getLatestChapterReview(novel.id, chapter.id)!
+    expect(confirmed.sourceVersionId).not.toBe(input.reviewVersion)
+    // 旧窗口仍须重新核对完成条件。
     await expect(workspace.completeChapter(novel.id, input)).rejects.toThrow('重新审校')
     disposePinia(pinia); pinia = createPinia(); setActivePinia(pinia)
     novels = (await import('@/stores/novel')).useNovelStore(); await novels.initStore(); novel = novels.novels[0]
@@ -221,6 +224,13 @@ describe.each(['sql', 'kernel'] as const)('chapter completion transactions (%s)'
     expect(writeCount).toBe(writes); expect(novel.storyClock!.currentDay).toBe(2)
     await expect(workspace.confirmChapterCompletionClock(novel.id, chapter.id, 3, baseline)).rejects.toThrow('不能重复推进')
     expect((await stored()).novel!.storyClock!.currentDay).toBe(2)
+
+    const reopened = novel.chapters[0]
+    expect(workspace.getLatestChapterReview(novel.id, reopened.id)).toEqual(confirmed)
+    expect(reopened.contentReviewCoverage).toEqual(chapter.contentReviewCoverage)
+    await workspace.completeChapter(novel.id, { ...input, reviewVersion: confirmed.sourceVersionId,
+      analysisBaseline: captureChapterAnalysisBaseline(novel, reopened, workspace.getCanonMutations(novel.id)) })
+    expect((await stored()).novel!.chapters[0].status).toBe('finalized')
   })
 
   it.each(['title', 'clock', 'analysis', 'coverage'] as const)('rejects stale or incomplete completion (%s)', async kind => {

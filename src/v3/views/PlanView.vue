@@ -53,7 +53,7 @@
           </div>
         </div>
         <div v-else class="m-panel board-empty"><V3Icon name="layers" size="l" /><h3>{{ arcLanes.length ? '暂无可定位的节点' : '还没有故事弧线' }}</h3><p>建立情节线与预计章节；只有有效的正文来源才能标为已发生。</p><button class="m-btn sm" type="button" data-guide="plan.arcs" @click="openPlanner('arcs')">规划故事弧线</button></div>
-        <p v-if="projectionIssueCount" class="projection-notice">{{ projectionIssueCount }} 处来源或字段待核对，可在工作台处理。</p>
+        <p v-if="sourceIssues.count" class="projection-notice">{{ sourceIssues.chapters.length ? `第 ${sourceIssues.chapters.join('、')} 章的正文改过，有 ${sourceIssues.count} 条事件、人物或弧线待核对，重新完成本章就能核对。` : `${sourceIssues.count} 条事件、人物或弧线的来源待核对，可在工作台处理。` }}</p>
 
         <div class="plan-section-heading foreshadow-heading"><div><h2>伏笔追踪</h2><p>第 1–{{ lastTimelineIndex + 1 }} 章刻度 · 红线为所选章；埋设、最近推进与回收分别记录。</p></div><button class="m-btn sm" type="button" @click="openPlanner('timeline')"><V3Icon name="plus" size="s" />登记伏笔</button></div>
         <div v-if="foreshadowAlerts.length" class="m-panel foreshadow-alerts" role="status" data-foreshadow-alerts>
@@ -121,6 +121,8 @@
 
 <script setup lang="ts">
 import { foreshadowReminders, lastWrittenChapterIndex } from '../selectors/foreshadowReminders'
+import { recheckedChapters, summarizeSourceIssues } from '../selectors/sourceIssues'
+import { chapterDot } from '../selectors/chapterWorkflow'
 import { errorText } from '@/services/userFacingError'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -177,7 +179,9 @@ const tabs = computed(() => [
 ])
 const horizons: Array<{ id: ChapterPlanHorizon; label: string; description: string }> = [{ id: 'next', label: '下一章', description: '当前写作现场的直接计划' }, { id: 'near', label: '近期', description: '接下来几章的推进路径' }, { id: 'far', label: '远期', description: '未来卷章和收束方向' }]
 const projection = computed(() => novel.value ? projectCanonicalEntities(novel.value) : { events: [], arcs: [], issues: [] })
-const projectionIssueCount = computed(() => projection.value.issues.length)
+const sourceIssues = computed(() => novel.value
+  ? summarizeSourceIssues(novel.value, recheckedChapters(novel.value, workspace.getCandidates(novelId.value)), [], projection.value.issues)
+  : { count: 0, chapters: [], settled: new Set<string>() })
 const arcCards = computed(() => (novel.value?.storyArcs || []).map(raw => {
   const current = projection.value.arcs.find(arc => arc.id === raw.id)
   const ids = new Set([raw.id, ...raw.nodes.map(node => node.id)])
@@ -262,7 +266,9 @@ const timelineColumns = computed(() => {
   return [...indices].sort((a, b) => a - b)
 })
 const timelineRange = computed(() => timelineColumns.value.length ? '第 ' + (timelineColumns.value[0] + 1) + '–' + (timelineColumns.value[timelineColumns.value.length - 1] + 1) + ' 章' : '尚无章节刻度')
-const foreshadowRows = computed(() => (novel.value?.eventLog || []).filter(event => event.type === '伏笔').map(raw => {
+// 改稿后重新核对过的章，旧正文留下的伏笔已经由新的一条接替，不再列出来。
+const foreshadowRows = computed(() => (novel.value?.eventLog || []).filter(event => event.type === '伏笔'
+  && (!sourceIssues.value.settled.has(event.id) || projection.value.events.some(item => item.id === event.id && item.status !== 'unverified'))).map(raw => {
   const event = projection.value.events.find(item => item.id === raw.id)
   const known = event && event.status !== 'unverified'
   const start = known && validIndex(event.chapterIndex) ? event.chapterIndex : undefined
@@ -286,6 +292,7 @@ function position(index: number) { return Math.max(0, Math.min(100, index / Math
 function spanWidth(start: number, end: number) { return Math.max(0, (end - start) / Math.max(1, lastTimelineIndex.value) * 100) + '%' }
 function chapterState(chapter?: Chapter) {
   if (!chapter) return '尚未建章'
+  if (chapterDot(chapter) === 'recheck') return '已定稿 · 可重审'
   return ({ draft: '草稿', writing: '写作中', completed: '待定稿', reviewed: '已审校', finalized: '已定稿', locked: '已锁定' })[chapter.status]
 }
 function plansByHorizon(horizon: ChapterPlanHorizon) { return livePlans.value.filter(plan => plan.horizon === horizon).sort((a, b) => a.targetChapterStart - b.targetChapterStart) }
@@ -337,7 +344,11 @@ function restoreSelection() {
   if (route.query.planFocus === 'book') { selectionKind.value = 'book'; timelineScope.value = 'book' }
   else if (validIndex(chapter) && Number.isSafeInteger(chapter)) { selectionKind.value = 'chapter'; selectedIndex.value = chapter }
   else if (volume !== undefined && treeGroups.value.some(group => group.index === volume)) { selectionKind.value = 'volume'; selectedVolumeIndex.value = volume; timelineScope.value = 'volume' }
-  else if (chapterRows.value.length) { selectionKind.value = 'chapter'; selectedIndex.value = chapterRows.value[chapterRows.value.length - 1].index }
+  else if (chapterRows.value.length) {
+    // 默认停在接下来要写的那章；都写完了就停在最后一章。
+    const written = lastWrittenChapterIndex(novel.value?.chapters || [])
+    selectionKind.value = 'chapter'; selectedIndex.value = (chapterRows.value.find(row => row.index > written) || chapterRows.value[chapterRows.value.length - 1]).index
+  }
   else { selectionKind.value = 'book'; timelineScope.value = 'book' }
   if (!selectedGroup.value) timelineScope.value = 'book'
   else if (selectionKind.value === 'chapter') collapsedVolumes.value = collapsedVolumes.value.filter(index => index !== selectedGroup.value!.index)

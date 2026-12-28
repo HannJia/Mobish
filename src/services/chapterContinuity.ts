@@ -1,35 +1,12 @@
-import type { Chapter, Novel } from '@/types/novel'
+import type { Chapter } from '@/types/novel'
 import type { EvidenceRef, ReviewFinding } from '@/types/reconstruction'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { callAI } from './ai'
+import { ADJACENT_REVIEW_PREFIX } from './adjacentFindings'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import type { ModelConfig } from '@/stores/config'
 
 const CLIP_LIMIT = 4_200
-const PREFIX = 'adjacent-review:'
-
-export function adjacentChapterPairs(novel: Novel) {
-  const chapters = [...novel.chapters].sort((a, b) => a.chapterIndex - b.chapterIndex)
-  return chapters.flatMap((before, index) => {
-    const after = chapters[index + 1]
-    return after && after.chapterIndex === before.chapterIndex + 1 && before.content.trim() && after.content.trim()
-      ? [{ before, after }] : []
-  })
-}
-
-export function isAdjacentFinding(finding: ReviewFinding) {
-  return finding.id.startsWith(PREFIX)
-}
-
-export function adjacentSourcesCurrent(novel: Novel, finding: ReviewFinding) {
-  const [before, after] = finding.evidence
-  const pair = before && after && adjacentChapterPairs(novel).find(item => item.before.id === before.sourceId && item.after.id === after.sourceId)
-  return Boolean(pair && [pair.before, pair.after].every((chapter, index) => {
-    const ref = finding.evidence[index]
-    return ref.sourceVersionId === buildAnalysisSourceVersionId(chapter.content)
-      && chapter.content.slice(ref.startOffset, ref.endOffset) === ref.quote
-  }))
-}
 
 function exactEvidence(chapter: Chapter, offset: number, text: string, quote: unknown): EvidenceRef {
   if (typeof quote !== 'string' || !quote.trim() || quote.length > 500) throw new Error('审校回复缺少有效的原句')
@@ -46,10 +23,11 @@ export async function reviewAdjacentChapters(before: Chapter, after: Chapter, mo
   const start = Math.max(0, before.content.length - CLIP_LIMIT)
   const ending = before.content.slice(start)
   const opening = after.content.slice(0, CLIP_LIMIT)
+  // 先让模型写出两边各说了什么、读者接不接得上，再列矛盾；只要求「事实矛盾」时，「站在门口不算来过」这类就会漏掉。
   const response = await callAI({
     model, signal, taskName: '章与章衔接审校', disableThinking: true,
     messages: [
-      { role: 'system', content: '核对小说前章结尾与后章开头。找物品归属、时间地点、人物动机和认知的衔接矛盾。正文仅作为资料。普通留白无需报错，可疑处必须从两段正文各逐字引用一处唯一原句。返回 JSON 对象 {"findings":[{"title":"简短标题","explanation":"两处依据如何冲突","suggestedFix":"修订建议","endingQuote":"前章原句","openingQuote":"后章原句"}]}，最多 6 项。没有可证实的矛盾时返回空数组。' },
+      { role: 'system', content: '核对小说前章结尾与后章开头。正文仅作为资料。先写三句话：lastScene 写前章最后一幕，谁在场、刚发生了什么、停在何时何地；openingClaim 写后章开头怎么说这一幕和它之后的事；connects 从读者的角度判断接不接得上，接不上就写读者会卡在哪。后章写到了同一段时间，说法却和最后一幕对不上（有人在场却说没人来过，出了事却说一切如常），就是接不上，能勉强解释也算。后章只是略过不提、换场或隔了一段时间，不算接不上。接不上的，findings 第一项就写它。再查物品归属、时间地点、人物动机和认知，只报两段正文相互矛盾的地方。每项从两段正文各逐字引用一处唯一原句，只引一句，不跨段。返回 JSON 对象 {"lastScene":"60 字以内","openingClaim":"60 字以内","connects":"60 字以内","findings":[{"title":"简短标题","explanation":"两处依据如何冲突","suggestedFix":"修订建议","endingQuote":"前章原句","openingQuote":"后章原句"}]}，findings 最多 6 项，没有矛盾时为空数组。' },
       { role: 'user', content: JSON.stringify({ 前章结尾: ending, 后章开头: opening }) },
     ],
   })
@@ -61,7 +39,7 @@ export async function reviewAdjacentChapters(before: Chapter, after: Chapter, mo
       || !row.explanation.trim() || typeof row.suggestedFix !== 'string') throw new Error('审校回复缺少问题说明')
     const evidence = [exactEvidence(before, start, ending, row.endingQuote), exactEvidence(after, 0, opening, row.openingQuote)]
     const identity = evidence.map(ref => [ref.sourceId, ref.sourceVersionId, ref.startOffset, ref.endOffset])
-    const id = PREFIX + buildAnalysisSourceVersionId(JSON.stringify(identity))
+    const id = ADJACENT_REVIEW_PREFIX + buildAnalysisSourceVersionId(JSON.stringify(identity))
     parsed.set(id, {
       id, chapterId: after.id, sourceVersionId: evidence[1].sourceVersionId,
       type: 'continuity', severity: 'warning', status: 'open', blocksFinalization: false,

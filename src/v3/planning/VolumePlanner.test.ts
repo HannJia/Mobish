@@ -7,6 +7,7 @@ import { useNovelStore } from '@/stores/novel'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { useConfigStore } from '@/stores/config'
 import { callAI } from '@/services/ai'
+import { chapterPlanRuns, chapterPlanSuggestions, planningFailures, volumeGenerationRuns, volumeRewriteRuns } from './volumeGenerationRuns'
 import type { ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
 import { createEmptyCreationDraft } from '@/types/reconstruction'
 
@@ -28,14 +29,53 @@ function setup(props: VolumeOutlineProps = {}) {
   route.params.novelId = novel.id
   const snapshot: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], canonMutations: [], aiRuns: [] }
   vi.spyOn(useReconstructionWorkspaceStore(), 'transactStory').mockImplementation(async (id, operation) => operation({ novel: store.getNovel(id)!, workspace: snapshot }))
-  vi.spyOn(useConfigStore(), 'getModelForTask').mockReturnValue({ id: 'test', modelName: 'test' } as never)
-  wrapper = shallowMount(VolumeOutline, { props, global: { renderStubDefaultSlot: true, stubs: {
+  const model = vi.spyOn(useConfigStore(), 'getModelForTask').mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 4096 } as never)
+  wrapper = shallowMount(VolumeOutline, { props, global: { renderStubDefaultSlot: true, stubs: { 'router-link': true, ChapterPlanFields: false,
   } } })
-  return { store, novel }
+  return { store, novel, model }
 }
 const button = (label: string) => wrapper.findAll('button').find(item => item.text().trim() === label)!
 const generated = '## 第1卷《新方向》\n**主题**：调查\n**剧情概要**：找到新线索\n**预估章节数和字数**：约12章，约3万字'
-beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks(); vi.mocked(callAI).mockReset() })
+function chapterPlanResult(chapters: number[], finishReason = 'stop') {
+  return {
+    content: JSON.stringify({ plans: chapters.map(chapter => ({
+      targetChapterStart: chapter,
+      targetChapterEnd: chapter,
+      title: `第${chapter}章`,
+      objective: '推进目标',
+      summary: '剧情摘要',
+      beats: ['关键事件'],
+      relatedArcIds: [],
+      relatedEventIds: [],
+    })) }),
+    finishReason,
+  }
+}
+
+const truncatedVolumeResult = [
+  '## 第1卷《完整一》',
+  '**主题**：调查',
+  '**剧情概要**：第一卷概要',
+  '**预估章节数和字数**：约10章，约2万字',
+  '',
+  '## 第2卷《完整二》',
+  '**主题**：追查',
+  '**剧情概要**：第二卷概要',
+  '**预估章节数和字数**：约10章，约2万字',
+  '',
+  '## 第3卷《半卷》',
+  '**主题**：未完成',
+].join('\n')
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  vi.mocked(callAI).mockReset()
+  chapterPlanRuns.clear()
+  volumeGenerationRuns.clear()
+  chapterPlanSuggestions.clear()
+  planningFailures.clear()
+  volumeRewriteRuns.clear()
+})
 afterEach(() => wrapper?.unmount())
 
 describe('volume planning persistence and request baselines', () => {
@@ -281,5 +321,261 @@ describe('volume planning persistence and request baselines', () => {
     expect(novel.volumes).toHaveLength(1)
     expect(novel.volumes[0].summary).toContain('页面离开后完成')
     expect(wrapper.findAll('.volc.pending')).toHaveLength(0)
+  })
+
+  it('章纲生成中离开页面仍继续并在完成后清空登记', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    let release!: (value: never) => void
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.gen-note').text()).toContain('已写好 6 / 10 章')
+
+    wrapper.unmount()
+    wrapper = shallowMount(VolumeOutline, { global: { renderStubDefaultSlot: true } })
+    await flushPromises()
+    expect(wrapper.find('.gen-note').text()).toContain('已写好 6 / 10 章')
+    release(chapterPlanResult([7, 8, 9, 10]) as never)
+    await flushPromises()
+    expect(chapterPlanSuggestions.get(novel.id)).toHaveLength(10)
+    expect(chapterPlanRuns.has(novel.id)).toBe(false)
+    expect(wrapper.find('.gen-note').exists()).toBe(false)
+    expect(button('AI 生成本卷章纲').exists()).toBe(true)
+  })
+
+  it('章纲建议和已存章纲都能看到并修改剧情概要和要点', async () => {
+    const { store, novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI).mockResolvedValueOnce(chapterPlanResult([1]) as never)
+    await button('AI 生成本卷章纲').trigger('click'); await flushPromises()
+    const detail = wrapper.get('.plan.sug .plan-detail')
+    expect(detail.text()).toContain('剧情摘要')
+    expect(detail.findAll('li').map(item => item.text())).toEqual(['关键事件'])
+    await wrapper.get('.plan.sug .pib').trigger('click')
+    await wrapper.get('textarea[aria-label="要点，每行一条"]').setValue('翻出铜匣\n\n2. 查当簿')
+    await button('保存').trigger('click'); await flushPromises()
+    expect(chapterPlanSuggestions.get(novel.id)![0].draft).toMatchObject({ summary: '剧情摘要', beats: ['翻出铜匣', '查当簿'] })
+
+    await button('确认选中的 1 条').trigger('click'); await flushPromises()
+    await wrapper.get('.plan:not(.sug) .pib').trigger('click')
+    await wrapper.get('textarea[aria-label="剧情概要"]').setValue('')
+    await wrapper.get('textarea[aria-label="这几章的目标"]').setValue('翻出父亲的铜匣')
+    await button('保存').trigger('click'); await flushPromises()
+    expect(store.getNovel(novel.id)!.chapterPlans![0]).toMatchObject({ objective: '翻出父亲的铜匣', summary: '翻出父亲的铜匣', beats: ['翻出铜匣', '查当簿'] })
+  })
+
+  it('已经写了细纲的章显示细纲，不在分卷页改概要和要点', async () => {
+    const { store, novel } = setup()
+    store.addChapterPlan(novel.id, { horizon: 'next', title: '铜匣', objective: '翻出铜匣', summary: '旧概要', beats: ['旧要点'], targetChapterStart: 0,
+      targetChapterEnd: 0, relatedArcIds: [], relatedEventIds: [], status: 'planned', source: 'ai',
+      outline: { plot: '细纲剧情', keyEvents: ['查当簿'], endingState: '陆三爷在门口', castCharacterIds: [], mustHappen: [], withheldReveals: [] } } as never)
+    await flushPromises()
+    expect(wrapper.get('.plan .plan-detail').text()).toContain('章末：陆三爷在门口')
+    expect(wrapper.get('.plan').text()).not.toContain('旧概要')
+    await wrapper.get('.plan .pib').trigger('click')
+    expect(wrapper.find('textarea[aria-label="剧情概要"]').exists()).toBe(false)
+    await wrapper.get('textarea[aria-label="这几章的目标"]').setValue('新目标')
+    await button('保存').trigger('click'); await flushPromises()
+    expect(store.getNovel(novel.id)!.chapterPlans![0]).toMatchObject({ objective: '新目标', summary: '旧概要', beats: ['旧要点'], outline: { plot: '细纲剧情' } })
+  })
+
+  it('同页生成章纲时第一批建议和进度立即显示', async () => {
+    const { model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    let release!: (value: never) => void
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.gen-note').text()).toContain('已写好 6 / 10 章')
+    expect(wrapper.findAll('.plan.sug')).toHaveLength(6)
+    release(chapterPlanResult([7, 8, 9, 10]) as never)
+    await flushPromises()
+  })
+
+  it('第二批截断时保留第一批并显示输出上限原因', async () => {
+    const { model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockResolvedValueOnce(chapterPlanResult([7, 8, 9, 10], 'length') as never)
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.plan.sug')).toHaveLength(6)
+    expect(wrapper.find('.gen-failure').text()).toContain('写好了 6 / 10 章')
+    expect(wrapper.find('.gen-failure').text()).toContain('最大输出 Token 数')
+    await button('知道了').trigger('click')
+    expect(wrapper.find('.gen-failure').exists()).toBe(false)
+  })
+
+  it('作者停止章纲生成时保留已写好的内容且不记失败', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockImplementationOnce((opts: any) => new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(opts.signal.reason))
+      }))
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    await button('停止并保留写好的').trigger('click')
+    await flushPromises()
+    expect(chapterPlanSuggestions.get(novel.id)).toHaveLength(6)
+    expect(planningFailures.get(novel.id)).toBeUndefined()
+  })
+
+  it('没有报错但漏章时记录写好的进度和漏章数', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5]) as never)
+      .mockResolvedValueOnce(chapterPlanResult([7, 8, 9, 10]) as never)
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    const failure = planningFailures.get(novel.id)?.find(item => item.kind === 'plans')
+    expect(failure?.text).toContain('写好了 9 / 10 章')
+    expect(failure?.text).toContain('模型漏掉了 1 章。')
+    expect(failure?.text).toContain('写好的已经留下，确认后可以接着排。')
+  })
+
+  it('一章可用的都没有时提示重新生成', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([]) as never)
+      .mockResolvedValueOnce(chapterPlanResult([]) as never)
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    const failure = planningFailures.get(novel.id)?.find(item => item.kind === 'plans')
+    expect(failure?.text).toBe('模型没有返回可用的章纲，请重试。')
+  })
+
+  it('资料变化后第一次加入只核对，第二次才提交章纲', async () => {
+    const { novel, model, store } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockResolvedValueOnce(chapterPlanResult([7, 8, 9, 10]) as never)
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    store.updateOutline(novel.id, '改过的大纲')
+    await flushPromises()
+    await button('确认选中的 10 条').trigger('click')
+    expect(novel.chapterPlans || []).toHaveLength(0)
+    expect(button('已核对，加入选中的 10 条').exists()).toBe(true)
+    await button('已核对，加入选中的 10 条').trigger('click')
+    await flushPromises()
+    expect(novel.chapterPlans).toHaveLength(10)
+  })
+
+  it('生成未完成时先加入前一批，后一批只保留新建议', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    let release!: (value: never) => void
+    vi.mocked(callAI)
+      .mockResolvedValueOnce(chapterPlanResult([1, 2, 3, 4, 5, 6]) as never)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    await button('确认选中的 6 条').trigger('click')
+    await flushPromises()
+    expect(novel.chapterPlans).toHaveLength(6)
+    release(chapterPlanResult([7, 8, 9, 10]) as never)
+    await flushPromises()
+    expect(chapterPlanSuggestions.get(novel.id)).toHaveLength(4)
+    expect(wrapper.findAll('.plan.sug')).toHaveLength(4)
+  })
+
+  it('整书分卷截断且原来没有分卷时保存写好的卷', async () => {
+    const { store, novel } = setup()
+    await store.setVolumes(novel.id, [])
+    await flushPromises()
+    vi.mocked(callAI).mockResolvedValueOnce({ content: truncatedVolumeResult, finishReason: 'length' } as never)
+    await wrapper.get('.choice.recommended').trigger('click')
+    await flushPromises()
+    expect(novel.volumes).toHaveLength(2)
+    expect(novel.volumes.map(volume => volume.title)).toEqual(['完整一', '完整二'])
+    expect(planningFailures.get(novel.id)?.[0]?.text).toContain('已保留写好的 2 卷')
+    expect(planningFailures.get(novel.id)?.[0]?.text).not.toContain('现在的分卷没有变')
+  })
+
+  it('整书分卷截断且原来有分卷时先保留失败记录再替换', async () => {
+    const { novel } = setup()
+    vi.mocked(callAI).mockResolvedValueOnce({ content: truncatedVolumeResult, finishReason: 'length' } as never)
+    await button('AI 重新规划全部').trigger('click')
+    await flushPromises()
+    expect(novel.volumes.map(volume => volume.title)).toEqual(['卷0', '卷1'])
+    expect(planningFailures.get(novel.id)?.[0]?.volumes).toHaveLength(2)
+    await button('用写好的 2 卷替换现在的分卷').trigger('click')
+    await flushPromises()
+    expect(novel.volumes.map(volume => volume.title)).toEqual(['完整一', '完整二'])
+  })
+
+  it('单卷重写使用模型上限并在离开页面后保存结果', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 7777 } as never)
+    let release!: (value: never) => void
+    vi.mocked(callAI).mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    await button('AI 重写本卷').trigger('click')
+    expect(vi.mocked(callAI).mock.calls[0][0]).toEqual(expect.objectContaining({ taskName: '重写本卷', maxTokens: 7777 }))
+    wrapper.unmount()
+    wrapper = shallowMount(VolumeOutline, { global: { renderStubDefaultSlot: true } })
+    release({ content: JSON.stringify({ title: '重写后', summary: '新的概要' }), finishReason: 'stop' } as never)
+    await flushPromises()
+    expect(novel.volumes[0].title).toBe('重写后')
+    expect(volumeRewriteRuns.has(novel.id)).toBe(false)
+  })
+
+  it('停止单卷重写时保持原卷且不记失败', async () => {
+    const { novel, model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 7777 } as never)
+    const before = JSON.stringify(novel.volumes[0])
+    vi.mocked(callAI).mockImplementationOnce((opts: any) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason))
+    }))
+    await button('AI 重写本卷').trigger('click')
+    await flushPromises()
+    await button('停止重写').trigger('click')
+    await flushPromises()
+    expect(JSON.stringify(novel.volumes[0])).toBe(before)
+    expect(planningFailures.get(novel.id)).toBeUndefined()
+    expect(volumeRewriteRuns.has(novel.id)).toBe(false)
+  })
+
+  it('整体替换分卷后旧建议不计入状态', async () => {
+    const { novel } = setup()
+    chapterPlanSuggestions.set(novel.id, [{
+      id: 'old-suggestion',
+      volumeId: 'volume-0',
+      checked: true,
+      sourceVersion: 'old',
+      draft: {} as never,
+    }])
+    const replacement = novel.volumes.map((volume, index) => ({ ...volume, id: `replacement-${index}`, title: `替换${index}`, volumeIndex: index }))
+    planningFailures.set(novel.id, [{ kind: 'volumes', text: '失败', volumes: replacement }])
+    await (wrapper.vm as any).useFailedVolumes()
+    await flushPromises()
+    const states = wrapper.emitted('state-change') || []
+    const state = states[states.length - 1]?.[0] as { pendingSuggestionsCount: number }
+    expect(state.pendingSuggestionsCount).toBe(0)
+  })
+
+  it('章纲生成期间重新规划和重写本卷都不发请求', async () => {
+    const { model } = setup()
+    model.mockReturnValue({ id: 'test', modelName: 'test', maxTokens: 6000 } as never)
+    vi.mocked(callAI).mockImplementationOnce((opts: any) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason))
+    }))
+    await button('AI 生成本卷章纲').trigger('click')
+    await flushPromises()
+    await button('AI 重新规划全部').trigger('click')
+    await button('AI 重写本卷').trigger('click')
+    expect(callAI).toHaveBeenCalledTimes(1)
+    await button('停止并保留写好的').trigger('click')
+    await flushPromises()
   })
 })

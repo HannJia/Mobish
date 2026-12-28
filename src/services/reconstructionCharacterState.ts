@@ -1,7 +1,9 @@
-import type { Character, Novel } from '@/types/novel'
+import type { Chapter, Character, Novel } from '@/types/novel'
 import type { CandidateChange, CanonMutationRecord, CharacterStateChange, EvidenceRef, KnowledgeState } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
+import { findCharacterReference, matchesCharacterName, normalizeCharacterText as normalized } from './candidateReferences'
 import { withCurrentStoryEntities, sourceNovel } from './effectiveStory'
+import { characterProfileFields } from './characterCandidateMerge'
 import type { CharacterMemoryConfirmation, MemoryKnowledgeEdge, MemoryRelationshipState, PropositionCatalogEntry, StoryProposition } from '@/types/characterMemory'
 import { assertRelationshipDimension, characterMemoryEvidenceSignature, describeProposition, knowledgeResolutionSignature, propositionOf, propositionSignature, relationshipDimensionLabel, relationshipIdentity } from './characterMemoryIdentity'
 
@@ -9,7 +11,6 @@ export const knowledgeStateLabels: Record<KnowledgeState, string> = {
   knows: '已知', suspects: '怀疑', does_not_know: '明确不知情', false_belief: '错误信念',
 }
 const clean = (value: unknown) => typeof value === 'string' ? value.trim() : ''
-const normalized = (value: string) => value.normalize('NFKC').replace(/\s+/g, '').toLocaleLowerCase()
 
 type CharacterStateProjectionCache = {
   source: Novel
@@ -50,15 +51,10 @@ function chapterSourceVersion(cache: CharacterStateProjectionCache, chapter: Nov
 }
 
 function resolveCharacter(novel: Novel, id: unknown, name: unknown): Character {
-  const matches = clean(id)
-    ? novel.characters.filter(character => character.id === clean(id))
-    : novel.characters.filter(character => [character.name, ...(character.aliases || [])]
-      .some(alias => normalized(alias) === normalized(clean(name))))
-  if (matches.length !== 1) throw new Error('角色引用不存在或存在同名歧义，请先确认角色，再重新提取候选')
-  if (clean(name) && ![matches[0].name, ...(matches[0].aliases || [])].some(alias => normalized(alias) === normalized(clean(name)))) {
-    throw new Error('角色 ID 与名称不一致，请重新提取候选')
-  }
-  return matches[0]
+  const character = findCharacterReference(novel, id, name)
+  if (!character) throw new Error('角色引用不存在或存在同名歧义，请先确认角色，再重新提取候选')
+  if (clean(name) && !matchesCharacterName(character, clean(name))) throw new Error('角色 ID 与名称不一致，请重新提取候选')
+  return character
 }
 
 function characterStateEvidenceIssueWithCache(cache: CharacterStateProjectionCache, record: CanonMutationRecord): string | undefined {
@@ -271,12 +267,14 @@ export function createCharacterStateChange(novel: Novel, candidate: CandidateCha
     if (!fact || !Object.prototype.hasOwnProperty.call(knowledgeStateLabels, state)) throw new Error('知情候选缺少命题或有效的知情状态')
     if (state === 'false_belief' && !belief) throw new Error('错误信念必须说明角色实际相信什么')
     const factId = 'proposition:' + candidate.id
-    const subjectId = clean(value.subjectId), objectId = clean(value.objectId), scope = clean(value.scope)
+    // 先按全书区分错号和未出场的角色，后者仍要核对章节。
+    const subjectId = findCharacterReference(novel, value.subjectId)?.id
+    const objectId = findCharacterReference(novel, value.objectId)?.id, scope = clean(value.scope)
     for (const ref of [subjectId, objectId].filter(Boolean)) {
       const entity = resolveCharacter(withCurrentStoryEntities(novel, chapter.chapterIndex + 1), ref, undefined)
       if (entity.firstAppearChapter > chapter.chapterIndex) throw new Error('命题主体/对象在来源章节尚未出现')
     }
-    const proposition: StoryProposition = { version: 1, id: factId, text: fact, subjectId: subjectId || undefined, objectId: objectId || undefined,
+    const proposition: StoryProposition = { version: 1, id: factId, text: fact, subjectId, objectId,
       scope: scope || '范围未确认；本条独立保留', identityStatus: subjectId && scope ? 'explicit' : 'unresolved' }
     const after: MemoryKnowledgeEdge = { id, characterId: character.id, factId, fact, state, proposition, stateIdentityId: factId,
       belief: state === 'false_belief' ? belief : undefined, learnedFrom: clean(value.learnedFrom) || undefined,
@@ -433,4 +431,18 @@ export function formatCharacterAnalysisReferences(novel: Novel, beforeChapterInd
   novel = withCurrentStoryEntities(novel, beforeChapterIndex)
   return (novel.characters || []).map(character => 'ID(' + character.id + ') ' + character.name
     + (character.aliases?.length ? '；别名：' + character.aliases.join('、') : '')).join('\n')
+}
+
+export function formatCharacterAnalysisProfiles(novel: Novel, chapter: Chapter): string {
+  const { characters } = withCurrentStoryEntities(novel, chapter.chapterIndex + 1)
+  const brief = (text?: string) => (text || '').trim().replace(/\s+/g, ' ').slice(0, 120)
+  return characters.filter(character => [character.name, ...character.aliases || []].some(name => name && chapter.content.includes(name)))
+    .map(character => {
+      const parts = [brief(character.name)]
+      for (const [key, label] of characterProfileFields) {
+        const text = brief(character[key])
+        if (text) parts.push(label + '：' + text)
+      }
+      return parts.join('；')
+    }).join('\n')
 }

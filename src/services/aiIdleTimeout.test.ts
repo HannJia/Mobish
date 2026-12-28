@@ -56,7 +56,8 @@ describe('AI idle timeout', () => {
   it('keeps a reasoning model alive while it streams reasoning text before the reply', async () => {
     vi.useFakeTimers()
     const emit = mockStream()
-    const pending = callAI(options)
+    const onThinking = vi.fn()
+    const pending = callAI({ ...options, onThinking })
     for (let index = 0; index < 4; index++) {
       await vi.advanceTimersByTimeAsync(50_000)
       emit('{"choices":[{"delta":{"reasoning_content":"想"}}]}')
@@ -66,6 +67,7 @@ describe('AI idle timeout', () => {
     emit('{"choices":[{"delta":{},"finish_reason":"stop"}]}')
     emit('[DONE]')
     await expect(pending).resolves.toMatchObject({ content: '正文', finishReason: 'stop' })
+    expect(onThinking).toHaveBeenCalledTimes(4)
   })
 
   it('still times out when reasoning events carry no text', async () => {

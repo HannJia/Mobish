@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertStructuredOutputComplete, safeAiErrorMessage, safeAiUsage, structuredOutputDiagnostic } from './aiDiagnostics'
+import { assertStructuredOutputComplete, incompleteOutputReason, safeAiErrorMessage, safeAiUsage, structuredOutputDiagnostic } from './aiDiagnostics'
 
 describe('safe structured AI diagnostics', () => {
   it('distinguishes truncation from an empty successful response without exposing payloads', () => {
@@ -34,6 +34,16 @@ describe('safe structured AI diagnostics', () => {
     const usage = { completion_tokens: 6012, completion_tokens_details: { reasoning_tokens: 6012 } }
     expect(structuredOutputDiagnostic({ content, finishReason: 'length', usage })).toContain(
       '思考过程用光了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。')
+  })
+
+  it('explains incomplete output reasons', () => {
+    expect(incompleteOutputReason({ content: '', finishReason: 'length', usage: {
+      completion_tokens_details: { reasoning_tokens: 10 },
+    } })).toBe('思考过程用光了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。')
+    expect(incompleteOutputReason({ content: '{}', finishReason: 'length' })).toBe('内容写到一半就到了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。')
+    expect(incompleteOutputReason({ content: '{}', finishReason: 'unknown' })).toBe('模型提前结束了输出（结束原因：未知）。请重试，或换一个模型。')
+    expect(incompleteOutputReason({ content: '{}', finishReason: 'stop' })).toBe('')
+    expect(() => assertStructuredOutputComplete({ content: '{}', finishReason: 'length' }, '任务')).toThrow('内容写到一半就到了输出上限。')
   })
 
   it.each([undefined, 0])('omits the reasoning hint on truncation without positive reasoning usage (%s)', reasoningTokens => {

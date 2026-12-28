@@ -1,14 +1,20 @@
 // 在当前正文中定位审校发现与候选的原文范围，供稿纸标记和页边批注使用。
-// 规则：版本不一致的记录不显示为当前批注；先用记录的偏移（引文必须逐字相同），
-// 偏移无效时在正文中找引文，多处出现时取离记录偏移最近的唯一一处，仍无法确定则不锚定。
+// 只有显示标记时才按距离选最近的一处，修改时必须能确定原句。
 import type { CandidateChange, ReviewFinding } from '@/types/reconstruction'
 import type { ChapterRevision } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import type { StyleHit } from '@/services/styleCheck'
 import type { EditorMark } from '../editor/PlainTextEditor.vue'
-import { plainFindingTitle } from '@/services/reconstructionFindings'
+import { createQuoteLocator, findingTitle, locateFindingQuotes, type QuoteHit } from '@/services/reconstructionFindings'
 
 export interface Anchor { start: number; end: number }
+
+function nearest(hits: QuoteHit[], start?: number) {
+  if (hits.length < 2 || !Number.isSafeInteger(start)) return hits
+  const distances = hits.map(hit => Math.abs(hit.start - start!))
+  const best = Math.min(...distances)
+  return hits.filter((_, index) => distances[index] === best)
+}
 
 export function locateQuote(content: string, quote: string | undefined, start?: number, end?: number): Anchor | null {
   const validRange = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start! >= 0 && end! >= start! && end! <= content.length
@@ -16,60 +22,85 @@ export function locateQuote(content: string, quote: string | undefined, start?: 
     return quote || end! > start! ? { start: start!, end: end! } : null
   }
   if (!quote) return null
-  const hits: number[] = []
-  for (let i = content.indexOf(quote); i >= 0; i = content.indexOf(quote, i + 1)) hits.push(i)
-  if (!hits.length) return null
-  if (hits.length === 1) return { start: hits[0], end: hits[0] + quote.length }
-  if (!Number.isSafeInteger(start)) return null
-  const dist = hits.map(h => Math.abs(h - start!))
-  const best = Math.min(...dist)
-  if (dist.filter(d => d === best).length > 1) return null
-  const at = hits[dist.indexOf(best)]
-  return { start: at, end: at + quote.length }
+  const hits = createQuoteLocator(content)(quote)
+  const matches = hits.length > 1 && content.startsWith(quote, hits[0].start) ? nearest(hits, start) : hits
+  return matches.length === 1 ? { start: matches[0].start, end: matches[0].end } : null
 }
 
 export const SEVERITY_MARK: Record<ReviewFinding['severity'], string> = { blocker: 'mk-block', warning: 'mk-warn', suggestion: 'mk-hint' }
 
-export interface AnchoredFinding { finding: ReviewFinding; anchor: Anchor | null }
+export interface AnchoredFinding { finding: ReviewFinding; anchor: Anchor | null; anchors: Anchor[] }
+
+type Locations = ReturnType<typeof locateFindingQuotes>
+
+function anchorsOf(content: string, finding: ReviewFinding, { found, missing }: Locations, current: boolean): Anchor[] {
+  if (current && !found.length && !missing.length) {
+    const range = locateQuote(content, undefined, finding.startOffset, finding.endOffset)
+    return range ? [range] : []
+  }
+  return found.map(({ start, end }) => ({ start, end }))
+}
+
+function anchorRows(content: string, findings: ReviewFinding[], current: boolean): AnchoredFinding[] {
+  const locate = createQuoteLocator(content)
+  return findings.map(finding => {
+    const locations = locateFindingQuotes(content, finding, quote => {
+      const hits = locate(quote)
+      const evidence = finding.evidence.find(item => item.sourceType === 'chapter' && item.sourceId === finding.chapterId && item.quote === quote)
+      return nearest(hits, evidence?.startOffset ?? finding.startOffset)
+    })
+    const anchors = anchorsOf(content, finding, locations, current)
+    return { finding, anchor: anchors[0] ?? null, anchors }
+  }).sort((a, b) => (a.anchor?.start ?? Infinity) - (b.anchor?.start ?? Infinity))
+}
 
 /** 当前正文版本下的发现（含已处理的，用于显示 mk-ok / mk-off），按原文位置排序；未能锚定的排在最后。 */
 export function anchorFindings(content: string, findings: ReviewFinding[]): AnchoredFinding[] {
   const version = buildAnalysisSourceVersionId(content)
-  return findings
-    .filter(f => f.status !== 'stale' && f.sourceVersionId === version)
-    .map(finding => ({ finding, anchor: locateQuote(content, finding.quotedText || finding.evidence.find(item => item.sourceType === 'chapter'
-      && item.sourceId === finding.chapterId && (!item.sourceVersionId || item.sourceVersionId === version))?.quote, finding.startOffset, finding.endOffset) }))
-    .sort((a, b) => (a.anchor?.start ?? Infinity) - (b.anchor?.start ?? Infinity))
+  return anchorRows(content, findings.filter(f => f.status !== 'stale' && f.sourceVersionId === version), true)
 }
 
-/**
- * 正文或依据改动后，上一轮审校中仍待处理的问题。记录本身不变（仍属旧版本，不能直接标记处理），
- * 只按引文在新正文中重新定位：引文仍逐字存在说明该段未被改动，可继续定位与生成修改候选；
- * 引文已找不到（或无法唯一确定）则视为所在段落已改，anchor 为 null，只在案头列为“待重审”。
- */
+/** 旧批注只按引文重新定位，不能单凭之前的偏移定位。 */
 export function relocateFindings(content: string, findings: ReviewFinding[]): AnchoredFinding[] {
-  return findings
-    .filter(f => f.status === 'open' || f.status === 'deferred')
-    .map(finding => {
-      const quote = finding.quotedText || finding.evidence.find(item => item.sourceType === 'chapter'
-        && item.sourceId === finding.chapterId && item.quote)?.quote
-      return { finding, anchor: quote ? locateQuote(content, quote, finding.startOffset, finding.endOffset) : null }
-    })
-    .sort((a, b) => (a.anchor?.start ?? Infinity) - (b.anchor?.start ?? Infinity))
+  return anchorRows(content, findings.filter(f => f.status === 'open' || f.status === 'deferred'), false)
+}
+
+/** 能据此改正文的位置：当前批注按记录定位；旧批注要求引文在正文里只出现一次。 */
+export function fixableFindingRanges(content: string, findings: ReviewFinding[], isCurrent: (finding: ReviewFinding) => boolean,
+  locations?: Map<string, Locations>): Map<string, Anchor[]> {
+  const ranges = new Map<string, Anchor[]>()
+  const locate = createQuoteLocator(content)
+  const version = buildAnalysisSourceVersionId(content)
+  for (const finding of findings) {
+    const current = isCurrent(finding)
+    const target = current ? finding : { ...finding, startOffset: undefined,
+      evidence: finding.evidence.map(item => ({ ...item, startOffset: undefined })) }
+    const result = locateFindingQuotes(content, target, locate)
+    locations?.set(finding.id, result)
+    if (current ? finding.status === 'stale' || finding.sourceVersionId !== version
+      : finding.status !== 'open' && finding.status !== 'deferred') continue
+    const anchors = anchorsOf(content, finding, result, current)
+    if (anchors.length) ranges.set(finding.id, anchors)
+  }
+  return ranges
+}
+
+export function fixableFindingAnchors(content: string, findings: ReviewFinding[], isCurrent: (finding: ReviewFinding) => boolean): Map<string, Anchor> {
+  return new Map([...fixableFindingRanges(content, findings, isCurrent)].map(([id, ranges]) => [id, ranges[0]]))
 }
 
 /** 旧版本批注的稿面标记：统一淡色，提示“待重审”。 */
 export function staleFindingMarks(items: AnchoredFinding[]): EditorMark[] {
-  return items.flatMap(({ finding: f, anchor }) => anchor
-    ? [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: 'mk-stale', title: plainFindingTitle(f.title) + ' · 正文已改，待重审' }]
-    : [])
+  return items.flatMap(({ finding, anchors }) => anchors.map(anchor => ({
+    id: 'f:' + finding.id, ...anchor, cls: 'mk-stale', title: findingTitle(finding) + ' · 正文已改，待重审',
+  })))
 }
 
 export function findingMarks(items: AnchoredFinding[]): EditorMark[] {
-  return items.flatMap(({ finding: f, anchor }) => {
-    if (!anchor) return []
+  return items.flatMap(({ finding: f, anchors }) => {
     const done = f.status === 'accepted' ? 'mk-ok' : f.status === 'rejected' || f.status === 'intentional' ? 'mk-off' : ''
-    return [{ id: 'f:' + f.id, start: anchor.start, end: anchor.end, cls: done || (f.type === 'foreshadowing' ? 'mk-fs' : SEVERITY_MARK[f.severity]), title: plainFindingTitle(f.title) }]
+    const cls = done || (f.type === 'foreshadowing' ? 'mk-fs' : SEVERITY_MARK[f.severity])
+    return anchors.map(anchor => ({ id: 'f:' + f.id, ...anchor, cls, title: findingTitle(f) }))
   })
 }
 

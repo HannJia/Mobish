@@ -8,6 +8,9 @@ import { loadReconstructionWorkspace, saveReconstructionWorkspace, type Reconstr
 import { useNovelStore } from './novel'
 import { characterStateFixture } from '@/test/characterStateFixture'
 import type { StoryAggregate } from '@/services/storyAggregate'
+import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
+import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { projectDataPanelReferences, recordDataPanelReference } from '@/services/dataPanelReference'
 import * as review from '@/services/chapterReviewInvalidation'
 import * as ai from '@/services/ai'
 import type { ModelConfig } from './config'
@@ -105,6 +108,38 @@ describe('flushing reconstruction workspaces', () => {
     })
     return novel
   }
+
+  it('只有数据可沿用时保存一次，保留本章审校和完成状态以及后章定稿', async () => {
+    const store = useReconstructionWorkspaceStore()
+    const novel = mockOutlineNovel()
+    const [chapter, next] = novel.chapters
+    chapter.content = '鲛脂单价十二。'
+    novel.dataPanels = [{ id: 'resin', category: '资源', name: '鲛脂', relatedKeywords: [], createdAt: now, updatedAt: now,
+      fields: [{ id: 'price', name: '单价', value: '12', unit: '', note: '', type: 'number' }] }]
+    recordDataPanelReference(novel.dataPanels[0], undefined, { kind: 'chapter', novelId: novel.id,
+      chapterId: chapter.id, chapterIndex: 0, sourceVersionId: buildAnalysisSourceVersionId(chapter.content),
+      referenceVersion: 'resin', quote: chapter.content }, now, 'revision')
+    chapter.content += '天亮了。'
+    next.content = '他又去买鲛脂。'
+    const input = buildChapterReviewInput(novel, chapter)
+    await store.commitChapterReview(novel.id, buildChapterReviewSubmission(input, '总体判断：可通过\n必改数量：0', {
+      signature: input.signature, status: 'complete', globalStatus: 'not-needed', completedChunks: 1, totalChunks: 1,
+      coveredCharacters: chapter.content.length, totalCharacters: chapter.content.length,
+    }, [], [], now))
+    chapter.status = 'completed'
+    next.status = 'finalized'
+    save.mockClear()
+    expect(await store.carryConfirmedStoryChanges(novel.id, chapter.id)).toBe(0)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(projectDataPanelReferences(novel, 1).items[0].fields[0].value).toBe('12')
+    expect(next.status).toBe('finalized')
+    expect(chapter.status).toBe('completed')
+    const current = buildChapterReviewInput(novel, chapter)
+    expect(chapter.contentReviewSignature).toBe(current.signature)
+    expect(store.getLatestChapterReview(novel.id, chapter.id)!.sourceVersionId).toBe(current.sourceVersionId)
+    expect(await store.carryConfirmedStoryChanges(novel.id, chapter.id)).toBe(0)
+    expect(save).toHaveBeenCalledTimes(1)
+  })
 
   const outlineModel = { maxTokens: 4096 } as ModelConfig
   const outlineResponse = (title: string) => ({

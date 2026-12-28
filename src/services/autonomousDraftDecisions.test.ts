@@ -7,6 +7,7 @@ import { createAiRun } from './reconstructionAiRun'
 import { buildChapterReviewSourceVersion, buildReviewContextVersion } from './reconstructionReviewVersion'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { decideAutonomousDraft } from './autonomousDraftDecisions'
+import { withStoryReviewInvalidation } from './chapterReviewInvalidation'
 import { countNovelWords } from '@/utils/format'
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -46,13 +47,14 @@ describe('author decisions on autonomous drafts', () => {
     const { aggregate, draft, chapter } = fixture()
     const later = aggregate.novel.chapters[1]
     later.status = 'finalized'; later.contentReviewSignature = 'previous-review'
-    const accepted = decideAutonomousDraft(aggregate, 'run', copy(draft), 'accept', undefined, [], now)
+    const accepted = withStoryReviewInvalidation(aggregate, [], () =>
+      decideAutonomousDraft(aggregate, 'run', copy(draft), 'accept', undefined, [], now)).value
     expect(chapter.content).toBe(draft.content)
     expect(accepted.status).toBe('accepted')
     expect(JSON.parse(chapter.versions!.slice(-1)[0].snapshot).content).toBe('')
     expect(aggregate.workspace.canonMutations).toEqual([])
     expect(chapter.status).toBe('writing')
-    expect(later.status).toBe('writing'); expect(later.contentReviewSignature).toBe('')
+    expect(later.status).toBe('finalized'); expect(later.contentReviewSignature).toBe('')
     expect(aggregate.workspace.impactReports).toHaveLength(1)
     expect(aggregate.workspace.impactReports![0]).toMatchObject({ reviewPolicy: 'changed-inputs',
       changes: [{ target: { kind: 'chapter', id: chapter.id }, action: 'update', fields: ['content'] }] })
@@ -65,9 +67,9 @@ describe('author decisions on autonomous drafts', () => {
     later.status = 'finalized'; later.contentReviewSignature = 'later-old'
     draft.chapterId = chapter.id; draft.chapterIndex = chapter.chapterIndex; draft.baseContent = chapter.content
     draft.contextVersion = buildReviewContextVersion(aggregate.novel, { ...chapter, content: draft.content })
-    decideAutonomousDraft(aggregate, 'run', copy(draft), 'accept', undefined, [], now)
+    withStoryReviewInvalidation(aggregate, [], () => decideAutonomousDraft(aggregate, 'run', copy(draft), 'accept', undefined, [], now))
     expect(earlier.status).toBe('reviewed'); expect(earlier.contentReviewSignature).toBe('earlier-current')
-    expect(later.status).toBe('writing'); expect(later.contentReviewSignature).toBe('')
+    expect(later.status).toBe('finalized'); expect(later.contentReviewSignature).toBe('')
     expect(aggregate.workspace.impactReports![0].reviewChapterIds).not.toContain(earlier.id)
   })
   it('preserves the existing manuscript review and history when the accepted draft has identical text', () => {

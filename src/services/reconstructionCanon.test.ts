@@ -7,6 +7,9 @@ import { createStoryClock } from './storyTime'
 import { appendEntityRevision, captureEntityRevision, projectCanonicalEntities } from './entityProvenance'
 import { acceptCandidateChange } from './reconstructionReview'
 import { buildEditedCandidateValue } from './candidateEditing'
+import { findCandidateCharacter, mergeKeptCharacterFields, planCharacterFields } from './characterCandidateMerge'
+import { formatCharacterAnalysisProfiles } from './reconstructionCharacterState'
+import { buildChapterAnalysisPrompt } from './prompts'
 
 const now = '2026-10-26T00:00:00.000Z'
 
@@ -80,6 +83,60 @@ describe('reconstruction Canon mutation', () => {
     novel.characters[0].identity = '保留身份'
     applyCandidateChangeToCanon(novel, makeCandidate(novel, { kind: 'character', name: '林澈', identity: '' }, 'fact', { id: 'incomplete' }), now)
     expect(novel.characters[0].identity).toBe('保留身份')
+  })
+
+  it('直接采纳补空、更新身份和实力，保留原有性格和描述及其来源', () => {
+    const novel = makeNovel()
+    applyCandidateChangeToCanon(novel, makeCandidate(novel, { kind: 'character', name: '林澈',
+      identity: '学徒', powerLevel: '一层', personality: '谨慎', description: '左耳听不见，怕水。' }), now)
+    const candidate = makeCandidate(novel, { kind: 'character', name: '林 澈', identity: '守卫', powerLevel: '二层',
+      personality: '果断', description: '取走徽章', faction: '城卫' }, 'fact', { id: 'guard' })
+    const person = novel.characters[0]
+    expect(findCandidateCharacter(novel, candidate)).toBe(person)
+    expect(planCharacterFields(person, candidate.proposedValue)).toEqual([
+      { key: 'identity', label: '身份', before: '学徒', after: '守卫', action: 'replace' },
+      { key: 'personality', label: '性格', before: '谨慎', after: '果断', action: 'keep' },
+      { key: 'powerLevel', label: '实力', before: '一层', after: '二层', action: 'replace' },
+      { key: 'faction', label: '阵营', before: '', after: '城卫', action: 'fill' },
+      { key: 'description', label: '描述', before: '左耳听不见，怕水。', after: '取走徽章', action: 'keep' },
+    ])
+    const { record } = applyCandidateChangeToCanon(novel, candidate, now)
+    expect(person).toMatchObject({ identity: '守卫', powerLevel: '二层', faction: '城卫', personality: '谨慎', description: '左耳听不见，怕水。' })
+    expect(record.entityChanges![0].changes.map(change => change.field)).toEqual(['identity', 'powerLevel', 'faction'])
+    expect(planCharacterFields(person, '{"identity":"守卫","description":""}')).toEqual([])
+  })
+
+  it('空描述直接填，修改后确认可接写且不重复已有文字', () => {
+    const novel = makeNovel()
+    const base = { kind: 'character', name: '林澈' }
+    applyCandidateChangeToCanon(novel, makeCandidate(novel, base), now)
+    applyCandidateChangeToCanon(novel, makeCandidate(novel, { ...base, description: '怕水', personality: '谨慎。' }, 'fact', { id: 'fill' }), now)
+    const person = novel.characters[0]
+    expect(person.description).toBe('怕水')
+    const proposal = { ...makeCandidate(novel, { ...base, description: '不会游泳', personality: '寡言' }, 'fact', { id: 'add' }),
+      status: 'proposed' as const }
+    expect(JSON.parse(mergeKeptCharacterFields(person, proposal.proposedValue, 'keep'))).toEqual({ ...base, description: '怕水', personality: '谨慎。' })
+    const edited = mergeKeptCharacterFields(person, proposal.proposedValue, 'append')
+    applyCandidateChangeToCanon(novel, acceptCandidateChange(proposal, now, edited), now)
+    expect(person).toMatchObject({ description: '怕水。不会游泳', personality: '谨慎。寡言' })
+    expect(mergeKeptCharacterFields(person, proposal.proposedValue, 'append')).toBe(edited)
+  })
+
+  it('提取时列出正文点到名字或别名的人物资料，只用截至本章的内容', () => {
+    const chapter = makeChapter('early', 0, '阿澈和苏禾过桥。')
+    const novel = makeNovelWithChapters([chapter, makeChapter('late', 1, '林澈升为统领。')])
+    const add = (name: string, fields: object, id: string, chapterId = chapter.id) =>
+      applyCandidateChangeToCanon(novel, makeCandidate(novel, { kind: 'character', name, ...fields }, 'fact', { id, chapterId }), now)
+    add('林澈', { aliases: ['阿澈'], identity: '守卫', personality: '谨慎', powerLevel: '二层', faction: '城卫', description: '怕水\n左耳失聪' }, 'guard')
+    add('苏禾', { description: '甲'.repeat(120) + '乙' }, 'su')
+    add('白河', { identity: '船夫' }, 'bai')
+    add('林澈', { identity: '统领' }, 'chief', 'late')
+    const profiles = formatCharacterAnalysisProfiles(novel, chapter)
+    expect(profiles.split('\n')).toEqual(['林澈；身份：守卫；性格：谨慎；实力：二层；阵营：城卫；描述：怕水 左耳失聪', '苏禾；描述：' + '甲'.repeat(120)])
+    const prompt = buildChapterAnalysisPrompt(chapter.content, '', '', '', '', '', profiles)[1].content
+    expect(prompt).toContain('【已登记的角色资料】\n' + profiles)
+    expect(prompt).not.toContain('统领')
+    expect(prompt).not.toContain('白河')
   })
 
   it('applies event status and empty editable values when confirming an existing event', () => {

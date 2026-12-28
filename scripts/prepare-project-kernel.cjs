@@ -13,7 +13,7 @@ const validationModules = [
   'chapterReviewCoverage', 'chapterReviewAcceptance', 'contentReview', 'storyArcValidation', 'inspirationSessions',
   'reconstructionBackupValidation', 'selectionRevision', 'selectionRevisionMetadata', 'projectBackupValidation',
   'entityProvenanceValidation', 'entityProvenanceTypes', 'storyTimeTypes', 'knowledgeSummaryCoverage', 'storyMemory',
-  'storyImpactValidation', 'reconstructionCandidates', 'creationDraft', 'characterMemoryIdentity',
+  'storyImpactValidation', 'candidateReferences', 'reconstructionCandidates', 'creationDraft', 'characterMemoryIdentity',
   'characterMemoryValidation', 'characterFields', 'planningRecovery', 'planningRecoveryValidation', 'editorRecoveryValidation',
   'creationEntryInput', 'storyContract', 'aiJson', 'volumeStages', 'volumeParsing',
 ]

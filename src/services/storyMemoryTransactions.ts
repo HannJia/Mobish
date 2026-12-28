@@ -6,6 +6,7 @@ import { assertStoryMemoryRecord, createStoryMemoryBinding, resolveStoryMemorySo
 import { validateReconstructionAiRun } from './reconstructionBackupValidation'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './storyImpactTransactions'
+import { retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
 
 export interface SaveStoryMemoryInput {
   id: string
@@ -57,6 +58,7 @@ export function confirmStoryMemory(aggregate: StoryAggregate, input: SaveStoryMe
     id: input.id, novelId: aggregate.novel.id, title: input.title, scope: input.scope, summary: input.summary, source, history,
   }))
   assertStoryMemoryRecord(result, aggregate.novel.id)
+  retainFinalizedChapterStatuses(aggregate.novel)
   aggregate.workspace.storyMemories = previous ? records.map(record => record.id === result.id ? result : record) : [...records, result]
   if (task) { task.status = 'completed'; task.memoryTask!.stage = 'committed'; task.memoryTask!.updatedAt = now; task.updatedAt = now }
   const changedIds = new Set(aggregate.novel.chapters.filter(chapter => inputs.has(chapter.id)

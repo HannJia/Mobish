@@ -136,9 +136,37 @@ describe('reconstruction creation protocol', () => {
     expect(synced.chapterPlans[0]).toMatchObject({ number: 1, title: '第一章', requiredEvents: ['得到线索'] })
   })
 
+  it('区分一句话和简介，作品设定没有承诺时用大纲里的读者承诺', () => {
+    const novel = makeNovel()
+    novel.settings.coreConflict.mainConflict = ''
+    novel.settings.payoff.patterns = []
+    const outline = '书名：夜渡\n一句话概括：死人归来作证。\n简介：停航十年。\n核心冲突：证人已死。\n读者承诺：谜底揭晓。'
+    expect(buildPlotSkeletonFromOutline(novel, outline, now)).toMatchObject({
+      title: '夜渡', premise: '停航十年。', logline: '死人归来作证。', promise: '谜底揭晓。',
+    })
+  })
+
+  it('超过十二章取分卷节点，卷说明为空时用该卷第一章的目标', () => {
+    const chapters = Array.from({ length: 12 }, (_, i) => '第' + (i + 1) + '章 查证：线索' + i)
+    const outline = ['第一卷 河岸', '调查事故。', ...chapters, '第二卷 决战', '第一章 对质：交出船票。'].join('\n')
+    expect(buildPlotSkeletonFromOutline(makeNovel(), outline, now).beats).toMatchObject([
+      { title: '河岸', kind: 'opening', description: '调查事故。' },
+      { title: '决战', kind: 'climax', description: '交出船票。' },
+    ])
+  })
+
+  it('纯文本只取第一句作一句话主线', () => {
+    const text = '陈江收到一张旧船票。' + '十年前的事。'.repeat(300)
+    expect(buildPlotSkeletonFromOutline(makeNovel(), text, now)).toMatchObject({
+      premise: text.slice(0, 1500), logline: '陈江收到一张旧船票。',
+    })
+    expect(buildPlotSkeletonFromOutline(makeNovel(), '雾'.repeat(200), now).logline).toHaveLength(120)
+  })
+
   it('preserves multiline outline sections and handles punctuation in headings', () => {
     const skeleton = buildPlotSkeletonFromOutline(makeNovel(), '## 小说简介\n第一段。\n第二段。\n## 开局[调查]\n先询问守卫。\n再发现证据。\n## 结局方向\n公开真相。\n承担代价。', now)
     expect(skeleton.premise).toBe('第一段。\n第二段。')
+    expect(skeleton.logline).toBe('第一段。\n第二段。')
     expect(skeleton.ending).toBe('公开真相。\n承担代价。')
     expect(skeleton.beats.find(beat => beat.title === '开局[调查]')?.description).toContain('再发现证据')
   })

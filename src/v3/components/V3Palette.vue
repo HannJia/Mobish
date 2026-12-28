@@ -60,6 +60,7 @@ const all = computed<Item[]>(() => {
       { key: 'b-data', group: '当前作品', icon: 'grid', label: '数据面板', hint: t, run: go(`/data/${b.id}`) },
       { key: 'b-insp', group: '当前作品', icon: 'bulb', label: '灵感记录', hint: t, run: go(`/inspiration/${b.id}`) },
       { key: 'b-chapters', group: '当前作品', icon: 'file', label: '章节管理', hint: t, run: go(`/chapters/${b.id}`) },
+      { key: 'b-export', group: '当前作品', icon: 'file', label: '导出作品', hint: 'TXT、Word、PDF、EPUB', run: go(`/chapters/${b.id}`) },
     )
     for (const c of [...b.chapters].sort((x, y) => x.chapterIndex - y.chapterIndex)) {
       list.push({ key: 'c-' + c.id, group: '章节', icon: 'file', label: `第${c.chapterIndex + 1}章 ${chapterTitleForDisplay(c.title, c.chapterIndex, '未命名')}`, hint: `${c.wordCount} 字`, run: go(areaPath('write', b.id, c.id)) })

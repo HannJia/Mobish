@@ -1,5 +1,15 @@
 <template>
-  <details v-if="pairs.length" class="paper-panel chapter-continuity">
+  <section v-if="chapterId && pair" class="chapter-link">
+    <div class="chapter-link-head"><strong>和上一章的衔接</strong>
+      <button type="button" class="m-btn ghost sm" :disabled="!model || busy || disabled" :title="model ? undefined : '先在设置里选好审校模型'" :aria-busy="busy" @click="run">
+        {{ busy ? '核对中…' : checked || findings.length ? '重新检查' : '检查衔接' }}</button></div>
+    <p v-if="error" class="chapter-link-error" role="alert">{{ error }}</p>
+    <p v-else-if="openFindings.length" role="status">查出 {{ openFindings.length }} 处对不上，列在下面的批注里。<button type="button" class="m-link" @click="emit('show', openFindings[0])">去看</button></p>
+    <p v-else-if="findings.length" role="status">查出的 {{ findings.length }} 处都处理过了。</p>
+    <p v-else-if="checked" role="status">没有发现对不上的地方。</p>
+    <p v-else>拿第 {{ pair.before.chapterIndex + 1 }} 章结尾和本章开头对一遍，全章审校不看这个。</p>
+  </section>
+  <details v-else-if="!chapterId && pairs.length" class="paper-panel chapter-continuity">
     <summary>章与章衔接审校</summary>
     <div class="pair-tools">
       <label>相邻章节
@@ -12,7 +22,7 @@
       <button type="button" class="m-btn sm" :disabled="!model || busy || !pair" @click="run">{{ busy ? '核对中…' : '检查章尾和章首' }}</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-else-if="reviewedVersion === pairVersion && !findings.length" role="status">本次读取的章尾和章首未发现可证实的衔接矛盾。</p>
+    <p v-else-if="checked && !findings.length" role="status">本次读取的章尾和章首未发现可证实的衔接矛盾。</p>
     <article v-for="finding in findings" :key="finding.id" class="continuity-finding">
       <h3>{{ plainFindingTitle(finding.title) }}</h3>
       <p>{{ stripEmphasis(finding.explanation) }}</p>
@@ -33,6 +43,14 @@
   </details>
 </template>
 
+<script lang="ts">
+import { reactive } from 'vue'
+/** 按两章的正文版本记，切标签、换章再回来仍能看到正在查和查过的结果；重启软件后不留。 */
+const running = reactive(new Set<string>())
+const reviewed = reactive(new Set<string>())
+const failures = reactive(new Map<string, string>())
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -41,28 +59,36 @@ import type { ReviewFinding } from '@/types/reconstruction'
 import { plainFindingTitle, stripEmphasis } from '@/services/reconstructionFindings'
 import type { ModelConfig } from '@/stores/config'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
-import { adjacentChapterPairs, adjacentSourcesCurrent, isAdjacentFinding, reviewAdjacentChapters } from '@/services/chapterContinuity'
+import { adjacentChapterPairs, adjacentSourcesCurrent, isAdjacentFinding, replaceAdjacentFindings } from '@/services/adjacentFindings'
+import { reviewAdjacentChapters } from '@/services/chapterContinuity'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { safeAiErrorMessage } from '@/services/aiDiagnostics'
 
-const props = defineProps<{ novel: Novel; model: ModelConfig | null }>()
+/** 传了 chapterId 就是写作台里的样子：只查这一章和上一章，查出来的问题由写作台的批注列表显示。 */
+const props = defineProps<{ novel: Novel; model: ModelConfig | null; chapterId?: string; disabled?: boolean; saveContent?: () => Promise<unknown> }>()
+const emit = defineEmits<{ show: [finding: ReviewFinding] }>()
 const workspace = useReconstructionWorkspaceStore()
 const pairs = computed(() => adjacentChapterPairs(props.novel))
 const selected = ref('')
-watch(pairs, rows => {
-  if (!rows.some(row => row.after.id === selected.value)) selected.value = rows[0]?.after.id || ''
+watch([pairs, () => props.chapterId], ([rows, chapterId]) => {
+  if (chapterId) selected.value = chapterId
+  else if (!rows.some(row => row.after.id === selected.value)) selected.value = rows[0]?.after.id || ''
 }, { immediate: true })
 const pair = computed(() => pairs.value.find(row => row.after.id === selected.value))
 const pairVersion = computed(() => pair.value && version(pair.value.before, pair.value.after))
 const findings = computed(() => workspace.getReviewFindings(props.novel.id).filter(finding => finding.chapterId === selected.value
   && isAdjacentFinding(finding) && finding.status !== 'stale' && adjacentSourcesCurrent(props.novel, finding)))
+const openFindings = computed(() => findings.value.filter(finding => finding.status === 'open' || finding.status === 'deferred'))
 const notes = ref<Record<string, string>>({})
-const reviewedVersion = ref('')
-const error = ref('')
-const busy = ref(false)
+const checked = computed(() => !!pairVersion.value && reviewed.has(pairVersion.value))
+const decisionError = ref('')
+const error = computed(() => decisionError.value || pairVersion.value && failures.get(pairVersion.value) || '')
+const starting = ref(false)
+const busy = computed(() => starting.value || !!pairVersion.value && running.has(pairVersion.value))
 const deciding = ref(false)
 let request: AbortController | undefined
-onBeforeUnmount(() => request?.abort())
+// 写作台里切个标签就会卸载，让它在后台查完；审校页离开就停。
+onBeforeUnmount(() => { if (!props.chapterId) request?.abort() })
 
 function chapterLabel(chapter: Chapter) {
   return `第 ${chapter.chapterIndex + 1} 章 ${chapter.title}`
@@ -73,16 +99,25 @@ function version(before: Chapter, after: Chapter) {
 }
 
 async function run() {
+  const chosen = selected.value
+  if (busy.value) return
+  decisionError.value = ''
+  starting.value = true
+  try { if (await props.saveContent?.() === false) throw new Error('正文尚未保存。') }
+  catch (cause) { if (pairVersion.value) failures.set(pairVersion.value, safeAiErrorMessage(cause)); return }
+  finally { starting.value = false }
+  // 保存时换了章，就不替作者去查另一章。
+  if (selected.value !== chosen) return
   const opened = pair.value
   const model = props.model
-  if (busy.value || !opened || !model) return
+  if (!opened || !model) return
   const novelId = props.novel.id
   const before = { ...opened.before }, after = { ...opened.after }
   const source = version(before, after)
   const controller = new AbortController()
   request = controller
-  busy.value = true
-  error.value = ''
+  failures.delete(source)
+  running.add(source)
   try {
     const result = await reviewAdjacentChapters(before, after, model, controller.signal)
     controller.signal.throwIfAborted()
@@ -90,23 +125,22 @@ async function run() {
       controller.signal.throwIfAborted()
       const current = adjacentChapterPairs(aggregate.novel).find(item => item.after.id === after.id)
       if (!current || version(current.before, current.after) !== source) throw new Error('两章正文或顺序已变化，请重新检查')
-      const saved = aggregate.workspace.reviewFindings
-      const ids = new Set(saved.map(finding => finding.id))
-      saved.push(...result.filter(finding => !ids.has(finding.id)))
+      const { workspace: stored } = aggregate
+      stored.reviewFindings = replaceAdjacentFindings(aggregate.novel, stored.reviewFindings, current.before, current.after, result)
     })
-    reviewedVersion.value = source
+    reviewed.add(source)
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = safeAiErrorMessage(cause, [model.apiKey])
+    if (!controller.signal.aborted) failures.set(source, safeAiErrorMessage(cause, [model.apiKey]))
   } finally {
     request = undefined
-    busy.value = false
+    running.delete(source)
   }
 }
 
 async function intentional(finding: ReviewFinding) {
   if (deciding.value) return
   deciding.value = true
-  error.value = ''
+  decisionError.value = ''
   try {
     const note = notes.value[finding.id]?.trim()
     await workspace.transactStory(props.novel.id, aggregate => {
@@ -116,7 +150,7 @@ async function intentional(finding: ReviewFinding) {
       saved.authorNote = note || undefined
     })
   } catch (cause) {
-    error.value = safeAiErrorMessage(cause)
+    decisionError.value = safeAiErrorMessage(cause)
   } finally {
     deciding.value = false
   }
@@ -124,6 +158,10 @@ async function intentional(finding: ReviewFinding) {
 </script>
 
 <style scoped>
+.chapter-link { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--paper); }
+.chapter-link-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.chapter-link p { margin: 2px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
+.chapter-link .chapter-link-error { color: var(--zhu); }
 .chapter-continuity { padding: 12px 16px; margin-block: 18px; }
 summary { cursor: pointer; font-weight: 650; }
 .pair-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; }

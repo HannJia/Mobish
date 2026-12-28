@@ -1,6 +1,7 @@
 import type { CandidateChange, EvidenceRef } from '@/types/reconstruction'
 import type { Chapter, Novel } from '@/types/novel'
 import { assertEventCausalityPayload } from './eventCausalityValidation'
+import { findCharacterReference } from './candidateReferences'
 
 export interface ChapterAnalysisCandidatePayload {
   events?: Array<Record<string, any>>
@@ -92,6 +93,24 @@ function makeCandidate(input: {
   }
 }
 
+const payloadMarker = ':payload:'
+
+function analysisCandidatePrefix(chapterId: string, sourceVersionId: string) {
+  return chapterId + ':analysis:' + sourceVersionId + ':'
+}
+
+export function withAnalysisPayloadId(candidate: CandidateChange): CandidateChange {
+  return { ...candidate, id: candidate.id + payloadMarker + buildAnalysisSourceVersionId(candidate.proposedValue) }
+}
+
+export function hasSavedChapterAnalysis(chapter: Chapter, candidates: readonly CandidateChange[]): boolean {
+  const version = buildAnalysisSourceVersionId(chapter.content)
+  const prefix = analysisCandidatePrefix(chapter.id, version)
+  const current = candidates.filter(item => item.sourceVersionId === version
+    && item.id.startsWith(prefix) && item.id.includes(payloadMarker, prefix.length))
+  return current.length > 0 && current.every(item => item.status !== 'stale')
+}
+
 export function buildChapterAnalysisCandidates(
   novel: Novel,
   chapter: Chapter,
@@ -104,7 +123,7 @@ export function buildChapterAnalysisCandidates(
   // 候选变化属于某一次正文分析。把正文版本放进 ID，避免同一章节改稿后
   // 新分析被旧候选的 ID 去重逻辑吞掉，也方便追踪候选来自哪一版正文。
   const candidateId = (kind: string, index: number | string) =>
-    chapter.id + ':analysis:' + sourceVersionId + ':' + kind + ':' + index
+    analysisCandidatePrefix(chapter.id, sourceVersionId) + kind + ':' + index
 
   for (const [index, event] of (payload.events || []).entries()) {
     const type = event.type === '伏笔' ? 'foreshadowing' : 'fact'
@@ -164,23 +183,27 @@ export function buildChapterAnalysisCandidates(
   }
 
   for (const knowledge of payload.knowledgeChanges || []) {
-    const proposedValue = JSON.stringify({ characterId: knowledge.characterId, characterName: knowledge.characterName,
-      factId: knowledge.factId, fact: knowledge.fact, subjectId: knowledge.subjectId, objectId: knowledge.objectId, scope: knowledge.scope,
+    const characterId = findCharacterReference(novel, knowledge.characterId, knowledge.characterName)?.id ?? knowledge.characterId
+    const proposedValue = JSON.stringify({ characterId, characterName: knowledge.characterName,
+      factId: knowledge.factId, fact: knowledge.fact, subjectId: findCharacterReference(novel, knowledge.subjectId)?.id,
+      objectId: findCharacterReference(novel, knowledge.objectId)?.id, scope: knowledge.scope,
       state: knowledge.state, belief: knowledge.belief, learnedFrom: knowledge.learnedFrom })
     candidates.push(makeCandidate({
       id: candidateId('knowledge', buildAnalysisSourceVersionId(proposedValue + String(knowledge.evidence || ''))), novel, chapter, sourceVersionId, type: 'knowledge',
-      targetId: knowledge.characterId,
+      targetId: characterId,
       proposedValue,
       evidenceQuote: knowledge.evidence,
     }))
   }
   for (const relation of payload.relationshipChanges || []) {
-    const proposedValue = JSON.stringify({ characterId: relation.characterId, characterName: relation.characterName,
-      targetCharacterId: relation.targetCharacterId, targetCharacterName: relation.targetCharacterName,
+    const characterId = findCharacterReference(novel, relation.characterId, relation.characterName)?.id ?? relation.characterId
+    const targetCharacterId = findCharacterReference(novel, relation.targetCharacterId, relation.targetCharacterName)?.id ?? relation.targetCharacterId
+    const proposedValue = JSON.stringify({ characterId, characterName: relation.characterName,
+      targetCharacterId, targetCharacterName: relation.targetCharacterName,
       relation: relation.relation, dimension: relation.dimension, description: relation.description })
     candidates.push(makeCandidate({
       id: candidateId('relationship', buildAnalysisSourceVersionId(proposedValue + String(relation.evidence || ''))), novel, chapter, sourceVersionId, type: 'relationship',
-      targetId: relation.characterId,
+      targetId: characterId,
       proposedValue,
       evidenceQuote: relation.evidence,
     }))

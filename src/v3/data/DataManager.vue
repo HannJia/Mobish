@@ -16,7 +16,7 @@
 
     <div v-if="referenceIssues.length" role="status" class="data-reference-warning">
       <strong>部分数据来源需要核对</strong>
-      <p>缺少有效来源的字段保留历史，但不会作为有效事实提供给 AI。核对原文后可编辑并确认当前值；时间规则重新锚定后只累计新的时间区间。</p>
+      <p>下面这些数据的依据对不上了，记录都还在，只是先不提供给 AI。改过正文的，把那一章重新完成一次，原句没动的会自动接上；其余的核对后点「编辑」再保存，就算重新确认。按故事时间推算的，确认后只累计新的天数。</p>
       <ul><li v-for="issue in referenceIssues" :key="issue">{{ issue }}</li></ul>
     </div>
 
@@ -32,6 +32,7 @@
       <div class="summary-card">
         <strong>{{ pendingChangeCount }}</strong>
         <span>待确认变更</span>
+        <button v-if="pendingChangeCount" type="button" class="m-link" @click="showAllPending">去处理</button>
       </div>
       <div class="summary-card">
         <strong>{{ automationRuleCount }}</strong>
@@ -52,7 +53,7 @@
         <button type="button" class="m-btn" :disabled="dataSaving" @click="reloadOriginTime">重新读取起点</button>
       </div>
       <p role="status">{{ originTime.known ? `已确认起点：故事日 ${originTime.endDay}` : '故事起点还没有确认。' }}</p>
-      <p>修改起点或替换章节时间会保留历史，并使依赖旧来源的相对时间待核对。</p>
+      <p>修改起点或替换章节时间会保留历史。结束日没变时，后面接着算的章照旧；变了，后面的章要重新核对。</p>
       <div class="story-clock-controls">
         <V3Select v-model:value="timeChapterId" class="clock-select" aria-label="要确认时间的章节" :options="timeChapterOptions" :disabled="dataSaving" placeholder="选择要确认的章节" />
         <button type="button" class="m-btn" :disabled="dataSaving || !timeChapterId" @click="reloadChapterTime">重新读取来源</button>
@@ -141,7 +142,7 @@
         <div v-else class="m-empty"><b>{{ dataPanels.length ? '没有符合条件的数据' : '还没有数据对象' }}</b><p>{{ dataPanels.length ? '换个关键词或分类试试。' : '用“新建数据”记录资源、装备、角色数值等会随剧情变化的内容。' }}</p></div>
       </section>
 
-      <aside class="timeline-section">
+      <aside ref="timelineSection" class="timeline-section">
         <section v-if="selectedItem" class="selected-data-detail">
           <div class="selected-data-title"><h3>{{ selectedItem.name }}</h3><span class="m-tag">{{ selectedItem.category }}</span><span v-if="characterName(selectedItem.characterId)" class="m-tag qing">绑定人物：{{ characterName(selectedItem.characterId) }}</span></div>
           <p v-if="selectedItem.relatedKeywords.length" class="selected-data-keywords">{{ selectedItem.relatedKeywords.join(' · ') }}</p>
@@ -160,8 +161,11 @@
           <V3Select v-model:value="historyStatus" aria-label="变更状态" :options="historyStatusOptions" />
           <V3Select v-model:value="historyField" aria-label="字段" :options="historyFieldOptions" />
         </div>
+        <p v-if="hiddenPendingCount" role="status" class="timeline-hidden">还有 {{ hiddenPendingCount }} 条待确认没有显示在这里。<button type="button" class="m-link" @click="showAllPending">全部显示</button></p>
         <div v-if="timelineChanges.length" class="change-timeline">
-          <div v-for="change in timelineChanges" :key="change.id" class="timeline-entry">
+          <template v-for="group in timelineGroups" :key="group.title">
+          <h4 v-if="pendingChanges.length" class="m-h">{{ group.title }}</h4>
+          <div v-for="change in group.changes" :key="change.id" class="timeline-entry">
             <div class="timeline-point"></div>
             <div>
               <div class="timeline-entry-header">
@@ -169,13 +173,15 @@
                 <span class="m-tag" :class="changeStatusTone(change.status)">{{ changeStatusLabel(change.status) }}</span>
               </div>
               <p>{{ change.oldValue }} → {{ change.newValue }}</p>
-              <small>{{ change.reason }}</small>
+              <small>{{ shortReason(change) }}<button v-if="change.reason.length > REASON_LIMIT" type="button" class="m-link" :aria-expanded="openReasons.has(change.id)" @click="toggleReason(change.id)">{{ openReasons.has(change.id) ? '收起' : '看全部依据' }}</button></small>
+              <small v-if="blockReasons.get(change.id)" :id="`block-${change.id}`" class="change-block">{{ blockReasons.get(change.id) }}</small>
               <div v-if="change.status === 'pending'" class="change-actions">
-                <button type="button" class="m-btn xs pri" :disabled="dataSaving" @click="confirmChange(change.id)">应用</button>
+                <button type="button" class="m-btn xs pri" :disabled="dataSaving || blockReasons.has(change.id)" :aria-describedby="blockReasons.has(change.id) ? `block-${change.id}` : undefined" @click="confirmChange(change.id)">应用</button>
                 <button type="button" class="m-btn xs" :disabled="dataSaving" @click="rejectChange(change.id)">忽略</button>
               </div>
             </div>
           </div>
+          </template>
         </div>
         <div v-else class="m-empty"><p>暂无变化记录</p></div>
       </aside>
@@ -224,7 +230,7 @@
 <script setup lang="ts">
 import { errorText } from '@/services/userFacingError'
 import BookPage from '@/v3/components/BookPage.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDialog, useMessage } from '@/v3/feedback'
 import V3Icon from '@/v3/components/V3Icon.vue'
@@ -238,6 +244,7 @@ import DataPanelFieldEditor from '@/components/data-panel/DataPanelFieldEditor.v
 import EquipmentFieldEditor from '@/components/data-panel/EquipmentFieldEditor.vue'
 import EquipmentSummary from '@/components/data-panel/EquipmentSummary.vue'
 import { equipmentStateOptions } from '@/services/dataPanelEquipment'
+import { dataPanelProposalBlock } from '@/services/dataPanelProposalMutations'
 import { projectDataPanelReferences } from '@/services/dataPanelReference'
 import {
   calculateDataPanelFieldValues,
@@ -365,10 +372,13 @@ const automationRuleCount = computed(() => dataPanels.value.reduce(
 ))
 const latestChapterIndex = computed(() => Math.max(-1, ...(novel.value?.chapters || []).map(chapter => chapter.chapterIndex)))
 const selectedItem = computed(() => dataPanels.value.find(item => item.id === selectedItemId.value))
-let initialDataSelection = false
+let initialDataSelection = ''
 watch(() => dataPanels.value.map(item => item.id), ids => {
-  if (!initialDataSelection && ids.length) { selectedItemId.value = ids[0]; initialDataSelection = true }
-  else if (selectedItemId.value && !ids.includes(selectedItemId.value)) selectedItemId.value = ids[0] || ''
+  // 有待确认时先看全部对象，免得只显示第一个对象的，其余的看不到。
+  if (initialDataSelection !== novelId.value && ids.length) {
+    selectedItemId.value = pendingChangeCount.value ? '' : ids[0]
+    initialDataSelection = novelId.value
+  } else if (selectedItemId.value && !ids.includes(selectedItemId.value)) selectedItemId.value = ids[0] || ''
 }, { immediate: true })
 const filteredItems = computed(() => {
   const recent = recentFilter.value === 'all' || recentFilter.value === 'never'
@@ -390,6 +400,46 @@ const timelineChanges = computed(() => filterDataPanelChanges(novel.value?.dataP
   status: historyStatus.value as DataPanelChange['status'] | 'all',
   fieldId: historyField.value === 'all' ? undefined : historyField.value,
 }))
+// 待确认的排在前面，从早到晚：同一个数连着变几次时，从上往下点就行。
+const pendingChanges = computed(() => timelineChanges.value.filter(change => change.status === 'pending').reverse())
+const timelineGroups = computed(() => [
+  { title: '待确认', changes: pendingChanges.value },
+  { title: '处理过的', changes: timelineChanges.value.filter(change => change.status !== 'pending') },
+].filter(group => group.changes.length))
+const hiddenPendingCount = computed(() => pendingChangeCount.value - pendingChanges.value.length)
+const blockReasons = computed(() => new Map(pendingChanges.value.flatMap(change => {
+  const reason = blockReason(change)
+  return reason ? [[change.id, reason] as const] : []
+})))
+
+function blockReason(change: DataPanelChange): string {
+  const block = novel.value && dataPanelProposalBlock(novel.value, change)
+  if (!block) return ''
+  if (block.kind === 'earlier') {
+    const chapter = block.change.chapterIndex === change.chapterIndex ? '' : `第 ${block.change.chapterIndex + 1} 章的`
+    return `要按先后来：先处理${chapter}「${block.change.oldValue} → ${block.change.newValue}」，再应用这条。`
+  }
+  if (block.kind === 'later') return `第 ${block.chapterIndex + 1} 章已经改过这里，这条更早，只能忽略。`
+  if (block.kind === 'value') return `现在记的是「${block.current}」，和这条的「${change.oldValue}」对不上，只能忽略。想改成「${change.newValue}」，可以直接编辑这项数据。`
+  if (block.kind === 'exists') return `「${change.mutation?.kind === 'create' ? change.itemName : change.fieldName}」已经记在数据面板里了，这条可以忽略。想更新里面的数，把第 ${change.chapterIndex + 1} 章重新完成一次，会按现有数据再提取。`
+  return `正文或数据已经变了，这条用不了，可以忽略。把第 ${change.chapterIndex + 1} 章重新完成一次，会再提取。`
+}
+
+// 有时整章正文都被当成依据，先收起来，免得把后面的待确认挤出屏幕。
+const REASON_LIMIT = 120
+const openReasons = ref(new Set<string>())
+const shortReason = (change: DataPanelChange) => change.reason.length > REASON_LIMIT && !openReasons.value.has(change.id)
+  ? change.reason.slice(0, REASON_LIMIT) + '…' : change.reason
+function toggleReason(id: string) { if (!openReasons.value.delete(id)) openReasons.value.add(id) }
+
+const timelineSection = ref<HTMLElement>()
+async function showAllPending() {
+  selectedItemId.value = ''
+  historyStatus.value = 'all'
+  historyField.value = 'all'
+  await nextTick()
+  timelineSection.value?.scrollIntoView({ block: 'start' })
+}
 
 watch(selectedItemId, () => { historyField.value = 'all' })
 
@@ -414,7 +464,7 @@ function saveStoryClock() {
   return runDataMutation(async () => {
     if (!novel.value) return false
     if (storyDayDraft.value === null) throw new Error('请明确填写故事起点，包括 0。')
-    const targetNovelId = novelId.value
+    const targetNovelId = novelId.value, validBefore = validStoryTimeCount.value
     const clock = await novelStore.setStoryClock(targetNovelId, storyDayDraft.value, storyLabelDraft.value, expectedClock.value)
     if (!clock) { message.warning(dataConflictMessage); return false }
     if (novelId.value === targetNovelId) {
@@ -422,7 +472,7 @@ function saveStoryClock() {
       storyLabelDraft.value = clock.origin?.label || ''
       expectedClock.value = novelStore.captureDataClockBaseline(targetNovelId)
     }
-    message.success('故事起点已确认，依赖旧来源的章节需要重新核对')
+    message.success(validStoryTimeCount.value < validBefore ? '故事起点已确认，接着起点算的章要重新核对' : '故事起点已确认')
     return true
   })
 }
@@ -434,6 +484,7 @@ function saveChapterTime() {
     if (expectedTimeRecord.value && !replaceTime.value) throw new Error('请明确确认替换原时间记录。')
     if (timeMode.value === 'absolute' && (timeStart.value === null || timeEnd.value === null)
       || timeMode.value === 'relative' && timeElapsed.value === null) throw new Error('请明确填写时间数值，包括 0。')
+    const validBefore = validStoryTimeCount.value
     const clock = await novelStore.confirmChapterStoryTime(source.novelId, {
       chapterId: source.chapterId, chapterIndex: source.chapterIndex, content: source.content,
       expectedSourceVersionId: source.version, expectedRecordId: expectedTimeRecord.value, replace: replaceTime.value,
@@ -442,7 +493,7 @@ function saveChapterTime() {
     }, timeBaseline.value)
     if (!clock) return false
     if (source.novelId === novelId.value && source.chapterId === timeChapterId.value) reloadChapterTime()
-    message.success('本章时间已确认，相关审校及依赖时间需要重新核对')
+    message.success(validStoryTimeCount.value < validBefore ? '本章时间已确认。结束日变了，后面接着算的章要重新核对' : '本章时间已确认')
     return true
   })
 }
@@ -539,7 +590,7 @@ function saveItem() {
 
 function confirmChange(id: string) {
   return runDataMutation(async () => {
-    if (!await novelStore.applyDataPanelChange(novelId.value, id)) { message.warning(dataConflictMessage); return false }
+    if (!await novelStore.applyDataPanelChange(novelId.value, id)) { message.warning(blockReasons.value.get(id) || dataConflictMessage); return false }
     message.success('数据记忆已应用')
     return true
   })
@@ -611,6 +662,7 @@ function exportDataPanels(key: string) {
 <style scoped>
 .data-reference-warning { margin: 16px 0; padding: 16px; border: 1px solid var(--line-2); border-left: 3px solid var(--dai); border-radius: var(--r-s); }
 .data-reference-warning p, .data-reference-warning ul { margin: 8px 0 0; font-size: 13px; line-height: 1.6; }
+.data-reference-warning ul { padding-left: 20px; }
 .data-header,
 .header-actions,
 .object-card-header,
@@ -822,6 +874,10 @@ function exportDataPanels(key: string) {
 .timeline-entry-header strong { font-size: 13px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .timeline-entry p { margin: 5px 0; color: var(--zhu); font-weight: 600; font-variant-numeric: tabular-nums; }
 .timeline-entry small { display: block; color: var(--ink-3); line-height: 1.5; }
+.timeline-entry small .m-link { margin-left: 4px; }
+.timeline-entry small.change-block { margin-top: 6px; color: var(--jin); }
+.timeline-hidden { margin: 0 0 14px; padding: 8px 12px; border-radius: var(--r-s); background: var(--jin-soft); color: var(--ink-2); font-size: 13px; line-height: 1.6; }
+.change-timeline .m-h { margin: 0 0 10px; }
 
 .span-2 { grid-column: 1 / -1; }
 

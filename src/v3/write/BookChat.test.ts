@@ -141,4 +141,23 @@ describe('chat window background behavior', () => {
     expect(receipts[1].findAll('.action-btn')).toHaveLength(0)
     wrapper.unmount()
   })
+
+  it('says which chapters the answer can draw on, and never claims later ones', async () => {
+    const store = useNovelStore()
+    const book = store.addNovel({ genre: '', subGenre: '', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings() })
+    const chapters = ['甲', '乙', '丙'].map(content => store.addChapter(book.id, { content })!)
+    const wrapper = shallowMount(AiChatAssistant, { props: { novelId: book.id }, global: { renderStubDefaultSlot: true } })
+    const scope = () => wrapper.get('.chat-scope')
+    expect(scope().text()).toBe('范围：全书设定、摘要和相关原文')
+    const labels = []
+    for (const chapter of chapters) {
+      await wrapper.setProps({ chapterId: chapter.id })
+      labels.push(scope().text())
+    }
+    expect(labels).toEqual(['范围：已确认设定 + 本章草稿', '范围：第1章摘要和相关原文 + 本章草稿', '范围：第1–2章摘要和相关原文 + 本章草稿'])
+    expect(scope().attributes('title')).toContain('从第1–2章正文里找到的几段原文')
+    expect(scope().attributes('title')).toContain('后面各章的正文不会带进来')
+    wrapper.unmount()
+  })
 })

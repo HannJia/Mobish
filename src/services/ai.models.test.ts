@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelConfig } from '@/stores/config'
-import { callAI, listAvailableModels, openAiV1BaseUrl, testConnection } from './ai'
+import { callAI, disableThinkingFields, listAvailableModels, openAiV1BaseUrl, testConnection } from './ai'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -150,12 +150,45 @@ describe('OpenAI 兼容模型发现', () => {
 })
 
 describe('disable thinking for summary-style requests', () => {
-  it('adds the DeepSeek switch only on the official host and only when asked', async () => {
-    const { disableThinkingFields } = await import('./ai')
-    expect(disableThinkingFields({ baseUrl: 'https://api.deepseek.com' }, true)).toEqual({ thinking: { type: 'disabled' } })
-    expect(disableThinkingFields({ baseUrl: 'https://api.deepseek.com/v1' }, true)).toEqual({ thinking: { type: 'disabled' } })
-    expect(disableThinkingFields({ baseUrl: 'https://api.deepseek.com' }, false)).toEqual({})
-    expect(disableThinkingFields({ baseUrl: 'https://relay.example/v1' }, true)).toEqual({})
-    expect(disableThinkingFields({ baseUrl: 'not a url' }, true)).toEqual({})
+  const baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+
+  it('adds the DeepSeek switch only on the official host and only when asked', () => {
+    const model = { modelName: 'deepseek-chat', baseUrl: 'https://api.deepseek.com' }
+    expect(disableThinkingFields(model, true)).toEqual({ thinking: { type: 'disabled' } })
+    expect(disableThinkingFields({ ...model, baseUrl: model.baseUrl + '/v1' }, true)).toEqual({ thinking: { type: 'disabled' } })
+    expect(disableThinkingFields(model, false)).toEqual({})
+    expect(disableThinkingFields({ ...model, baseUrl: 'https://relay.example/v1' }, true)).toEqual({})
+    expect(disableThinkingFields({ ...model, baseUrl: 'not a url' }, true)).toEqual({})
+  })
+
+  it.each([
+    'qwen4-max', 'qwen3.8-max', 'Qwen3.8-Max-0902', 'qwen3.8-flash', 'qwen3.7-max', 'qwen3.7-max-2026-05-20',
+    'qwen3.7-max-2026-06-08', 'qwen3.7-plus', 'qwen3.7-flash', 'qwen3.6-plus', 'qwen3.6-flash', 'qwen3.5-plus', 'qwen3.5-flash',
+  ])('百炼 %s 按需关闭思考', modelName => {
+    expect(disableThinkingFields({ baseUrl, modelName }, true)).toEqual({ enable_thinking: false })
+    expect(disableThinkingFields({ baseUrl, modelName }, false)).toEqual({})
+    expect(disableThinkingFields({ baseUrl: 'https://relay.example/v1', modelName }, true)).toEqual({})
+  })
+
+  it.each([
+    'qwen3.7-max-preview', 'qwen3.7-max-2026-05-17', 'qwen3.4-plus', 'qwen-plus', 'glm-5.4', 'kimi-k2.7-code',
+  ])('百炼 %s 不加思考开关', modelName => {
+    expect(disableThinkingFields({ baseUrl, modelName }, true)).toEqual({})
+  })
+
+  it.each([
+    'Qwen/Qwen3.8-27B', 'Pro/Qwen/Qwen3.8-27B', 'Qwen/Qwen3.6-35B-A3B',
+  ])('硅基流动 %s 按需关闭思考', modelName => {
+    for (const baseUrl of ['https://api.siliconflow.cn/v1', 'https://api.siliconflow.com/v1']) {
+      expect(disableThinkingFields({ baseUrl, modelName }, true)).toEqual({ enable_thinking: false })
+      expect(disableThinkingFields({ baseUrl, modelName }, false)).toEqual({})
+    }
+    expect(disableThinkingFields({ baseUrl: 'https://relay.example/v1', modelName }, true)).toEqual({})
+  })
+
+  it.each([
+    'Qwen/Qwen3-32B', 'deepseek-ai/DeepSeek-V3.2', 'Qwen/Qwen3.8-27B-Preview',
+  ])('硅基流动 %s 不加思考开关', modelName => {
+    expect(disableThinkingFields({ baseUrl: 'https://api.siliconflow.cn/v1', modelName }, true)).toEqual({})
   })
 })

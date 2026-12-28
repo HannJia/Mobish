@@ -1,18 +1,32 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
+import { characterStateFixture, knowledgeCandidate, stateTestTime as now } from '@/test/characterStateFixture'
+import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import * as storyAggregate from './storyAggregate'
+import { buildChapterReviewInput, buildChapterReviewSubmission } from './chapterReviewInput'
+import { captureDataClockBaseline, confirmDataChapterTime } from './dataPanelTransactions'
 import { createEmptyCreationDraft, type ChapterReview, type ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildReviewContextVersion } from './reconstructionReviewVersion'
 import * as reviewVersions from './reconstructionReviewVersion'
 import { createChapterSourceBinding } from './derivedSources'
-import { invalidateStoryTimeSources, recordStoryTime } from './storyTime'
+import { invalidateStoryTimeSources, projectStoryTime, recordStoryTime } from './storyTime'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport } from './storyImpactTransactions'
 import type { StoryAggregate } from './storyAggregate'
 import { withStoryReviewInvalidation, withStoryReviewInvalidationAsync, invalidateChapterReviews, noteAuthorInput, prepareStoryReviewIdentities, resetReviewIdentityCache, reviewIdentityCacheStats, reviewIdentityWarmup, deferWarmupDuringChapterSave } from './chapterReviewInvalidation'
-import { captureReplacementBodies, registerChapterReviewInvalidation, retainChapterStatus, retainCompletedCandidateSource } from './chapterReviewInvalidationRequests'
+import { captureReplacementBodies, registerChapterReviewInvalidation, retainChapterStatus, retainCompletedCandidateSource, retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
 import { projectChapterReview } from './chapterReviewProjection'
 import { createCreationDraftFromNovel } from './reconstructionCreation'
+import type { Chapter } from '@/types/novel'
+import { deriveChapterWorkflow, finalizedRecheckReason } from '@/v3/selectors/chapterWorkflow'
+import { acceptStoryChange, storyDecisionSourceVersion } from './storyDecisions'
+import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates } from './reconstructionCandidates'
+import { chapterReviewId, latestChapterReview } from './reconstructionReview'
+import { applyEntityDefinitionEdit } from './entityDefinitionEditing'
+import { commitChapterCompletion } from './chapterCompletionTransactions'
+import { captureChapterAnalysisBaseline } from './chapterAnalysisTransactions'
+import { captureEventCausalityBaseline } from './eventCausality'
+import { commitEventCausality, eventCausalityDraftFromCandidate } from './eventCausalityTransactions'
 
 vi.mock('./chapterReviewProjection', async importOriginal => {
   const actual = await importOriginal<typeof import('./chapterReviewProjection')>()
@@ -625,5 +639,244 @@ describe('chapter review invalidation coordinator', () => {
     expect(actual.reviewChapterIds).toEqual(full.reviewChapterIds)
     expect(actual.reviewChapterIds).toEqual([target.id, novel.chapters[2].id])
     expect(novel).toEqual(reference.novel)
+  })
+})
+
+describe('前章改动后的定稿', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.spyOn(storyAggregate, 'readStoryAggregate').mockResolvedValue({ novel: null, workspace: {
+      candidates: [], reviewFindings: [], canonMutations: [],
+    } })
+    vi.spyOn(storyAggregate, 'saveStoryAggregate').mockResolvedValue()
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  async function finalizedBook() {
+    const { novel, store } = characterStateFixture()
+    const workspace = useReconstructionWorkspaceStore()
+    const [first, second, third] = novel.chapters
+    async function inspect(row: Chapter, report: string, at: string) {
+      const input = buildChapterReviewInput(novel, row, { canonMutations: workspace.getCanonMutations(novel.id) })
+      await workspace.commitChapterReview(novel.id, buildChapterReviewSubmission(input, report, coverageFor(input.signature, row.content),
+        workspace.getChapterReviews(novel.id), workspace.getCandidates(novel.id), at))
+      return input.sourceVersionId
+    }
+    for (const row of novel.chapters) {
+      const version = await inspect(row, '总体判断：可通过', now)
+      await workspace.finalizeChapter(novel.id, row.id, version, now)
+    }
+    const summarize = () => store.saveChapterSummary(novel.id, first.id, first.content, first.summary, '林澈误信城主死讯。')
+    return { novel, store, workspace, first, second, third, inspect, summarize }
+  }
+
+  it('第一章修改正文后重新确认原结束日，后两章时间恢复并保留定稿', async () => {
+    const { novel, store, first, second, third } = await finalizedBook()
+    const input = { chapterId: first.id, chapterIndex: 0, mode: 'absolute' as const, startDay: 0, endDay: 1 }
+    await store.confirmChapterStoryTime(novel.id, { ...input, content: first.content }, captureDataClockBaseline(novel))
+    for (const chapter of [second, third]) {
+      await store.confirmChapterStoryTime(novel.id, { chapterId: chapter.id, chapterIndex: chapter.chapterIndex,
+        content: chapter.content, mode: 'relative', elapsedDays: 1 }, captureDataClockBaseline(novel))
+    }
+    const expectedRecordId = projectStoryTime(novel, first).recordId
+    store.updateChapter(novel.id, first.id, { content: first.content + '雨停了。' })
+    for (const chapter of [second, third]) {
+      expect(chapter.status).toBe('finalized')
+      expect(projectStoryTime(novel, chapter).known).toBe(false)
+    }
+    await store.confirmChapterStoryTime(novel.id, { ...input, content: first.content, replace: true, expectedRecordId }, captureDataClockBaseline(novel))
+    for (const chapter of [second, third]) {
+      expect(chapter.status).toBe('finalized')
+      expect(projectStoryTime(novel, chapter).known).toBe(true)
+    }
+  })
+
+  it.each(['总结', '故事变化', '故事时间'])('第一章更新%s，后两章保留定稿，采纳第三章变化也不撤第二章定稿', async change => {
+    const { novel, store, workspace, first, second, third, summarize } = await finalizedBook()
+    for (const row of [second, third]) expect(row.contentReviewCoverage?.status).toBe('complete')
+    if (change === '总结') await summarize()
+    if (change === '故事变化') {
+      const candidate = knowledgeCandidate(novel, 0)
+      workspace.addCandidateChanges(novel.id, [candidate])
+      await workspace.acceptStoryCandidate(novel.id, candidate.id, now)
+    }
+    if (change === '故事时间') {
+      await store.confirmChapterStoryTime(novel.id, { chapterId: first.id, chapterIndex: 0, content: first.content,
+        mode: 'absolute', startDay: 0, endDay: 2 }, captureDataClockBaseline(novel))
+    }
+    for (const row of [second, third]) {
+      expect(row.status).toBe('finalized')
+      expect(row.contentReviewSignature).toBe('')
+      expect(row.contentReviewCoverage).toBeUndefined()
+    }
+
+    const context = () => buildReviewContextVersion(novel, second, [], undefined, workspace.getCanonMutations(novel.id))
+    const before = context()
+    const [candidate] = buildChapterAnalysisCandidates(novel, third, buildAnalysisSourceVersionId(third.content), {
+      characters: [{ name: '林澈', gender: '男', evidence: third.content }],
+    })
+    workspace.addCandidateChanges(novel.id, [candidate])
+    await workspace.acceptStoryCandidate(novel.id, candidate.id, now)
+    expect(context()).not.toBe(before)
+    expect(second).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
+  })
+
+  it.each([true, false])('正文未动的定稿章重审，是否通过：%s', async passed => {
+    const { novel, workspace, second, inspect, summarize } = await finalizedBook()
+    await summarize()
+    expect(second).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
+    await inspect(second, passed ? '总体判断：可通过' : '总体判断：必须修改\n必改数量：1\n## 必改问题\n1. 时间矛盾', '2026-10-28T00:00:00.000Z')
+    const latestReview = workspace.getLatestChapterReview(novel.id, second.id)
+    const workflow = deriveChapterWorkflow({ chapter: second, content: second.content, contextVersion: buildReviewContextVersion(novel, second),
+      latestReview, findings: workspace.getReviewFindings(novel.id, second.id), candidates: [], hasPlan: true, storyTimeKnown: false, hasPendingRevision: false })
+    expect(second.status).toBe(passed ? 'finalized' : 'writing')
+    expect(workflow.reviewCurrent).toBe(true)
+    expect(finalizedRecheckReason(novel, second, workflow.reviewCurrent, latestReview, workspace.getCanonMutations(novel.id))).toBe('')
+  })
+})
+
+describe('采纳故事变化后的审校', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  function setup() {
+    const { novel } = characterStateFixture()
+    const [first, chapter, later] = novel.chapters
+    first.status = 'finalized'
+    chapter.status = 'completed'
+    later.status = 'reviewed'
+    chapter.content += '林澈是新任城尉，他接过了信。'
+    chapter.summary = '苏禾出示书信。'
+    chapter.summarySource = createChapterSourceBinding(chapter, chapter.summary, 'author', now)
+    novel.eventLog = ['出示书信', '怀疑苏禾'].map((title, index) => ({ id: 'event-' + index, title, chapterIndex: 1,
+      description: title, characters: ['林澈'], type: '主线' as const, status: 'developing' as const, timestamp: now }))
+    const workspace: ReconstructionWorkspaceSnapshot = { candidates: [], reviewFindings: [], chapterReviews: [], canonMutations: [] }
+    const aggregate = { novel, workspace }
+    for (const row of novel.chapters) {
+      const context = buildReviewContextVersion(novel, row)
+      const version = buildChapterReviewSourceVersion(row.content, context)
+      const saved = review(row.id, version)
+      saved.id = chapterReviewId(row.id, version)
+      if (row === first) saved.status = 'approved'
+      workspace.chapterReviews!.push(saved)
+      row.contentReviewSignature = buildChapterReviewSignature(row.content, context)
+      row.contentReviewCoverage = coverageFor(row.contentReviewSignature, row.content)
+    }
+    const body = buildAnalysisSourceVersionId(chapter.content)
+    const [character] = buildChapterAnalysisCandidates(novel, chapter, body, {
+      characters: [{ name: '林澈', gender: '男', identity: '城尉', evidence: '林澈是新任城尉，他接过了信。' }],
+    })
+    const workflow = (row: Chapter) => deriveChapterWorkflow({ chapter: row, content: row.content,
+      contextVersion: buildReviewContextVersion(novel, row, [], workspace.creationDraft, workspace.canonMutations),
+      latestReview: latestChapterReview(workspace.chapterReviews, row.id), findings: workspace.reviewFindings,
+      candidates: workspace.candidates.filter(c => c.chapterId === row.id), hasPlan: false, storyTimeKnown: true, hasPendingRevision: false })
+    return { aggregate, novel, workspace, first, chapter, later, character, body, workflow }
+  }
+
+  it('这一步自己把定稿章改回写作中的，不再改回定稿', () => {
+    const { aggregate, novel, chapter, later } = setup()
+    chapter.status = later.status = 'finalized'
+    withStoryReviewInvalidation(aggregate, [], () => {
+      retainFinalizedChapterStatuses(novel)
+      later.status = 'writing'
+      novel.characters[0].personality = '沉稳'
+    })
+    expect(chapter).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
+    expect(later).toMatchObject({ status: 'writing', contentReviewSignature: '' })
+  })
+
+  it('单独填写前章时间，完成章退回写作中，定稿章只清除审校', () => {
+    const { aggregate, novel, first, chapter, later } = setup()
+    invalidateChapterReviews(novel, [first.id])
+    later.status = 'finalized'
+    confirmDataChapterTime(aggregate, { chapterId: first.id, chapterIndex: 0, content: first.content,
+      mode: 'absolute', startDay: 0, endDay: 2, source: 'author' }, captureDataClockBaseline(novel), now, () => 'time')
+    expect(chapter).toMatchObject({ status: 'writing', contentReviewSignature: '' })
+    expect(later).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
+  })
+
+  it('补上性别后保留前章定稿和本章完成，后章照常过期，直接修改设定仍需重审', () => {
+    const { aggregate, novel, workspace, first, chapter, later, character, workflow } = setup()
+    const before = first.contentReviewSignature
+    workspace.candidates.push(character)
+    const result = withStoryReviewInvalidation(aggregate, [], () => acceptStoryChange(aggregate, character.id, now))
+    expect(novel.characters[0].gender).toBe('male')
+    expect(first.contentReviewSignature).not.toBe(before)
+    expect(first.status).toBe('finalized')
+    expect(workflow(first).reviewCurrent).toBe(true)
+    expect(chapter.status).toBe('completed')
+    expect(workflow(chapter).reviewCurrent).toBe(true)
+    expect(workflow(later).reviewCurrent).toBe(false)
+    expect(result.reviewChapterIds).toEqual([later.id])
+    expect(workspace.impactReports![0].reviewChapterIds).toEqual([later.id])
+
+    const person = novel.characters[0]
+    withStoryReviewInvalidation(aggregate, [], () => applyEntityDefinitionEdit(novel, { action: 'update', kind: 'character',
+      entityId: person.id, expectedEntity: JSON.stringify(person), updates: { personality: '谨慎' } }, now, () => 'author'))
+    expect(workflow(first).reviewCurrent).toBe(false)
+    expect(first.status).toBe('writing')
+    expect(workflow(chapter).reviewCurrent).toBe(false)
+  })
+
+  it('逐条保存知情、人物、事件和情节线后仍能完成并定稿', () => {
+    const { aggregate, novel, workspace, chapter, character, body, workflow } = setup()
+    const knowledge = Array.from({ length: 10 }, (_, i) => knowledgeCandidate(novel, 1, { fact: '书信线索' + i }))
+    const changes = [...knowledge, character, ...buildChapterAnalysisCandidates(novel, chapter, body, {
+      events: [{ title: '接过书信', evidence: '他接过了信。' }],
+      globalPlans: [{ id: 'event-0', status: 'resolved', evidence: '他接过了信。' }],
+    })]
+    const review = latestChapterReview(workspace.chapterReviews, chapter.id)!
+    const finding = { id: 'note', chapterId: chapter.id, sourceVersionId: body, carriedReviewVersion: review.sourceVersionId,
+      type: 'style' as const, severity: 'suggestion' as const, title: '称呼', explanation: '核对称呼', evidence: [],
+      blocksFinalization: false, status: 'intentional' as const, authorNote: '刻意保留' }
+    const stale = { ...finding, id: 'old', status: 'stale' as const }
+    workspace.reviewFindings = [finding, stale]
+    review.findings = [finding, stale]
+    workspace.candidates.push(...changes)
+    for (const change of changes) {
+      withStoryReviewInvalidation(aggregate, [], () => acceptStoryChange(aggregate, change.id, now))
+      const version = storyDecisionSourceVersion(aggregate, chapter.id, [])
+      const saved = latestChapterReview(workspace.chapterReviews, chapter.id)!
+      expect(saved).toMatchObject({ sourceVersionId: version, id: chapterReviewId(chapter.id, version) })
+      expect(saved.candidateChanges.find(row => row.id === change.id)?.status).toBe('accepted')
+      expect(saved.findings).toEqual([{ ...finding, carriedReviewVersion: version }, stale])
+      expect(workspace.reviewFindings).toEqual(saved.findings)
+      expect(workflow(chapter)).toMatchObject({ reviewCurrent: true, primary: 'finalize' })
+    }
+    const result = withStoryReviewInvalidation(aggregate, [], () => commitChapterCompletion(aggregate, {
+      chapterId: chapter.id, content: chapter.content, reviewVersion: storyDecisionSourceVersion(aggregate, chapter.id, []),
+      analysisComplete: true, analysisBaseline: captureChapterAnalysisBaseline(novel, chapter, workspace.canonMutations),
+    }, now, () => 'completion'))
+    expect(result.value.pending).toBe(0)
+    expect(chapter.status).toBe('finalized')
+    expect(workflow(chapter).reviewCurrent).toBe(true)
+  })
+
+  it.each(['过期', '未完成', '正文改变'])('采纳不能恢复审校（%s）', reason => {
+    const { aggregate, novel, workspace, chapter, character, workflow } = setup()
+    if (reason === '过期') novel.characters[0].personality = '沉稳'
+    if (reason === '未完成') delete latestChapterReview(workspace.chapterReviews, chapter.id)!.completedAt
+    workspace.candidates.push(character)
+    withStoryReviewInvalidation(aggregate, [], () => {
+      acceptStoryChange(aggregate, character.id, now)
+      if (reason === '正文改变') chapter.content += '雨停了。'
+    })
+    expect(workflow(chapter).reviewCurrent).toBe(false)
+    expect(chapter.contentReviewCoverage).toBeUndefined()
+  })
+
+  it('确认因果候选后保留本章审校和采纳决定', () => {
+    const { aggregate, novel, workspace, chapter, body, workflow } = setup()
+    const [candidate] = buildChapterAnalysisCandidates(novel, chapter, body, {
+      eventCausalityChanges: [{ fromEventId: 'event-0', toEventId: 'event-1', relation: 'causes',
+        explanation: '信中内容引起怀疑', evidence: '林澈开始怀疑苏禾。' }],
+    })
+    workspace.candidates.push(candidate)
+    withStoryReviewInvalidation(aggregate, [], () => commitEventCausality(aggregate, {
+      draft: eventCausalityDraftFromCandidate(candidate), openBaseline: captureEventCausalityBaseline(novel, workspace.canonMutations),
+      candidateId: candidate.id, expectedCandidate: JSON.stringify(candidate),
+    }, now, () => 'edge'))
+    expect(workflow(chapter).reviewCurrent).toBe(true)
+    expect(latestChapterReview(workspace.chapterReviews, chapter.id)!.candidateChanges[0].status).toBe('accepted')
+    expect(workspace.impactReports![0].reviewChapterIds).not.toContain(chapter.id)
   })
 })

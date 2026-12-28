@@ -19,7 +19,7 @@
 
       <section v-if="activeTab !== 'images' && chapters.length" class="projection-control m-panel" data-guide="codex.chapter" aria-label="按章节查看"><span class="muted">查看到</span><strong>第 {{ atIndex + 1 }} 章<span v-if="atIndex === lastChapterIndex"> · 当前</span></strong><input v-model.number="sliderPosition" type="range" min="0" :max="chapters.length - 1" step="1" :disabled="chapters.length < 2" aria-label="按章节查看" :aria-valuetext="'第' + (atIndex + 1) + '章 · ' + (currentChapter ? chapterTitleForDisplay(currentChapter.title, currentChapter.chapterIndex) : '')" @change="onboarding.markSeen('codex.chapter')" /><select :value="atIndex" aria-label="查看章节" @change="onboarding.markSeen('codex.chapter'); selectChapter(Number(($event.target as HTMLSelectElement).value))"><option v-for="chapter in chapters" :key="chapter.id" :value="chapter.chapterIndex">第 {{ chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(chapter.title, chapter.chapterIndex) }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.chapter')" beacon-id="codex.chapter" /></section>
       <p v-else-if="activeTab !== 'images'" class="projection-empty">还没有章节。</p>
-      <p v-if="projectionIssues" class="projection-notice">{{ projectionIssues }} 处来源待核对，核对前不计入人物认知。</p>
+      <p v-if="projectionIssues.count" class="projection-notice">{{ projectionIssues.chapters.length ? `第 ${projectionIssues.chapters.join('、')} 章的正文改过，有 ${projectionIssues.count} 条记录要等重新完成本章再核对，核对前不计入人物认知。` : `${projectionIssues.count} 条记录的来源待核对，核对前不计入人物认知。` }}</p>
 
       <section v-if="activeTab === 'knowledge'" aria-label="知情矩阵">
         <div v-if="characters.length && facts.length" ref="matrixWrap" class="matrix-wrap" :class="{ 'is-windowed': matrixVirtualized }" tabindex="0" aria-label="人物知情矩阵，可横向滚动" @scroll.passive="onMatrixScroll"><table class="matrix" :class="{ 'is-windowed': matrixVirtualized }" :aria-rowcount="characters.length + 1"><thead><tr><th scope="col">人物 \ 命题</th><th v-for="fact in facts" :key="fact.key" scope="col" :title="fact.key + '\n' + fact.scope">{{ fact.label }}<small>{{ fact.scope || '独立命题' }}</small></th></tr></thead><tbody><tr v-if="matrixWindow.start" class="matrix-window-spacer" aria-hidden="true"><td :colspan="facts.length + 1" :style="{ height: matrixWindow.start * matrixRowHeight + 'px' }" /></tr><tr v-for="row in visibleMatrixRows" :key="row.character.id" :aria-rowindex="row.index + 2"><th scope="row"><button type="button" class="matrix-person" @click="selectCharacter(row.character.id)"><CharacterAvatar v-if="showAvatars && avatars.get(row.character.id)?.avatar" :character="row.character" :avatar="avatars.get(row.character.id)?.avatar" :size="34" /><span>{{ row.character.name }}</span></button></th><td v-for="(item, cellIndex) in row.cells" :key="item.fact.key"><button type="button" class="matrix-cell" :data-guide="row.index === visibleMatrixRows[0]?.index && cellIndex === 0 ? 'codex.source' : undefined" :class="{ selected: selectedCharacter?.id === row.character.id && selectedFact?.key === item.fact.key }" :data-character-id="row.character.id" :data-fact-id="item.fact.key" :aria-pressed="selectedCharacter?.id === row.character.id && selectedFact?.key === item.fact.key" :aria-label="row.character.name + ' · ' + item.fact.label + ' · ' + item.cell.label" @click="selectCell(row.character.id, item.fact.key)"><span class="cell-state" :class="item.cell.tone"><i aria-hidden="true">{{ item.cell.symbol }}</i>{{ item.cell.label }}</span><span class="cell-source">{{ item.cell.since === undefined ? '不作额外推断' : '自第 ' + (item.cell.since! + 1) + ' 章' }}</span></button></td></tr><tr v-if="matrixWindow.end < characters.length" class="matrix-window-spacer" aria-hidden="true"><td :colspan="facts.length + 1" :style="{ height: (characters.length - matrixWindow.end) * matrixRowHeight + 'px' }" /></tr></tbody></table></div>
@@ -46,7 +46,7 @@
       <section v-else-if="activeTab === 'relations'" aria-label="有向关系网">
         <template v-if="relations.edges.length"><div class="relation-scroll" tabindex="0" aria-label="人物关系图，可横向滚动"><div ref="graphEl" class="relation-graph" :style="{ minWidth: graphMinWidth + 'px' }"><svg :viewBox="`0 0 ${graphWidth} ${GRAPH_HEIGHT}`" aria-hidden="true"><defs><marker id="codex-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="var(--ink-3)" /></marker></defs><g v-for="edge in graphEdges" :key="edge.key"><path :d="edge.path" class="relationship-line" marker-end="url(#codex-arrow)" /><text :x="edge.labelX" :y="edge.labelY" text-anchor="middle" dominant-baseline="middle" class="relationship-label">{{ edge.relation }}</text></g></svg><button v-for="node in graphNodes" :key="node.character.id" type="button" class="relation-node" :class="{ selected: selectedCharacter?.id === node.character.id }" :style="{ left: node.x + '%', top: node.y + '%' }" :aria-label="'查看' + node.character.name + '的人物详情'" @click="selectCharacter(node.character.id)"><CharacterAvatar v-if="showAvatars && avatars.get(node.character.id)?.avatar" :character="node.character" :avatar="avatars.get(node.character.id)?.avatar" :size="68" /><strong>{{ node.character.name }}</strong></button></div></div><p class="relation-legend">箭头 A → B 表示 A 对 B 的关系。</p><details class="relation-records"><summary>关系记录与来源 · {{ relations.edges.length }}</summary><article v-for="edge in relations.edges" :key="edge.source.id + ':' + edge.target.id + ':' + edge.dimension" class="relation-row"><div class="relation-source"><b>{{ edge.source.name }}</b><span>→</span><b>{{ edge.target.name }}</b></div><strong>{{ edge.relation || '关系未命名' }}</strong><small>{{ edge.dimensionLabel }} · {{ edge.origin === 'chapter' ? '正文确认' : '作者资料' }}</small><p v-if="edge.description">{{ edge.description }}</p><blockquote v-for="evidence in edge.evidence" :key="evidence.id">{{ evidence.quote }}<router-link v-if="evidenceLocation(evidence)" :to="evidenceLocation(evidence)!">查看来源原文</router-link></blockquote></article></details></template>
         <div v-else class="empty m-panel">截至所选章还没有有效关系记录。</div>
-        <section v-if="relations.invalid.length" class="invalid-panel m-panel"><h2>需重新核对</h2><p>这些关系的来源已变化，暂不显示在关系图中。</p><article v-for="item in relations.invalid" :key="item.record.id"><strong>{{ sourceChapterLabel(item.record.chapterId) }}</strong><p>{{ item.issue }}</p></article></section>
+        <section v-if="invalidRelations.length" class="invalid-panel m-panel"><h2>需重新核对</h2><p>这些关系的来源已变化，暂不显示在关系图中。</p><article v-for="item in invalidRelations" :key="item.record.id"><strong>{{ sourceChapterLabel(item.record.chapterId) }}</strong><p>{{ item.issue }}</p></article></section>
       </section>
 
       <section v-else-if="activeTab === 'timeline'" aria-label="故事时间线"><p class="timeline-explanation">左侧为已记录的故事时间，卡片按叙事章节排列；规划与来源待核对均不冒充已发生事实。</p><div class="story-timeline"><article v-for="event in timeline" :key="event.id" class="timeline-row" :class="{ planned: !isOccurredEvent(event), uncertain: event.status === 'unverified' }"><span class="timeline-when">{{ event.storyTime || '时间未记录' }}</span><div class="timeline-card m-panel"><div class="event-tags"><span>{{ event.chapterIndex < 0 ? '全书规划' : '第 ' + (event.chapterIndex + 1) + ' 章' }}</span><span>{{ event.status === 'unverified' ? '来源待核对' : isOccurredEvent(event) ? '发生记录' : '计划，非已发生' }}</span><span>{{ event.type }}</span></div><h2>{{ event.title }}</h2><p>{{ event.description || '未记录描述' }}</p><router-link class="m-link" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'timeline', plannerSelection: event.id } }">查看事件与来源</router-link></div></article></div><div v-if="!timeline.length" class="empty m-panel">截至所选章还没有有效事件或规划记录。</div></section>
@@ -94,6 +94,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { getCharacterStateProjection, knowledgeStateLabels } from '@/services/reconstructionCharacterState'
 import { getRelationshipProjection } from '@/services/relationshipProjection'
 import { projectCanonicalEntities } from '@/services/entityProvenance'
+import { recheckedChapters, summarizeSourceIssues } from '@/v3/selectors/sourceIssues'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { getAppearancePlans } from '@/services/characterAppearances'
 import ChapterAppearances from '@/v3/characters/ChapterAppearances.vue'
@@ -198,6 +199,9 @@ const records = computed(() => {
 })
 const memoryProjection = computed(() => novel.value ? getCharacterStateProjection(novel.value, records.value, atIndex.value, 'through') : undefined)
 const snapshot = computed(() => memoryProjection.value?.snapshot || { knowledge: [], relationships: [], invalid: [], propositionDecisions: [] })
+const rechecked = computed(() => novel.value ? recheckedChapters(novel.value, workspace.getCandidates(novelId.value)) : new Set<string>())
+const invalidStates = computed(() => snapshot.value.invalid.filter(item => !rechecked.value.has(item.record.chapterId || '')))
+const invalidRelations = computed(() => relations.value.invalid.filter(item => !rechecked.value.has(item.record.chapterId || '')))
 const stateHistory = computed(() => memoryProjection.value?.history || [])
 const catalog = computed(() => memoryProjection.value?.catalog || [])
 const canonicalIds = computed(() => new Map(catalog.value.map(item => [item.proposition.id, item.canonicalId])))
@@ -219,7 +223,7 @@ const facts = computed(() => {
   for (const entry of catalog.value) {
     if (!found.has(entry.canonicalId) || entry.proposition.id === entry.canonicalId) found.set(entry.canonicalId, { key: entry.canonicalId, label: entry.proposition.text, scope: entry.proposition.scope })
   }
-  for (const state of [...snapshot.value.knowledge, ...snapshot.value.invalid.flatMap(item => item.record.characterState?.kind === 'knowledge' ? [item.record.characterState.after as MemoryKnowledgeEdge] : [])]) {
+  for (const state of [...snapshot.value.knowledge, ...invalidStates.value.flatMap(item => item.record.characterState?.kind === 'knowledge' ? [item.record.characterState.after as MemoryKnowledgeEdge] : [])]) {
     const key = factKey(state)
     if (!found.has(key)) found.set(key, { key, label: state.fact, scope: state.proposition?.scope || '' })
   }
@@ -236,7 +240,7 @@ const cells = computed(() => {
     return characterCells.get(key)!
   }
   for (const state of snapshot.value.knowledge) ensure(state).states.push(state)
-  for (const item of snapshot.value.invalid) if (item.record.characterState?.kind === 'knowledge') ensure(item.record.characterState.after).issues.push(item)
+  for (const item of invalidStates.value) if (item.record.characterState?.kind === 'knowledge') ensure(item.record.characterState.after).issues.push(item)
   for (const characterCells of result.values()) for (const cell of characterCells.values()) {
     const state = cell.states[0]
     if (cell.issues.length) { cell.label = '来源待核对'; cell.tone = 'unverified'; cell.symbol = '?' }
@@ -255,7 +259,8 @@ const selectedHistory = computed(() => stateHistory.value.flatMap(item => {
   const state = item.record.characterState?.kind === 'knowledge' ? item.record.characterState.after as MemoryKnowledgeEdge : undefined
   return state && state.characterId === selectedCharacter.value?.id && factKey(state) === selectedFact.value?.key ? [{ ...item, state }] : []
 }))
-const projectionIssues = computed(() => snapshot.value.invalid.length + snapshot.value.propositionDecisions.filter(item => !item.active).length + canonicalEntities.value.issues.filter(issue => issue.reason !== 'future_source').length)
+const projectionIssues = computed(() => novel.value ? summarizeSourceIssues(novel.value, rechecked.value,
+  [...invalidStates.value, ...snapshot.value.propositionDecisions.filter(item => !item.active)].map(item => item.record), canonicalEntities.value.issues) : { count: 0, chapters: [], settled: new Set<string>() })
 const pendingKnowledgeCount = computed(() => workspace.getCandidates(novelId.value).filter(candidate => candidate.type === 'knowledge' && ['proposed', 'deferred'].includes(candidate.status)).length)
 const matrixRowHeight = 58
 const matrixOverscan = 4

@@ -180,17 +180,41 @@ function originRecord(clock: StoryClock | undefined): StoryTimeRecord | undefine
   return latestRecord(records(clock).filter(row => row.boundary === 'origin' || row.kind === 'origin'))
 }
 
-/** Per-snapshot memoization: long relative chains are traversed once, without recursion. */
-function recordValidator(novel: Novel): (row: StoryTimeRecord) => boolean {
-  const counts = new Map<string, number>(), heads = new Map<string, StoryTimeRecord>()
+const invalidSourceReason = '时间来源格式、正文、章节顺序或紧邻依赖已失效、替代或删除。'
+
+function indexStoryTime(novel: Novel, versions = new Map<string, string>()) {
+  const history = records(novel.storyClock)
+  const positions = new Map<string, number | undefined>(), heads = new Map<string, StoryTimeRecord>()
   const byId = new Map(novel.chapters.map(chapter => [chapter.id, chapter]))
   const byIndex = new Map(novel.chapters.map(chapter => [chapter.chapterIndex, chapter]))
-  const versions = new Map<string, string>(), memo = new Map<StoryTimeRecord, boolean>()
   const originHead = originRecord(novel.storyClock)
-  for (const row of records(novel.storyClock)) {
-    counts.set(row.id, (counts.get(row.id) || 0) + 1)
+  for (const [index, row] of history.entries()) {
+    positions.set(row.id, positions.has(row.id) ? undefined : index)
     if (row.chapterId) heads.set(row.chapterId, latestRecord([...(heads.has(row.chapterId) ? [heads.get(row.chapterId)!] : []), row])!)
   }
+  function version(chapter: Chapter) {
+    if (!versions.has(chapter.id)) versions.set(chapter.id, storyTimeSourceVersion(chapter.content))
+    return versions.get(chapter.id)!
+  }
+  function reconnectable(chapter: Chapter) {
+    const row = heads.get(chapter.id)
+    if (!row || row.kind !== 'relative' || !storyTimeRecordWellFormed(row) || row.source === 'unverified'
+      || row.chapterIndex !== chapter.chapterIndex || byIndex.get(chapter.chapterIndex)?.id !== chapter.id) return
+    if (row.status !== 'current' && (row.status !== 'invalid' || row.invalidReason !== invalidSourceReason)) return
+    const position = positions.get(row.id), dependency = positions.get(row.dependsOnRecordId!)
+    if (position === undefined || dependency === undefined || row.sourceVersionId !== version(chapter)) return
+    const original = history[dependency], previous = byIndex.get(chapter.chapterIndex - 1)
+    if (original.endDay !== row.startDay) return
+    if (chapter.chapterIndex === 0 ? original.boundary !== 'origin' : !previous || original.chapterId !== previous.id) return
+    return { row, position, previous }
+  }
+  return { positions, heads, byId, byIndex, originHead, version, reconnectable }
+}
+
+/** Per-snapshot memoization: long relative chains are traversed once, without recursion. */
+function recordValidator(novel: Novel, index = indexStoryTime(novel)): (row: StoryTimeRecord) => boolean {
+  const { positions, heads, byId, byIndex, originHead, version } = index
+  const memo = new Map<StoryTimeRecord, boolean>()
   return initial => {
     const path: StoryTimeRecord[] = [], seen = new Set<string>()
     let row = initial, valid = false
@@ -198,7 +222,7 @@ function recordValidator(novel: Novel): (row: StoryTimeRecord) => boolean {
       if (memo.has(row)) { valid = memo.get(row)!; break }
       path.push(row)
       if (!storyTimeRecordWellFormed(row) || row.status !== 'current' || row.source === 'unverified'
-        || seen.has(row.id) || counts.get(row.id) !== 1) break
+        || seen.has(row.id) || positions.get(row.id) === undefined) break
       seen.add(row.id)
       if (row.boundary === 'origin') {
         const origin = novel.storyClock?.origin
@@ -209,8 +233,7 @@ function recordValidator(novel: Novel): (row: StoryTimeRecord) => boolean {
       }
       const chapter = byId.get(row.chapterId!)
       if (!chapter || chapter.chapterIndex !== row.chapterIndex || heads.get(chapter.id) !== row) break
-      if (!versions.has(chapter.id)) versions.set(chapter.id, storyTimeSourceVersion(chapter.content))
-      if (row.sourceVersionId !== versions.get(chapter.id)) break
+      if (row.sourceVersionId !== version(chapter)) break
       if (row.kind === 'absolute') { valid = true; break }
       const previous = byIndex.get(chapter.chapterIndex - 1)
       const dependency = chapter.chapterIndex === 0 ? originHead : previous ? heads.get(previous.id) : undefined
@@ -240,6 +263,35 @@ export function storyTimePointIsCurrent(novel: Novel, point: StoryTimePointSourc
 export function captureStoryTimePoint(novel: Novel, chapterId?: string, boundary: 'start' | 'end' = 'end'): StoryTimePointSource | undefined {
   const row = chapterId === undefined ? originRecord(novel.storyClock) : chapterRecord(novel.storyClock, chapterId)
   return row && recordValid(novel, row) ? { recordId: row.id, boundary, day: boundary === 'start' ? row.startDay : row.endDay } : undefined
+}
+
+/** 重新确认时间会换一条记录。日子没变的，数据面板里原来指着旧记录的改指新的，推算才接得下去。 */
+export function rebindDataPanelTimeSources(novel: Novel): boolean {
+  const history = records(novel.storyClock)
+  if (!novel.dataPanels.length || !history.some(row => row.status !== 'current')) return false
+  const index = indexStoryTime(novel), valid = recordValidator(novel, index)
+  let changed = false
+  function rebind(point: StoryTimePointSource) {
+    const position = index.positions.get(point.recordId)
+    if (position === undefined) return
+    const old = history[position]
+    const latest = old.boundary === 'origin' ? index.originHead : index.heads.get(old.chapterId!)
+    if (!latest || latest === old || latest.chapterIndex !== old.chapterIndex
+      || (point.boundary === 'start' ? latest.startDay : latest.endDay) !== point.day || !valid(latest)) return
+    point.recordId = latest.id
+    changed = true
+  }
+  for (const item of novel.dataPanels) {
+    for (const field of item.fields) for (const rule of field.automationRules || []) {
+      rule.storyTimeCursor?.sources.forEach(rebind)
+    }
+    for (const { source } of item.referenceHistory?.revisions || []) {
+      if (source.kind !== 'automation' || !source.time) continue
+      rebind(source.time.end)
+      for (const { cursor } of source.time.cursors) cursor.sources.forEach(rebind)
+    }
+  }
+  return changed
 }
 
 /** Relative chains already retain their ancestors. Keep independent absolute anchors explicitly. */
@@ -277,6 +329,21 @@ function projectChapterTime(novel: Novel, chapter: Chapter, valid: (row: StoryTi
       : start.startDay !== undefined ? '本章结束时间还没有确认。' : '缺少有效的紧邻前序时间来源。' }
 }
 
+/** 本章自己没问题、只是前面某一章的时间还没重新确认：返回要先确认的那一章；确认后结束日没变，本章会自动接上。 */
+export function storyTimeWaitingFor(novel: Novel, chapter: Chapter): Chapter | undefined {
+  const index = indexStoryTime(novel)
+  const valid = recordValidator(novel, index)
+  let current = chapter
+  while (current.chapterIndex > 0) {
+    const previous = index.reconnectable(current)?.previous
+    if (!previous) break
+    const prior = index.heads.get(previous.id)
+    if (prior && valid(prior)) break
+    current = previous
+  }
+  return current === chapter ? undefined : current
+}
+
 export function projectStoryTimeAtChapter(novel: Novel, chapterIndex: number): StoryTimeProjection {
   const chapter = novel.chapters.find(item => item.chapterIndex === chapterIndex)
   return chapter ? projectStoryTime(novel, chapter) : { known: false, reason: '章节不存在。' }
@@ -290,10 +357,47 @@ export function projectStoryTimeTimeline(novel: Novel, beforeChapterIndex: numbe
 
 function nextOrder(clock: StoryClock | undefined): number {
   const sequence = clock?.confirmationSequence
-  const order = records(clock).reduce((max, row) => Math.max(max, orderValid(row.confirmationOrder) ? row.confirmationOrder : 0),
-    orderValid(sequence) ? sequence : 0) + 1
+  return incrementOrder(records(clock).reduce((max, row) => Math.max(max, orderValid(row.confirmationOrder) ? row.confirmationOrder : 0),
+    orderValid(sequence) ? sequence : 0))
+}
+
+function incrementOrder(sequence: number): number {
+  const order = sequence + 1
   if (!Number.isSafeInteger(order)) throw new Error('时间历史顺序已损坏，请先修复来源记录。')
   return order
+}
+
+function reconnectStoryTime(novel: Novel, before: StoryClock, anchor: StoryTimeRecord, versions?: Map<string, string>) {
+  const clock = novel.storyClock!
+  const index = indexStoryTime(novel, versions)
+  const valid = recordValidator(novel, index)
+  let previous = anchor
+  for (let i = clock.lastChapterIndex! + 1; ; i++) {
+    const chapter = index.byIndex.get(i)
+    if (!chapter) break
+    const link = index.reconnectable(chapter)
+    if (!link || link.row.startDay !== previous.endDay || !valid(previous)) break
+    const current: StoryTimeRecord = { ...link.row, status: 'current', dependsOnRecordId: previous.id }
+    delete current.invalidReason
+    if (current.confirmationOrder <= previous.confirmationOrder) {
+      current.confirmationOrder = incrementOrder(clock.confirmationSequence!)
+      clock.confirmationSequence = current.confirmationOrder
+    }
+    clock.history![link.position] = current
+    index.heads.set(chapter.id, current)
+    previous = current
+  }
+  invalidateRecords(clock.history!, valid)
+  if (before.lastChapterIndex !== undefined && before.lastChapterIndex > clock.lastChapterIndex!) {
+    const last = index.byIndex.get(before.lastChapterIndex)
+    const row = last && index.heads.get(last.id)
+    if (row && valid(row)) {
+      clock.currentDay = before.currentDay
+      clock.label = before.label
+      clock.lastChapterIndex = before.lastChapterIndex
+    }
+  }
+  return valid
 }
 
 export function recordStoryTime(novel: Novel, input: StoryTimeConfirmation, now: string, id: () => string): StoryTimeMutationResult {
@@ -304,26 +408,27 @@ export function recordStoryTime(novel: Novel, input: StoryTimeConfirmation, now:
   if (!['author', 'canon'].includes(input.source) || !['absolute', 'relative'].includes(input.mode)) throw new Error('时间确认来源或模式无效。')
   const sourceVersionId = storyTimeSourceVersion(input.content)
   if (input.expectedSourceVersionId !== undefined && input.expectedSourceVersionId !== sourceVersionId) throw new Error('正文来源版本已变化，请重新核对。')
-  const existing = chapterRecord(novel.storyClock, chapter.id)
+  const versions = new Map([[chapter.id, sourceVersionId]])
+  const index = indexStoryTime(novel, versions)
+  const valid = recordValidator(novel, index)
+  const existing = index.heads.get(chapter.id)
   if ((input.replace || input.expectedRecordId !== undefined) && input.expectedRecordId !== existing?.id) throw new Error('时间记录已变化，请重新打开后确认。')
   const normalizedLabel = input.label === undefined ? existing?.label : input.label.trim() || undefined
-  if (existing && recordValid(novel, existing) && existing.sourceVersionId === sourceVersionId) {
+  if (existing && valid(existing) && existing.sourceVersionId === sourceVersionId) {
     const same = input.mode === 'relative'
       ? input.elapsedDays === existing.elapsedDays && normalizedLabel === existing.label
       : input.startDay === existing.startDay && input.endDay === existing.endDay && normalizedLabel === existing.label
-    if (same && (!input.replace || existing.kind === input.mode)) return { changed: false, record: existing, projection: projectStoryTime(novel, chapter) }
+    if (same && (!input.replace || existing.kind === input.mode)) return { changed: false, record: existing, projection: projectChapterTime(novel, chapter, valid) }
     if (!input.replace || input.expectedRecordId !== existing.id || input.source !== 'author') throw new Error('本章已经确认过当前正文的故事时间，请先明确替换已有锚点。')
-  } else if (existing && (!recordValid(novel, existing) || existing.sourceVersionId !== sourceVersionId)
-    && (!input.replace || input.expectedRecordId !== existing.id || input.source !== 'author')) {
+  } else if (existing && (!input.replace || input.expectedRecordId !== existing.id || input.source !== 'author')) {
     throw new Error('本章最新故事时间来源已经失效，请先明确替换该来源。')
   }
   let startDay: number, endDay: number, dependsOnRecordId: string | undefined
   if (input.mode === 'relative') {
     if (!finiteDay(input.elapsedDays) || input.elapsedDays < 0) throw new Error('本章经过天数必须是明确的非负数字。')
-    const previous = novel.chapters.find(item => item.chapterIndex === chapter.chapterIndex - 1)
-    const dependency = chapter.chapterIndex === 0 ? originRecord(novel.storyClock)
-      : previous ? chapterRecord(novel.storyClock, previous.id) : undefined
-    if (!dependency || !recordValid(novel, dependency)) {
+    const previous = index.byIndex.get(chapter.chapterIndex - 1)
+    const dependency = chapter.chapterIndex === 0 ? index.originHead : previous ? index.heads.get(previous.id) : undefined
+    if (!dependency || !valid(dependency)) {
       throw new Error('紧邻前序时间来源无效，请先核对前序章节或明确填写绝对开始日和结束日。')
     }
     startDay = dependency.endDay; endDay = roundDay(startDay + input.elapsedDays)
@@ -342,11 +447,12 @@ export function recordStoryTime(novel: Novel, input: StoryTimeConfirmation, now:
     chapterIndex: chapter.chapterIndex, startDay, endDay, elapsedDays: Math.round((endDay - startDay) * 100) / 100,
     confirmedAt: now, confirmationOrder: order, source: input.source, sourceVersionId, dependsOnRecordId, label: normalizedLabel }
   if (!storyTimeRecordWellFormed(record) || history.some(row => row.id === record.id)) throw new Error('时间记录无效或标识重复。')
-  novel.storyClock = { ...clock, history: [...history, record], confirmationSequence: order, currentDay: endDay,
-    label: normalizedLabel || `第 ${endDay + 1} 天`, lastChapterIndex: chapter.chapterIndex, updatedAt: now }
-  invalidateStoryTimeSources(novel)
+  const next = { ...novel, storyClock: { ...clock, history: [...history, record], confirmationSequence: order, currentDay: endDay,
+    label: normalizedLabel || `第 ${endDay + 1} 天`, lastChapterIndex: chapter.chapterIndex, updatedAt: now } }
+  const validAfter = reconnectStoryTime(next, clock, record, versions)
+  novel.storyClock = next.storyClock
   chapter.storyDaysElapsed = record.elapsedDays; chapter.storyDay = record.endDay
-  return { changed: true, record, projection: projectStoryTime(novel, chapter) }
+  return { changed: true, record, projection: projectChapterTime(next, chapter, validAfter) }
 }
 
 export function setStoryTimeOrigin(novel: Novel, day: number, label: string | undefined, now: string, id: () => string): StoryClock {
@@ -358,20 +464,26 @@ export function setStoryTimeOrigin(novel: Novel, day: number, label: string | un
   const record: StoryTimeRecord = { id: origin.id, kind: 'origin', status: 'current', boundary: 'origin', startDay: safeDay, endDay: safeDay,
     elapsedDays: 0, confirmedAt: now, confirmationOrder: order, source: 'author', label: display }
   if (!storyTimeRecordWellFormed(record) || history.some(row => row.id === record.id)) throw new Error('时间起点记录无效或标识重复。')
-  novel.storyClock = { ...clock, pendingOriginLabel: undefined, lastChapterIndex: -1, origin, history: [...history, record], confirmationSequence: order, currentDay: safeDay, label: display, updatedAt: now }
-  invalidateStoryTimeSources(novel)
+  const next = { ...novel, storyClock: { ...clock, pendingOriginLabel: undefined, lastChapterIndex: -1, origin,
+    history: [...history, record], confirmationSequence: order, currentDay: safeDay, label: display, updatedAt: now } }
+  reconnectStoryTime(next, clock, record)
+  novel.storyClock = next.storyClock
   return novel.storyClock
 }
 
 /** Mark source-bound records invalid while retaining their historical values. */
 export function invalidateStoryTimeSources(novel: Novel): number {
-  const valid = recordValidator(novel)
-  const invalid = records(novel.storyClock).filter(row => row.status === 'current' && !valid(row))
-  for (const row of invalid) {
-    row.status = 'invalid'
-    row.invalidReason = '时间来源格式、正文、章节顺序或紧邻依赖已失效、替代或删除。'
+  return invalidateRecords(records(novel.storyClock), recordValidator(novel))
+}
+
+function invalidateRecords(history: StoryTimeRecord[], valid: (row: StoryTimeRecord) => boolean): number {
+  let invalid = 0
+  for (const [index, row] of history.entries()) {
+    if (row.status !== 'current' || valid(row)) continue
+    history[index] = { ...row, status: 'invalid', invalidReason: invalidSourceReason }
+    invalid++
   }
-  return invalid.length
+  return invalid
 }
 
 export function storyTimeHistory(novel: Novel): StoryTimeRecord[] {

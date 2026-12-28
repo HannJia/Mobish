@@ -59,6 +59,30 @@ export function captureCreationBaseline(novel: Novel, draft?: CreationDraft): st
   return JSON.stringify([captureStoryContextBaseline(novel), editing, novel.characters, novel.eventLog, novel.chapterPlans])
 }
 
+const contextChangeLabels: Record<string, string> = { title: '书名', outline: '大纲', synopsis: '简介', volumes: '分卷', writingStyle: '文风',
+  settings: '作品设定', chapterLengthPolicy: '每章字数', storyTime: '故事时间', targetWordCountMin: '篇幅', targetWordCountMax: '篇幅', knowledgeBaseIds: '知识库' }
+const draftChangeLabels: Record<string, string> = { contract: '作品契约', skeletons: '故事骨架', selectedSkeletonId: '故事骨架', outlineCandidate: '大纲' }
+type CreationBaselineParts = [string, Partial<CreationDraft> | null, unknown, unknown, unknown]
+
+/** 开始编辑时已保存的契约；用来判断这份契约有没有在别处被改过。 */
+export function creationBaselineContract(baseline: string): StoryContract | undefined {
+  return baseline ? (JSON.parse(baseline) as CreationBaselineParts)[1]?.contract : undefined
+}
+
+/** 从开始编辑到现在，哪些内容变了：按作者看得懂的名字列出，只用来提示核对什么。 */
+export function describeCreationChanges(before: string, after: string): string[] {
+  const [oldContext, oldDraft, ...oldFacts] = JSON.parse(before) as CreationBaselineParts
+  const [newContext, newDraft, ...newFacts] = JSON.parse(after) as CreationBaselineParts
+  const changed = (labels: Record<string, string>, left: object, right: object) => Object.keys(labels)
+    .filter(key => JSON.stringify((left as Record<string, unknown>)[key]) !== JSON.stringify((right as Record<string, unknown>)[key]))
+    .map(key => labels[key])
+  return [...new Set([
+    ...changed(draftChangeLabels, oldDraft || {}, newDraft || {}),
+    ...changed(contextChangeLabels, JSON.parse(oldContext), JSON.parse(newContext)),
+    ...['人物', '事件', '章纲'].filter((_, index) => JSON.stringify(oldFacts[index]) !== JSON.stringify(newFacts[index])),
+  ])]
+}
+
 /** Operates only on the transaction's private aggregate. Publish all parts after durable commit. */
 export function applyCreationEdit(aggregate: StoryAggregate, edit: CreationEdit, expected: string, now: string, id: () => string): boolean {
   const { novel, workspace } = aggregate
@@ -189,7 +213,7 @@ export function applyCreationEdit(aggregate: StoryAggregate, edit: CreationEdit,
     if (!content) throw new Error('请填写有效的大纲内容')
     if (draft.contract.approval !== 'approved' || draft.approval.contract !== 'approved') throw new Error('请先确认作品契约')
     if (edit.source === 'model') buildConfirmedSkeletonConstraint(draft)
-    if (edit.importSkeleton) draft = saveSkeletonRevision(draft, { ...buildPlotSkeletonFromOutline(novel, content, now), id: id() }, 'import', now, id)
+    if (edit.importSkeleton) draft = saveSkeletonRevision(draft, { ...buildPlotSkeletonFromOutline(novel, content, now, draft.contract), id: id() }, 'import', now, id)
     draft = { ...draft, lastSurface: edit.importSkeleton ? 'skeleton' : 'outline', outlineCandidate: { content, source: edit.source, complete: edit.complete ?? true,
       skeletonId: edit.importSkeleton ? draft.editingSkeletonId : draft.selectedSkeletonId, contextBaseline: captureStoryContextBaseline(novel),
       directionSignature: creationDirectionSignature(draft), updatedAt: now }, updatedAt: now }

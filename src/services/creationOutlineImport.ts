@@ -98,7 +98,7 @@ function parseCharacters(text: string, existing: Novel['characters'], definition
   }
 }
 
-function mergeVolumePlanning(existing: Volume, parsed: Volume): Volume {
+function mergeVolumePlanning(existing: Volume, parsed: Volume, stated: boolean): Volume {
   const next = copy(existing)
   next.volumeIndex = parsed.volumeIndex
   next.title = parsed.title
@@ -108,16 +108,17 @@ function mergeVolumePlanning(existing: Volume, parsed: Volume): Volume {
   if (parsed.summary) next.summary = parsed.summary
   if (parsed.keyTurningPoints) next.keyTurningPoints = parsed.keyTurningPoints
   if (parsed.characterChanges) next.characterChanges = parsed.characterChanges
-  if (parsed.estimatedChapters > 0) next.estimatedChapters = parsed.estimatedChapters
-  if (parsed.estimatedWordCount > 0) next.estimatedWordCount = parsed.estimatedWordCount
+  // 大纲没写篇幅、只列了章标题时，数出来的章数不改作者填过的。
+  if (parsed.estimatedChapters > 0 && (stated || !next.estimatedChapters)) next.estimatedChapters = parsed.estimatedChapters
+  if (parsed.estimatedWordCount > 0 && (stated || !next.estimatedWordCount)) next.estimatedWordCount = parsed.estimatedWordCount
   return next
 }
 
-function mergeParsedVolumes(novel: Novel, parsed: Volume[]): Volume[] {
+function mergeParsedVolumes(novel: Novel, parsed: Volume[], stated: Volume[]): Volume[] {
   return parsed.map(volume => {
     const existing = novel.volumes.find(item => item.volumeIndex === volume.volumeIndex
       && identityKey(normalizeVolumeTitle(item.title).title || item.title) === identityKey(volume.title))
-    return existing ? mergeVolumePlanning(existing, volume) : copy(volume)
+    return existing ? mergeVolumePlanning(existing, volume, stated.some(item => item.volumeIndex === volume.volumeIndex && item.estimatedChapters > 0)) : copy(volume)
   })
 }
 
@@ -130,5 +131,5 @@ export function buildCreationOutlineImport(novel: Novel, outlineText: string, al
   const definitions: EntityDefinitionEdit[] = []
   parseForeshadowing(outlineText, novel.eventLog, definitions)
   parseCharacters(outlineText, novel.characters, definitions)
-  return { volumes: mergeParsedVolumes(novel, parsedVolumes), definitions }
+  return { volumes: mergeParsedVolumes(novel, parsedVolumes, parseVolumesFromText(outlineText, allowedBeatIds, false)), definitions }
 }

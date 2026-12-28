@@ -40,16 +40,33 @@ export function hasBlockingFindings(findings: ReviewFinding[]): boolean {
   return findings.some(isFindingBlocking)
 }
 
+export function chapterReviewId(chapterId: string, sourceVersionId: string) {
+  return 'review:' + chapterId + ':' + sourceVersionId
+}
+
+export function latestChapterReview(reviews: ChapterReview[] | undefined, chapterId: string): ChapterReview | undefined {
+  return reviews?.filter(review => review.chapterId === chapterId).sort((left, right) =>
+    (right.completedAt || right.startedAt).localeCompare(left.completedAt || left.startedAt))[0]
+}
+
 export function isReviewCurrent(review: ChapterReview, sourceVersionId: string): boolean {
   return review.sourceVersionId === sourceVersionId && review.status !== 'failed' && review.status !== 'running'
 }
 
+export function semanticReviewAccepted(review: ChapterReview): boolean {
+  return review.semanticChecksPassed === true || review.adviceOnly === true
+    || (!!review.requiredFindingIds?.length && review.requiredFindingIds.every(id =>
+      review.findings.some(finding => finding.id === id && finding.status === 'intentional')))
+}
+
+export function reviewChecksPassed(review: ChapterReview): boolean {
+  return review.deterministicChecksPassed && semanticReviewAccepted(review) && !hasBlockingFindings(review.findings)
+}
+
 export function canFinalizeChapter(review: ChapterReview, sourceVersionId: string): boolean {
   return isReviewCurrent(review, sourceVersionId)
-    && review.deterministicChecksPassed
-    && review.semanticChecksPassed === true
+    && reviewChecksPassed(review)
     && (review.status === 'ready_to_finalize' || review.status === 'approved')
-    && !hasBlockingFindings(review.findings)
 }
 
 export function markFindingStaleIfSourceChanged(

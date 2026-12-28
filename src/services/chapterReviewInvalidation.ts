@@ -1,4 +1,5 @@
-import type { Novel } from '@/types/novel'
+import type { Chapter, Novel } from '@/types/novel'
+import type { ReviewFinding } from '@/types/reconstruction'
 import type { KnowledgeBase } from '@/types/knowledge'
 import type { StoryAggregate } from './storyAggregate'
 import type { ChapterOrderOperation, ChapterOrderReview } from './chapterDeletionTransactions'
@@ -8,6 +9,10 @@ import { beginChapterReviewInvalidationScope, clearChapterReview, endChapterRevi
 import { createProjectionScope, withProjectionScope } from './effectiveStory'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { reviewCreationDraft } from './reconstructionPlanning'
+import { projectChapterReview } from './chapterReviewProjection'
+import { chapterReviewId, isReviewCurrent, latestChapterReview } from './reconstructionReview'
+import { canUseReviewFinding } from './reviewFindingCarry'
+import type { StoryTimeProjection } from './storyTime'
 
 interface ReviewIdentity { signature: string; sourceVersionId: string }
 
@@ -257,6 +262,37 @@ function replacementReviewRange(aggregate: StoryAggregate, knowledge: KnowledgeB
   return { previous, beforeKey, replaced, unresolved }
 }
 
+function rebindChapterReview(aggregate: StoryAggregate, chapter: Chapter, knowledge: KnowledgeBase[],
+  previous: ReviewIdentity, current: ReviewIdentity, previousTime?: StoryTimeProjection) {
+  const { novel, workspace } = aggregate
+  const review = latestChapterReview(workspace.chapterReviews, chapter.id)
+  if (!review?.completedAt || !isReviewCurrent(review, previous.sourceVersionId)
+    || chapter.contentReviewSignature !== previous.signature
+    || !isReviewCoverageComplete(chapter.contentReviewCoverage, previous.signature, chapter.content)) return false
+
+  if (previousTime) {
+    // 只换回审校所见的本章时间。前章、面板和本地检查仍取保存后的实际值。
+    const check = projectChapterReview(novel, chapter, { ...workspace, knowledge }, previousTime)
+    if (buildChapterReviewSignature(chapter.content, check.contextVersion) !== previous.signature) return false
+  }
+
+  // 正文和证据没变，只迁移原先单独绑定到这次审校的意见。
+  const body = buildAnalysisSourceVersionId(chapter.content)
+  const rebind = (row: ReviewFinding) => row.chapterId === chapter.id && canUseReviewFinding(row, body, previous.sourceVersionId, false)
+    ? { ...row, carriedReviewVersion: current.sourceVersionId } : row
+  workspace.reviewFindings = workspace.reviewFindings.map(rebind)
+  // 写作台按版本生成编号，须释放原编号供旧版本重审。
+  const id = review.id === chapterReviewId(chapter.id, previous.sourceVersionId)
+    ? chapterReviewId(chapter.id, current.sourceVersionId) : review.id
+  workspace.chapterReviews = workspace.chapterReviews!
+    .filter(row => row.chapterId !== chapter.id || row.sourceVersionId !== current.sourceVersionId)
+    .map(row => row === review ? { ...row, id, sourceVersionId: current.sourceVersionId, findings: row.findings.map(rebind) } : row)
+  chapter.contentReviewSignature = current.signature
+  // 已审完的断点只记录当时的请求，续审才需要核对 binding。
+  chapter.contentReviewCoverage = { ...chapter.contentReviewCoverage!, signature: current.signature }
+  return true
+}
+
 function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBase[],
   operation: (() => R) | ChapterOrderOperation<R>, awaitWarmup = false) {
   const { novel, workspace } = aggregate
@@ -319,22 +355,29 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
       if (order.changed.has(chapter.id) && chapter.content.trim()) invalidated.add(chapter.id)
       continue
     }
-    const previous = order ? order.beforeSignatures.get(chapter.id) : before.get(chapter.id)?.signature
+    const original = before.get(chapter.id)
+    const previous = order ? order.beforeSignatures.get(chapter.id) : original?.signature
     const current = after.get(chapter.id)
     if (previous === current?.signature) continue
-    // Accepting an already reviewed candidate may publish its matching report in this transaction.
-    const matchingReview = current && chapter.contentReviewSignature === current.signature
+    const previousTime = scope.previousChapterTimes.get(chapter.id)
+    const keptBody = scope.keptReviewBodies.get(chapter.id)
+    if ((previousTime || keptBody === chapter.content) && original && current
+      && rebindChapterReview(aggregate, chapter, capturedKnowledge, original, current, previousTime)) continue
+    // 候选稿可带入新审校，确认时间或故事变化不能让过期审校重新匹配。
+    const matchingReview = !previousTime && keptBody === undefined && current && chapter.contentReviewSignature === current.signature
       && isReviewCoverageComplete(chapter.contentReviewCoverage, current.signature, chapter.content)
       && workspace.chapterReviews?.some(review => review.chapterId === chapter.id
         && review.sourceVersionId === current.sourceVersionId && review.completedAt !== undefined
         && review.status !== 'running' && review.status !== 'failed')
     if (matchingReview) continue
+    const { status } = chapter
     clearChapterReview(chapter)
-    // Keep a finished status only where the operation asked for it (own-candidate
-    // acceptance, full-book replace) and for the body it registered. Review
-    // signature/coverage remain cleared until rereview.
+    // Keep a finished status only where the operation asked for it (chapter-driven
+    // changes, full-book replace), for the body it registered, and only if the
+    // operation did not reopen the chapter itself. Review signature/coverage
+    // remain cleared until rereview.
     const retained = scope.retainedStatuses.get(chapter.id)
-    if (retained && retained.content === chapter.content) chapter.status = retained.status
+    if (retained && retained.content === chapter.content && retained.status === status) chapter.status = status
     if (current) invalidated.add(chapter.id)
   }
   // Keep every returned registration array live while narrowing it to the actual

@@ -363,6 +363,56 @@ describe('V3 chapter session recovery lifecycle', () => {
     expect(markAiAccepted).toHaveBeenCalledWith('新增审校文字'.replace(/\s/g, '').length)
   })
 
+  const batchEdits = [
+    { findingIds: ['a'], start: 0, end: 2, suggested: '少年', text: '那个少年' },
+    { findingIds: ['b'], start: 5, end: 7, suggested: '停留', text: '等着' },
+  ]
+
+  it('一次采纳多处只生成一条已接受修订和一条版本，按处记录作者改字', async () => {
+    const before = session.content.value
+    const proposed = '那个少年在渡口等着。'
+    const revision = { id: 'batch', status: 'pending', baseContent: before, proposedContent: proposed, source: 'review' }
+    const appliedAt = '2026-12-27T00:00:00.000Z'
+    stores.novels.proposeChapterRevision = vi.fn().mockResolvedValue(revision)
+    stores.novels.acceptChapterRevision = vi.fn(async () => {
+      stores.novels.updateChapter('novel-1', 'chapter-1', { content: proposed })
+      const accepted = { ...revision, status: 'accepted', appliedAt }
+      stores.novels.getChapterRevisions.mockResolvedValue([accepted])
+      return accepted
+    })
+    expect(await session.acceptFindingBatch(before, batchEdits)).toBe(true)
+    expect(stores.novels.proposeChapterRevision).toHaveBeenCalledOnce()
+    expect(stores.novels.proposeChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', proposed, 'review',
+      '一起修改 · 2 处', { expectedBaseContent: before })
+    expect(stores.novels.acceptChapterRevision).toHaveBeenCalledWith('novel-1', 'chapter-1', 'batch', { edits: batchEdits })
+    expect(session.content.value).toBe(proposed)
+    expect(session.revisionHistory.value).toMatchObject([{ id: 'batch', status: 'accepted' }])
+    expect(session.pendingRevisions.value).toEqual([])
+    expect(chapter.versions).toHaveLength(1)
+    expect(JSON.parse(chapter.versions[0].snapshot).content).toBe(before)
+    expect(markAiAccepted).toHaveBeenCalledWith(2)
+    expect(stores.style.recordAcceptedEdit.mock.calls.map(([entry]) => entry)).toMatchObject([
+      { revisionId: 'batch:0', aiText: '少年', finalText: '那个少年', now: appliedAt },
+      { revisionId: 'batch:1', aiText: '停留', finalText: '等着', now: appliedAt },
+    ])
+  })
+
+  it('一起修改采纳失败时关闭刚建的候选，正文不变', async () => {
+    const before = session.content.value
+    const revision = { id: 'failed', status: 'pending' }
+    stores.novels.proposeChapterRevision = vi.fn().mockResolvedValue(revision)
+    stores.novels.getChapterRevisions.mockResolvedValue([revision])
+    stores.novels.acceptChapterRevision = vi.fn().mockRejectedValue(new Error('写盘失败'))
+    stores.novels.rejectChapterRevision.mockImplementation(async () => { revision.status = 'rejected' })
+    await expect(session.acceptFindingBatch(before, batchEdits)).rejects.toThrow('写盘失败')
+    expect(stores.novels.rejectChapterRevision).toHaveBeenCalledWith('failed')
+    await session.refreshRevision()
+    expect(session.pendingRevisions.value).toEqual([])
+    expect(session.content.value).toBe(before)
+    expect(chapter.content).toBe(before)
+    expect(chapter.versions).toEqual([])
+  })
+
   it('does not record a chapter achievement for a title or text still in the editor', async () => {
     session.title.value = '新章名'
     session.content.value = ' \n'

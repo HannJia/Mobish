@@ -37,6 +37,11 @@ export function chapterEndingPasses(check: ChapterEndingCheck): boolean {
   return check.isComplete === true
 }
 
+/** 缺省的续写指令只供模型使用。 */
+export function chapterEndingSuggestion(check: ChapterEndingCheck): string {
+  return check.continuationInstruction === UNKNOWN_CHAPTER_ENDING_CHECK.continuationInstruction ? '' : check.continuationInstruction
+}
+
 export function cleanEndingContinuation(text: string): string {
   return text
     .replace(/^\s*```(?:markdown|text)?\s*/i, '')

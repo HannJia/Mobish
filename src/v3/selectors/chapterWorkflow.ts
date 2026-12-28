@@ -2,11 +2,11 @@
 // 门槛与 commitChapterCompletion / finalizeStoryChapter 一致：这里只用于展示和决定主按钮，
 // 真正的校验仍在事务里执行，界面显示“可定稿”不代表跳过事务校验。
 import type { Chapter, Novel } from '@/types/novel'
-import type { CandidateChange, ChapterReview, ChapterWorkflowStatus, ReviewFinding } from '@/types/reconstruction'
+import type { CandidateChange, CanonMutationRecord, ChapterReview, ChapterWorkflowStatus, ReviewFinding } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
-import { buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
+import { buildChapterReviewSignature, buildChapterReviewSourceVersion, matchesChapterReviewBody } from '@/services/chapterReviewIdentity'
 import { isReviewCoverageComplete, normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
-import { isFindingBlocking } from '@/services/reconstructionReview'
+import { isFindingBlocking, reviewChecksPassed } from '@/services/reconstructionReview'
 import { getChapterSummaryStatus } from '@/services/derivedSources'
 import { isCurrentPendingCandidate, summarizePendingCanon } from './candidatePreview'
 import { isOpenReviewFinding } from '@/services/reviewFindingCarry'
@@ -39,6 +39,8 @@ export interface ChapterWorkflow {
   openFindings: ReviewFinding[]
   pendingCandidates: CandidateChange[]
   gate: GateItem[]
+  /** 定稿后正文被全书替换改过，入典的故事变化还是按旧正文记的，AI 不会参考。 */
+  storyOutdated: boolean
   /** 主按钮：完成本章 / 定稿 / 无 */
   primary: 'complete' | 'finalize' | null
 }
@@ -48,6 +50,24 @@ export const WORKFLOW_STEPS: Array<{ status: ChapterWorkflowStatus; label: strin
   { status: 'reviewing', label: '审校' }, { status: 'needs_revision', label: '待修订' },
   { status: 'ready_to_finalize', label: '可定稿' }, { status: 'finalized', label: '定稿' },
 ]
+
+function reviewDetail(review: ChapterReview, passed: boolean): string {
+  if (!review.deterministicChecksPassed) return '自动检查发现问题，请先修改正文后重审。'
+  const count = review.requiredFindingIds?.length
+  const waived = new Set(review.findings.filter(item => item.status === 'intentional').map(item => item.id))
+  // 标过「有意设计」的不再算；AI 判通过但仍有阻塞批注时按批注数说明。
+  const remaining = count ? review.requiredFindingIds!.filter(id => !waived.has(id)).length : review.findings.filter(isFindingBlocking).length
+  if (!passed) return remaining
+    ? `还有 ${remaining} 条必改问题。改好正文后重审，或把确实有意保留的标为「有意设计」。`
+    : '审校报告没有写清必改问题，请重审本章。'
+  if (review.semanticChecksPassed) return '当前正文已审校通过'
+  return review.adviceOnly ? '已审校，只有建议，没有必改问题' : `作者确认保留 ${count} 处有意设计`
+}
+
+export function hasChapterPlan(novel: Novel, chapter: Chapter): boolean {
+  return Boolean(novel.chapterPlans?.some(plan => plan.targetChapterStart <= chapter.chapterIndex && plan.targetChapterEnd >= chapter.chapterIndex)
+    || chapter.sceneNotes?.length)
+}
 
 export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkflow {
   const { chapter, content } = input
@@ -71,8 +91,8 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   const openFindings = input.findings.filter(isOpenReviewFinding)
   const coverage = stored && stored.signature === signature
     ? { completed: stored.completedChunks, total: stored.totalChunks, covered: stored.coveredCharacters, chars: stored.totalCharacters } : null
-  const reviewPassed = reviewCurrent && review!.deterministicChecksPassed && review!.semanticChecksPassed === true
-    && (review!.status === 'ready_to_finalize' || review!.status === 'approved') && !blockers.length
+  const reviewPassed = reviewCurrent && reviewChecksPassed({ ...review!, findings: current })
+    && (review!.status === 'ready_to_finalize' || review!.status === 'approved')
 
   let status: ChapterWorkflowStatus
   if (chapter.status === 'finalized' || locked) status = 'finalized'
@@ -84,11 +104,13 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
   else status = 'drafting'
 
   const summary = saved ? getChapterSummaryStatus(chapter) : 'stale'
+  // 完成本章会自己先审校；已经完成、只差定稿的不会，要作者重审。
+  const finalizing = chapter.status === 'completed' && saved
   const gate: GateItem[] = [
     { key: 'saved', label: '正文已保存', state: saved ? 'ok' : 'todo', detail: saved ? '已保存' : '有未保存的修改' },
     { key: 'time', label: '故事时间', state: input.storyTimeKnown ? 'ok' : 'todo', detail: input.storyTimeKnown ? '已确认' : '完成前需确认本章经过的天数' },
     { key: 'review', label: '全章审校', state: reviewPassed ? 'ok' : reviewCurrent ? 'block' : 'todo',
-      detail: reviewPassed ? '当前正文已审校通过' : reviewCurrent ? '审校未通过' : coverage ? `已覆盖 ${coverage.completed}/${coverage.total} 段` : '当前正文尚未审校' },
+      detail: reviewCurrent ? reviewDetail({ ...review!, findings: current }, reviewPassed) : coverage ? `已覆盖 ${coverage.completed}/${coverage.total} 段` : finalizing ? '当前正文尚未审校' : '完成本章时自动审校' },
     { key: 'blockers', label: '阻塞问题', state: blockers.length ? 'block' : 'ok', detail: blockers.length ? `${blockers.length} 条待处理` : '无' },
     { key: 'summary', label: '章节总结', state: summary === 'current' ? 'ok' : 'todo', detail: summary === 'current' ? '已是当前版本' : '完成本章时生成' },
     { key: 'candidates', label: '故事变化候选', state: pendingCandidates.length ? 'block' : 'ok',
@@ -96,10 +118,13 @@ export function deriveChapterWorkflow(input: ChapterWorkflowInput): ChapterWorkf
     { key: 'revision', label: '待确认修订', state: input.hasPendingRevision ? 'block' : 'ok', detail: input.hasPendingRevision ? '先采纳或放弃浮签' : '无' },
   ]
 
+  const confirmed = input.candidates.some(item => (item.status === 'accepted' || item.status === 'edited') && item.sourceVersionId && item.sourceVersionId !== version)
+  const storyOutdated = chapter.status === 'finalized' && saved && confirmed && !(reviewCurrent && review!.status === 'approved')
+    && !input.candidates.some(item => item.sourceVersionId === version && item.status !== 'stale')
   let primary: ChapterWorkflow['primary'] = null
-  if (status !== 'finalized' && !locked) primary = chapter.status === 'completed' && saved ? 'finalize' : 'complete'
+  if ((status !== 'finalized' || storyOutdated) && !locked) primary = finalizing ? 'finalize' : 'complete'
 
-  return { status, locked, saved, reviewCurrent, coverage, blockers, openFindings, pendingCandidates, gate, primary }
+  return { status, locked, saved, reviewCurrent, coverage, blockers, openFindings, pendingCandidates, gate, storyOutdated, primary }
 }
 
 export function selectChapterPendingCanon(novelId: string, chapterId: string, content: string, candidates: readonly CandidateChange[]) {
@@ -131,10 +156,34 @@ export function derivePreviousChapterPendingCanon(novel: Pick<Novel, 'id' | 'cha
   return previous ? deriveChapterPendingCanon(novel.id, previous, candidates, '上一章') : null
 }
 
+/** 定稿的章审校依据变了：状态不撤，只说明为什么可以重审。空字符串表示不用提。 */
+export function finalizedRecheckReason(novel: Pick<Novel, 'chapters'>, chapter: Chapter, reviewCurrent: boolean,
+  latestReview: ChapterReview | undefined, canonMutations?: readonly Pick<CanonMutationRecord, 'chapterId' | 'appliedAt'>[],
+): '' | '正文替换过' | '前面改过' | '设定或资料改过' {
+  if (chapter.status !== 'finalized' || reviewCurrent || !latestReview || !chapter.content.trim()) return ''
+  if (!matchesChapterReviewBody(latestReview.sourceVersionId, chapter.content)) return '正文替换过'
+  const { completedAt } = latestReview
+  if (completedAt) {
+    const earlier = new Set<string>()
+    for (const row of novel.chapters) {
+      if (row.chapterIndex >= chapter.chapterIndex) continue
+      if (row.updatedAt > completedAt) return '前面改过'
+      earlier.add(row.id)
+    }
+    if (canonMutations?.some(row => row.chapterId && row.appliedAt > completedAt && earlier.has(row.chapterId))) return '前面改过'
+  }
+  return '设定或资料改过'
+}
+
+/** 本章自己没改，只是前面这一章的故事时间还没重新确认。 */
+export function storyTimeWaitText(waiting: Pick<Chapter, 'chapterIndex'>): string {
+  return `第 ${waiting.chapterIndex + 1} 章的故事时间还没确认。确认后结束日没变的话，本章会自动接上，不用再填。`
+}
+
 /** 目录树的状态点颜色 */
-export function chapterDot(chapter: Pick<Chapter, 'status' | 'content'>): 'done' | 'lock' | 'work' | 'ok' | 'empty' {
+export function chapterDot(chapter: Pick<Chapter, 'status' | 'content' | 'contentReviewSignature'>): 'done' | 'recheck' | 'lock' | 'work' | 'ok' | 'empty' {
   if (chapter.status === 'locked') return 'lock'
-  if (chapter.status === 'finalized') return 'done'
+  if (chapter.status === 'finalized') return !chapter.contentReviewSignature && chapter.content.trim() ? 'recheck' : 'done'
   if (chapter.status === 'completed' || chapter.status === 'reviewed') return 'ok'
   return chapter.content.trim() ? 'work' : 'empty'
 }

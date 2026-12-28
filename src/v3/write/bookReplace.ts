@@ -1,9 +1,9 @@
 // 写作台「全书替换」：按查找结果勾选要替换的位置，算出每章替换后的正文，以及预览用的差异段落。
 // 第几处的数法和查找一致：从 0 数、不重叠（见 writeFind.nthIndex）。
 import type { Chapter } from '@/types/novel'
-
-/** 预览里的一小段：原样的文字，或一处替换（删掉 del、换上 ins）。 */
-export type ReplacePiece = { text: string } | { del: string; ins: string }
+import type { BookTextPlace } from '@/services/bookTextReplace'
+import { replaceFieldOccurrences, replaceOccurrences, type ReplacePiece } from '@/services/replaceOccurrences'
+export { replaceOccurrences, type ReplacePiece }
 
 export interface ChapterReplacePlan {
   chapterId: string
@@ -15,8 +15,11 @@ export interface ChapterReplacePlan {
   paragraphs: ReplacePiece[][]
 }
 
-/** 查找栏确认替换后交给写作台保存的内容。 */
-export interface BookReplaceRequest { query: string; replacement: string; plans: ChapterReplacePlan[] }
+/** 查找栏确认替换后交给写作台保存的内容；places 是一起换的总纲、章纲、人物等资料。 */
+export interface BookReplaceRequest { query: string; replacement: string; plans: ChapterReplacePlan[]; places: BookTextPlace[] }
+
+/** 预览里的一块：一章正文，或一处资料。 */
+export interface ReplacePreviewBlock { key: string; label: string; count: number; paragraphs: ReplacePiece[][] }
 
 /** 查找栏里取消勾选的位置：整章，或某章的第 n 处。 */
 export interface ReplaceSkips { chapters: ReadonlySet<string>; hits: ReadonlySet<string> }
@@ -51,20 +54,10 @@ function changedParagraphs(pieces: ReplacePiece[]): ReplacePiece[][] {
   }))
 }
 
-/** 把 text 里的 query 换成 replacement；skip(n) 为真的第 n 处保留原样。 */
-export function replaceOccurrences(text: string, query: string, replacement: string, skip: (nth: number) => boolean = () => false) {
-  const pieces: ReplacePiece[] = []
-  let after = '', from = 0, nth = 0, count = 0
-  for (let at = query ? text.indexOf(query) : -1; at >= 0; at = text.indexOf(query, at + query.length), nth++) {
-    if (skip(nth)) continue
-    if (at > from) pieces.push({ text: text.slice(from, at) })
-    pieces.push({ del: query, ins: replacement })
-    after += text.slice(from, at) + replacement
-    from = at + query.length
-    count++
-  }
-  if (from < text.length) pieces.push({ text: text.slice(from) })
-  return { text: after + text.slice(from), count, pieces }
+/** 一处资料替换前后的差异，写法和正文预览一样。 */
+export function previewPlace(place: BookTextPlace, query: string, replacement: string, skip?: (nth: number) => boolean): ReplacePreviewBlock {
+  const { pieces } = replaceFieldOccurrences(place.before, query, replacement, place.separable ? skip : undefined)
+  return { key: place.key, label: place.label, count: place.count, paragraphs: changedParagraphs(pieces) }
 }
 
 /**

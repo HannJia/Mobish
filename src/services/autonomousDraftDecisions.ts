@@ -7,6 +7,7 @@ import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildRevi
 import { markCandidateStaleIfSourceChanged } from './reconstructionReview'
 import { countNovelWords } from '@/utils/format'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
+import { retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './storyImpactTransactions'
 
@@ -50,6 +51,7 @@ export function decideAutonomousDraft(aggregate: StoryAggregate, runId: string, 
     workspace.creationDraft, workspace.canonMutations, workspace.storyMemories))
   const inputs = new Map(novel.chapters.map(row => [row.id, signature(row)]))
   const contentChanged = chapter.content !== draft.content
+  retainFinalizedChapterStatuses(novel)
   if (contentChanged) {
     const snapshot = JSON.stringify({ title: chapter.title, content: chapter.content, summary: chapter.summary, summarySource: chapter.summarySource, status: chapter.status })
     chapter.versions = [...(chapter.versions || []), { id: 'accept:' + draft.id + ':' + now, label: '接受自动候选稿前版本', savedAt: now, snapshot }].slice(-20)

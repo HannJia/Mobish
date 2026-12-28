@@ -26,6 +26,17 @@ export function tidyGeneratedFragment(text: string): string {
 }
 
 /**
+ * 从别处粘进正文的文字：段落之间大多隔着空行（AI 回复、网页都这样），空行就只是段距，按上面的规则去掉；
+ * 只有少数地方有空行的，那是作者留的场景分隔，原样保留。
+ */
+export function tidyPastedText(text: string): string {
+  const core = text.replace(/\r\n?/g, '\n').trim()
+  const gaps = core.match(/\n\s*/g) ?? []
+  const spaced = gaps.filter(gap => gap.indexOf('\n', 1) > 0).length
+  return spaced * 2 > gaps.length ? tidyGeneratedFragment(text) : text
+}
+
+/**
  * 手机发布格式：每段段首两个全角空格，段与段之间空一行；原文里的场景分隔（连续空行）多空一行保留。
  * 只用于复制出去和导出的文字，编辑器里的正文不变。
  */

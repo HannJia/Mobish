@@ -38,6 +38,11 @@ export function exportInspirationArchive(novel: Novel, format: 'markdown' | 'jso
   downloadFile(`${filename}-灵感记录.md`, lines.join('\n'), 'text/markdown;charset=utf-8')
 }
 
+/** 子类型可以不填，不留下多余的「·」。 */
+export function genreText(novel: Novel): string {
+  return [novel.genreLabel, novel.subGenreLabel].filter(Boolean).join(' · ')
+}
+
 // 导出为 TXT 文本：正文按手机发布格式排（段首两个全角空格、段间空一行）
 export function exportToTXT(sourceNovel: Novel, options: { bodyOnly?: boolean } = {}): number {
   const { novel, removed } = cleanNovelForExport(sourceNovel)
@@ -46,7 +51,7 @@ export function exportToTXT(sourceNovel: Novel, options: { bodyOnly?: boolean } 
   // 标题和基本信息
   lines.push(`《${novel.title}》`)
   if (!options.bodyOnly) {
-    lines.push(`类型：${novel.genreLabel} · ${novel.subGenreLabel}`)
+    lines.push(`类型：${genreText(novel)}`)
     lines.push(`标签：${novel.tags.join('、') || '无'}`)
   }
   lines.push('')
@@ -111,7 +116,7 @@ export function exportToWordHtml(sourceNovel: Novel, options: { bodyOnly?: boole
 
   // 标题
   html.push(`<h1>《${escapeHtml(novel.title)}》</h1>`)
-  if (!options.bodyOnly) html.push(`<div class="meta">${escapeHtml(novel.genreLabel)} · ${escapeHtml(novel.subGenreLabel)}</div>`)
+  if (!options.bodyOnly) html.push(`<div class="meta">${escapeHtml(genreText(novel))}</div>`)
 
   // 简介
   if (novel.synopsis && !options.bodyOnly) {

@@ -26,6 +26,42 @@ function setup() {
   return { chat, id, first, second, scope, store, config }
 }
 
+describe('对话中的前文原文', () => {
+  const price = '鲛脂怎么卖？\n一两要十二块灵石。'
+
+  async function ask(contents: string[], current: number | null) {
+    const { first, store, scope } = setup()
+    const chapters = contents.map(content => store.addChapter(first.id, { content })!)
+    const chapterId = current === null ? '' : chapters[current].id
+    const chat = scope.run(() => useAssistantChat(() => first.id, () => chapterId))!
+    vi.mocked(chatWithOptionalSearch).mockResolvedValue({ content: '已回答' })
+    chat.inputText.value = '鲛脂多少灵石一两'
+    await chat.sendMessage()
+    scope.stop()
+    return vi.mocked(chatWithOptionalSearch).mock.calls[0][0].messages[0].content
+  }
+
+  it('在第三章问价格时，附上第一章的原句并要求注明章号', async () => {
+    const prompt = await ask([price, '次日启程。', '船靠了岸。'], 2)
+    expect(prompt).toContain('第1章：\n' + price)
+    expect(prompt).toContain('作者问到的细节先看原文，以原文为准，并说明在第几章。')
+    expect(prompt).toContain('我手头的资料里没有')
+    expect(prompt).not.toContain('没有原文')
+  })
+
+  it('在第二章问价格时不带第三章，保留原来的提示', async () => {
+    const prompt = await ask(['启程。', '船靠了岸。', price], 1)
+    expect(prompt).not.toContain('一两要十二块灵石。')
+    expect(prompt).not.toContain('【前文原文片段】')
+    expect(prompt).toContain('前面各章这里只有摘要和回顾，没有原文。')
+  })
+
+  it('没有当前章时能找到最后一章的原句', async () => {
+    const prompt = await ask(['启程。', '船靠了岸。', price], null)
+    expect(prompt).toContain('第3章：\n' + price)
+  })
+})
+
 describe('chat lifecycle and book isolation', () => {
   it('uses valid earlier manuscript memories and omits future or changed ones', async () => {
     const { first, scope, store } = setup()
@@ -106,7 +142,9 @@ describe('chat lifecycle and book isolation', () => {
     }
     expect(await ask()).not.toContain('白塔钥匙归苏禾')
     store.updateChapter(first.id, chapter.id, { summary: chapter.summary })
-    expect(await ask()).toContain('白塔钥匙归苏禾')
+    const asked = await ask()
+    expect(asked).toContain('白塔钥匙归苏禾')
+    expect(asked).toContain('不要说正文没写过')
     store.updateChapter(first.id, chapter.id, { content: '作者修改了正文。' })
     expect(await ask()).not.toContain('白塔钥匙归苏禾')
     scope.stop()

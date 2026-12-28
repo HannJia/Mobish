@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveChapterPendingCanon, deriveChapterWorkflow, derivePreviousChapterPendingCanon, type ChapterWorkflowInput } from './chapterWorkflow'
+import { chapterDot, deriveChapterPendingCanon, deriveChapterWorkflow, derivePreviousChapterPendingCanon, finalizedRecheckReason, type ChapterWorkflowInput } from './chapterWorkflow'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import type { Chapter } from '@/types/novel'
@@ -50,6 +50,25 @@ describe('deriveChapterWorkflow', () => {
     Object.assign(covered.contentReviewCoverage!, { status: 'running', completedChunks: 0, coveredCharacters: 0 })
     expect(deriveChapterWorkflow(matched)).toMatchObject({ reviewCurrent: false, status: 'reviewing', coverage: { completed: 0 } })
   })
+  it('全章审校使用当前批注，区分直接通过、建议、有意设计和未通过原因', () => {
+    const signature = buildChapterReviewSignature(content, 'ctx')
+    const covered = chapter({ contentReviewSignature: signature, contentReviewCoverage: {
+      signature, totalChunks: 1, completedChunks: 1, coveredCharacters: content.length, totalCharacters: content.length,
+      globalStatus: 'not-needed', status: 'complete',
+    } })
+    const gate = (over: Partial<ChapterReview>, findings: ReviewFinding[] = []) =>
+      deriveChapterWorkflow(input({ chapter: covered, latestReview: review({ semanticChecksPassed: false, ...over }), findings }))
+        .gate.find(row => row.key === 'review')
+    expect(gate({ semanticChecksPassed: true })?.detail).toBe('当前正文已审校通过')
+    expect(gate({ adviceOnly: true })?.detail).toBe('已审校，只有建议，没有必改问题')
+    expect(gate({ adviceOnly: true, deterministicChecksPassed: false })?.detail).toBe('自动检查发现问题，请先修改正文后重审。')
+    expect(gate({})).toMatchObject({ state: 'block', detail: '审校报告没有写清必改问题，请重审本章。' })
+    const required = { requiredFindingIds: [blocker.id], findings: [blocker] }
+    expect(gate(required, [{ ...blocker, status: 'intentional' }])).toMatchObject({ state: 'ok', detail: '作者确认保留 1 处有意设计' })
+    expect(gate(required, [{ ...blocker, status: 'accepted' }])).toMatchObject({ state: 'block', detail: expect.stringContaining('1 条必改问题') })
+    expect(gate(required)?.state).toBe('block')
+    expect(gate({ requiredFindingIds: [] })?.state).toBe('block')
+  })
   it('counts only current-version blockers and pending candidates', () => {
     const wf = deriveChapterWorkflow(input({ findings: [blocker, { ...blocker, id: 'old', sourceVersionId: 'x' }],
       candidates: [{ id: 'k', status: 'proposed', sourceVersionId: buildAnalysisSourceVersionId(content) } as never, { id: 'k2', status: 'proposed', sourceVersionId: 'x' } as never] }))
@@ -63,8 +82,47 @@ describe('deriveChapterWorkflow', () => {
     expect(done.status).toBe('finalized')
     expect(done.primary).toBeNull()
   })
+  it('定稿后正文被替换过、故事变化还按旧正文记着时，可以再完成一次来重新提取', () => {
+    const finalized = chapter({ status: 'finalized' }), old = candidate('fact', { status: 'accepted', sourceVersionId: 'old-body' })
+    expect(deriveChapterWorkflow(input({ chapter: finalized, candidates: [old] }))).toMatchObject({ status: 'finalized', storyOutdated: true, primary: 'complete' })
+    // 已经按现在的正文核对过、从没入过典、锁定的章都不用。
+    expect(deriveChapterWorkflow(input({ chapter: finalized, candidates: [old, candidate('fact', { id: 'now', status: 'accepted' })] }))).toMatchObject({ storyOutdated: false, primary: null })
+    expect(deriveChapterWorkflow(input({ chapter: finalized, candidates: [{ ...old, status: 'rejected' }] })).primary).toBeNull()
+    expect(deriveChapterWorkflow(input({ chapter: chapter({ status: 'locked' }), candidates: [old] })).primary).toBeNull()
+  })
   it('offers finalize once the chapter is completed with pending candidates', () => {
     expect(deriveChapterWorkflow(input({ chapter: chapter({ status: 'completed' }) })).primary).toBe('finalize')
+  })
+})
+
+describe('定稿后可以重审', () => {
+  it('先看本章正文，再看前章的修改和入典时间', () => {
+    const completedAt = '2026-01-02', appliedAt = '2026-01-03'
+    const first = chapter({ id: 'first', updatedAt: completedAt })
+    const current = chapter({ status: 'finalized', chapterIndex: 1, updatedAt: appliedAt })
+    const later = chapter({ id: 'later', chapterIndex: 2, updatedAt: appliedAt })
+    const novel = { chapters: [later, current, first] }, latest = review({ completedAt })
+    expect(finalizedRecheckReason(novel, current, false, latest, [
+      { chapterId: first.id, appliedAt: completedAt }, { chapterId: current.id, appliedAt }, { chapterId: later.id, appliedAt },
+    ])).toBe('设定或资料改过')
+    expect(finalizedRecheckReason(novel, current, false, latest, [{ chapterId: first.id, appliedAt }])).toBe('前面改过')
+    first.updatedAt = appliedAt
+    expect(finalizedRecheckReason(novel, current, false, latest, [])).toBe('前面改过')
+    current.content += '雨停了。'
+    expect(finalizedRecheckReason(novel, current, false, latest, [])).toBe('正文替换过')
+  })
+
+  it('只提示有正文、审校过且审校已失效的定稿章', () => {
+    const row = chapter({ status: 'finalized' }), novel = { chapters: [row] }
+    expect(finalizedRecheckReason(novel, row, true, review(), [])).toBe('')
+    expect(finalizedRecheckReason(novel, row, false, undefined, [])).toBe('')
+    expect(finalizedRecheckReason(novel, { ...row, content: ' ' }, false, review(), [])).toBe('')
+    expect(finalizedRecheckReason(novel, { ...row, status: 'locked' }, false, review(), [])).toBe('')
+    expect(finalizedRecheckReason(novel, { ...row, status: 'completed' }, false, review(), [])).toBe('')
+    expect(chapterDot(row)).toBe('recheck')
+    expect(chapterDot({ ...row, contentReviewSignature: 'current' })).toBe('done')
+    expect(chapterDot({ ...row, content: ' ' })).toBe('done')
+    expect(chapterDot({ ...row, status: 'locked' })).toBe('lock')
   })
 })
 

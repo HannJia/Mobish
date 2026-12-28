@@ -252,6 +252,7 @@ function runtimeFor(novelId: string, writingModel: ModelConfig, progress: unknow
     getCreationDraft: () => workspace.getCreationDraft(novelId),
     getCanonMutations: () => workspace.getCanonMutations(novelId),
     getStoryMemories: () => workspace.getStoryMemories(novelId),
+    getReviewFindings: () => workspace.getReviewFindings(novelId),
     writingModel,
     reviewModel: writingModel,
     analysisModel: writingModel,

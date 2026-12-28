@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { anchorFindings, candidateAnchor, findingMarks, locateQuote, relocateFindings, revisionPreview, staleFindingMarks } from './marks'
+import { anchorFindings, candidateAnchor, findingMarks, fixableFindingRanges, locateQuote, relocateFindings, revisionPreview, staleFindingMarks } from './marks'
 import type { CandidateChange } from '@/types/reconstruction'
 import type { ChapterRevision } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
@@ -19,6 +19,10 @@ describe('locateQuote', () => {
     expect(locateQuote(text, '他推门进来。')).toBeNull()
     expect(locateQuote(text, '不存在的话')).toBeNull()
   })
+  it('逐字找不到时只用唯一的放宽匹配', () => {
+    expect(locateQuote(text, '灯还亮着。 他推门进来。')).toEqual({ start: 6, end: 18 })
+    expect(locateQuote(text, '他推门进来！', 1)).toBeNull()
+  })
   it('keeps a bare range without quote but drops empty ones', () => {
     expect(locateQuote(text, undefined, 0, 3)).toEqual({ start: 0, end: 3 })
     expect(locateQuote(text, undefined, 3, 3)).toBeNull()
@@ -36,6 +40,17 @@ describe('anchorFindings', () => {
   it('maps statuses and severities to mark classes', () => {
     const items = anchorFindings(text, [base({ id: 'a', quotedText: '屋里没人' }), base({ id: 'b', quotedText: '灯还亮着', severity: 'warning', status: 'accepted' })])
     expect(findingMarks(items).map(m => [m.id, m.cls])).toEqual([['f:b', 'mk-ok'], ['f:a', 'mk-block']])
+  })
+  it('同一条新旧批注的各处共用编号和具体标题，旧批注只改唯一的原句', () => {
+    const row = base({ id: 'report:a', title: '叙事质量', startOffset: 10,
+      explanation: '[叙事质量] 两处重复\n- 证据：“他推门进来。”“灯还亮着。”' })
+    const current = anchorFindings(text, [row]), previous = relocateFindings(text, [row])
+    expect(current[0].anchors).toEqual([{ start: 6, end: 11 }, { start: 12, end: 18 }])
+    expect(current[0].anchor).toEqual(current[0].anchors[0])
+    expect(findingMarks(current).map(mark => [mark.id, mark.title])).toEqual([['f:report:a', '两处重复'], ['f:report:a', '两处重复']])
+    expect(staleFindingMarks(previous).map(mark => mark.start)).toEqual([6, 12])
+    expect(fixableFindingRanges(text, [{ ...row, startOffset: 12 }], () => false).get(row.id)).toEqual([{ start: 6, end: 11 }])
+    expect(anchorFindings(text, [base({ startOffset: 1, endOffset: 3 })])[0].anchors).toEqual([{ start: 1, end: 3 }])
   })
   it('将当前章节证据定位为伏笔标记，不借用其他章节引文', () => {
     const evidence = { id: 'e1', sourceType: 'chapter' as const, sourceId: 'c', quote: '屋里没人' }

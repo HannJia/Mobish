@@ -92,6 +92,28 @@ describe('正文与定稿检查共享滚动区域', () => {
   })
 })
 
+describe('粘贴', () => {
+  function paste(data: Record<string, string>) {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: (type: string) => data[type] ?? '', files: [], types: Object.keys(data) } })
+    wrapper.get('.pte-doc').element.dispatchEvent(event)
+  }
+
+  it('从对话里复制来的续写不带进多余空行', async () => {
+    const { editor } = await openEditor('第一段。')
+    placeCaretAtEnd(editor)
+    paste({ 'text/plain': '\n\n他推开门。\n\n没人应声。' })
+    expect(wrapper.emitted('update:modelValue')!.slice(-1)[0]).toEqual(['第一段。\n他推开门。\n没人应声。'])
+  })
+
+  it('正文里自己复制的一段保留场景分隔', async () => {
+    const { editor } = await openEditor('第一段。')
+    placeCaretAtEnd(editor)
+    paste({ 'text/plain': '夜。\n\n次日。', 'text/html': '<p data-pm-slice="1 1 []">夜。</p>' })
+    expect(wrapper.emitted('update:modelValue')!.slice(-1)[0]).toEqual(['第一段。夜。\n\n次日。'])
+  })
+})
+
 describe('输入法组合输入边界', () => {
   it('组合中途不向外发出中间态，组合结束后同步已确认文本', async () => {
     const { editor } = await openEditor('正文')

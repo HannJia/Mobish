@@ -4,7 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { Novel } from '@/types/novel'
 import type { ChapterReview } from '@/types/reconstruction'
 import { characterStateFixture, knowledgeCandidate, relationshipCandidate, stateTestTime as now } from '@/test/characterStateFixture'
-import { emptyProjectWorkspace, plannedProjectWorkspace } from '@/test/projectBackupFixture'
+import { createTestProjectBackup, emptyProjectWorkspace, plannedProjectWorkspace } from '@/test/projectBackupFixture'
+import { parseProjectBackup } from './projectBackup'
+import { historyScope, prepareHistoryRestore } from './projectHistoryMerge'
 import { validateReconstructionWorkspaces as validate } from './reconstructionBackupValidation'
 import { applyCandidateChangeToCanon } from './reconstructionCanon'
 import { acceptCandidateChange } from './reconstructionReview'
@@ -80,6 +82,21 @@ describe('V2 reconstruction backup validation', () => {
     expect(() => validate([next], [novel])).not.toThrow()
     changeAt(candidate, path as string, replacement)
     expect(() => validate([next], [novel])).toThrow((path as string).replace(/\.(\d+)/g, '[$1]'))
+  })
+
+  it('备份往返保留手动审校依据，历史恢复清除放行依据', () => {
+    const { novel, workspace } = fixture()
+    const review = workspace.chapterReviews[0]
+    review.requiredFindingIds = [review.findings[0].id]
+    workspace.chapterReviews.push({ ...review, id: 'advice', sourceVersionId: 'other-version',
+      adviceOnly: true, requiredFindingIds: undefined, findings: [] })
+    const backup = parseProjectBackup(JSON.stringify(createTestProjectBackup([novel], [], [], [], [workspace])))
+    expect(backup.reconstructionWorkspaces[0].chapterReviews).toEqual(workspace.chapterReviews)
+    const restored = prepareHistoryRestore(backup, historyScope(backup, novel.id), [])
+    for (const row of restored.workspace!.chapterReviews) {
+      expect(row.adviceOnly).toBeUndefined()
+      expect(row.requiredFindingIds).toBeUndefined()
+    }
   })
 
   it('accepts foreshadowing review findings in backups', () => {
@@ -227,6 +244,7 @@ describe('V2 reconstruction backup validation', () => {
     ['reviewFindings.0.blocksFinalization', 'false'], ['reviewFindings.0.evidence', {}], ['reviewFindings.0.startOffset', -1],
     ['chapterReviews.0.status', 'completed'], ['chapterReviews.0.findings', null], ['chapterReviews.0.candidateChanges', undefined],
     ['chapterReviews.0.deterministicChecksPassed', 1], ['chapterReviews.0.semanticChecksPassed', 'true'],
+    ['chapterReviews.0.adviceOnly', 'true'], ['chapterReviews.0.requiredFindingIds', 'finding'], ['chapterReviews.0.requiredFindingIds', ['']],
     ['chapterReviews.0.findings.0.blocksFinalization', 0], ['chapterReviews.0.candidateChanges.0.status', 'approved'],
     ['canonMutations.0.type', 'execute'], ['canonMutations.0.characterState.kind', 'state'], ['canonMutations.0.characterState.after', null],
     ['canonMutations.0.characterState.after.state', 'unknown'], ['canonMutations.0.characterState.after.knownSinceChapter', -1],

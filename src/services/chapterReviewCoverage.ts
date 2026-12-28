@@ -1,4 +1,4 @@
-import { contentReviewVerdict } from './contentReview'
+import { contentReviewVerdict, declaredRequiredCount, isAdviceOnlyReview } from './contentReview'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { REVIEW_CHUNK_SIZE, REVIEW_CHUNK_OVERLAP, splitReviewChunks, readReviewChunkFacts, isReviewCheckpoint, copyReviewCheckpoint, type ReviewCheckpoint, type ReviewChunk } from './chapterReviewCheckpoint'
 export { REVIEW_CHUNK_SIZE, MAX_REVIEW_CHUNKS, splitReviewChunks } from './chapterReviewCheckpoint'
@@ -107,9 +107,10 @@ export async function requestChapterReviewWithCoverage(
     emit()
     const scope = `覆盖范围：${reviewCoverageLabel(coverage)}。${chunks.length > 1 ? '分段检查原文，并基于各段事实摘要核对全章关系；摘要不能代替原文细节。' : ''}`
     if (chunks.length === 1) return `${scope}\n\n${reports[0]}`
-    const needsChanges = reports.some(report => contentReviewVerdict(report) !== 'passed')
-    const required = reports.reduce((total, report) => total + Number(report.match(/必改数量[：:]\s*(\d+)/)?.[1] || 0), 0)
-    return `# 全章审查汇总\n\n${scope}\n\n## 结论\n总体判断：${needsChanges ? '必须修改' : '可通过'}\n必改数量：${required}\n\n` + reports.map((report, index) =>
+    const failed = reports.filter(report => contentReviewVerdict(report) !== 'passed')
+    const conclusion = !failed.length ? '可通过' : failed.every(isAdviceOnlyReview) ? '建议修改' : '必须修改'
+    const required = reports.reduce((total, report) => total + (declaredRequiredCount(report) ?? 0), 0)
+    return `# 全章审查汇总\n\n${scope}\n\n## 结论\n总体判断：${conclusion}\n必改数量：${required}\n\n` + reports.map((report, index) =>
       `---\n\n# ${index < chunks.length ? `第 ${index + 1}/${chunks.length} 段原文检查` : '全章事实摘要关系复核'}\n\n${report}`,
     ).join('\n\n')
   } catch (error) {

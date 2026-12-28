@@ -5,8 +5,16 @@ export function buildChapterReviewSignature(content: string, contextVersion: str
   return 'review-v8:' + buildAnalysisSourceVersionId(content) + ':' + contextVersion
 }
 
+function chapterReviewSourcePrefix(content: string): string {
+  return buildAnalysisSourceVersionId(content) + '|context:'
+}
+
+export function matchesChapterReviewBody(version: string, content: string): boolean {
+  return version.startsWith(chapterReviewSourcePrefix(content))
+}
+
 export function buildChapterReviewSourceVersion(content: string, contextVersion: string): string {
-  return buildAnalysisSourceVersionId(content) + '|context:' + buildChapterReviewSignature(content, contextVersion)
+  return chapterReviewSourcePrefix(content) + buildChapterReviewSignature(content, contextVersion)
 }
 
 /** Persisted reports use the same identity protocol as current execution. */
@@ -15,6 +23,6 @@ export function isStoredChapterReviewSignature(signature: string, content: strin
 }
 
 export function isStoredChapterReviewSourceVersion(version: string, content: string, contextVersion: string): boolean {
-  const prefix = buildAnalysisSourceVersionId(content) + '|context:'
+  const prefix = chapterReviewSourcePrefix(content)
   return version.startsWith(prefix) && isStoredChapterReviewSignature(version.slice(prefix.length), content, contextVersion)
 }

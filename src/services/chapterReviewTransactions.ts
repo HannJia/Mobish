@@ -5,8 +5,10 @@ import type { ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
 import { buildChapterReviewSignature, buildReviewContextVersion } from './reconstructionReviewVersion'
 import { storyDecisionSourceVersion } from './storyDecisions'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
-import { contentReviewVerdict } from './contentReview'
-import { isFindingBlocking } from './reconstructionReview'
+import { contentReviewVerdict, declaredRequiredCount, isAdviceOnlyReview } from './contentReview'
+import { reviewChecksPassed } from './reconstructionReview'
+import { mergeDecisions } from './reviewDecisions'
+import { adjacentSourcesCurrent, isAdjacentFinding } from './adjacentFindings'
 import { isReviewCoverageComplete } from './chapterReviewAcceptance'
 
 export interface ChapterReviewSubmission {
@@ -42,30 +44,42 @@ export function saveChapterReviewSnapshot(aggregate: StoryAggregate, input: Chap
   if ((workspace.chapterReviews || []).some(row => row.id === input.review.id
     && (row.chapterId !== chapter.id || row.sourceVersionId !== version))) throw new Error('审校记录编号冲突，未保存。')
   const previous = replaced[replaced.length - 1]
-  const findings = input.review.findings.map(row => {
-    const old = workspace.reviewFindings.find(value => sameFinding(value, row))
+  const savedFindings = workspace.reviewFindings.filter(row => row.chapterId === chapter.id)
+  const { reported, kept } = mergeDecisions(chapter.content, bodyVersion, savedFindings, input.review.findings, chapter.id)
+  const findings = reported.map(row => {
+    const old = savedFindings.find(value => sameFinding(value, row))
     return old && previous?.findings.some(value => sameFinding(value, row)) && old.status !== 'stale'
       ? { ...row, status: old.status, authorNote: old.authorNote } : row
-  })
+  }).concat(kept)
   const verdict = contentReviewVerdict(input.report)
   if (verdict === 'unknown') throw new Error('审校报告格式未能识别，未保存为已完成审校。')
   const semanticChecksPassed = verdict === 'passed'
-  const review: ChapterReview = { ...input.review, id: previous?.id || input.review.id,
+  const { adviceOnly: _advice, requiredFindingIds: _ids, ...submitted } = input.review
+  const review: ChapterReview = { ...submitted, id: previous?.id || input.review.id,
     startedAt: previous?.startedAt || input.review.startedAt, completedAt: input.review.completedAt || now,
     findings, semanticChecksPassed, candidateChanges: workspace.candidates.filter(row => row.chapterId === chapter.id
       && (!row.sourceVersionId || row.sourceVersionId === bodyVersion)),
-    status: input.review.deterministicChecksPassed && semanticChecksPassed && !findings.some(isFindingBlocking)
-      ? 'ready_to_finalize' : 'needs_revision',
   }
+  if (!semanticChecksPassed) {
+    const ids = reported.filter(row => row.id.startsWith('report:') && row.blocksFinalization).map(row => row.id)
+    if (ids.length) {
+      const required = declaredRequiredCount(input.report)
+      if (required && ids.length >= required) review.requiredFindingIds = ids
+    } else if (isAdviceOnlyReview(input.report)) review.adviceOnly = true
+  }
+  review.status = reviewChecksPassed(review) ? 'ready_to_finalize' : 'needs_revision'
   const reviewMeaning = (value: ChapterReview) => {
     const { startedAt: _start, completedAt: _end, ...rest } = value
     return JSON.stringify(rest)
   }
+  // 衔接意见单独核对，改稿后也要留着作者的决定。
+  const nextFindings = findings.concat(savedFindings.filter(row => isAdjacentFinding(row)
+    && (row.status === 'intentional' || row.status === 'rejected' || adjacentSourcesCurrent(novel, row))))
   if (replaced.length === 1 && previous && chapter.contentReview === input.report && chapter.contentReviewSignature === signature
     && JSON.stringify(chapter.contentReviewCoverage) === JSON.stringify(input.coverage)
-    && JSON.stringify(workspace.reviewFindings.filter(row => row.chapterId === chapter.id)) === JSON.stringify(findings)
+    && JSON.stringify(savedFindings) === JSON.stringify(nextFindings)
     && reviewMeaning(previous) === reviewMeaning(review)) return { review: previous, changed: false }
-  workspace.reviewFindings = [...workspace.reviewFindings.filter(row => row.chapterId !== chapter.id), ...findings]
+  workspace.reviewFindings = [...workspace.reviewFindings.filter(row => row.chapterId !== chapter.id), ...nextFindings]
   workspace.chapterReviews = [...(workspace.chapterReviews || []).filter(row => !(row.chapterId === chapter.id && row.sourceVersionId === version)), review]
   Object.assign(chapter, { contentReview: input.report, contentReviewSignature: signature, contentReviewCoverage: input.coverage, updatedAt: now })
   if (review.status === 'needs_revision' && ['reviewed', 'completed', 'finalized'].includes(chapter.status)) chapter.status = 'writing'

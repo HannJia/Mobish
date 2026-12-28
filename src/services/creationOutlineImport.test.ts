@@ -59,6 +59,15 @@ describe('buildCreationOutlineImport', () => {
     expect(second.volumes[0].id).toBe(first.volumes[0].id)
   })
 
+  it('大纲只列了章标题时给新分卷算出章数，不改作者填过的', () => {
+    const outline = '第一卷 青石站\n第1章 十三号柜\n第2章 老站长'
+    const [added] = buildCreationOutlineImport(makeNovel(), outline).volumes
+    expect(added).toMatchObject({ estimatedChapters: 2, estimatedWordCount: 0.5 })
+    const novel = makeNovel({ volumes: [{ ...added, estimatedChapters: 20, estimatedWordCount: 5 }] })
+    expect(buildCreationOutlineImport(novel, outline).volumes[0]).toMatchObject({ estimatedChapters: 20, estimatedWordCount: 5 })
+    expect(buildCreationOutlineImport(novel, outline + '\n预估章数：8章').volumes[0].estimatedChapters).toBe(8)
+  })
+
   it('matches a title that differs only by a zero-width space', () => {
     const outline = '## 第一卷：启程\n主题：调查'
     const [volume] = buildCreationOutlineImport(makeNovel(), outline).volumes

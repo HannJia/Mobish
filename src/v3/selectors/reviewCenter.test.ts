@@ -91,14 +91,38 @@ describe('deriveReviewCenter', () => {
     expect(result.queue.map(item => item.title)).toEqual(['本章尚未审校', '审校已失效，需要重新审校'])
   })
 
-  it('keeps a finalized chapter stale when its review no longer matches the current context', () => {
+  it('定稿章可以重审，不计入失效或待处理', () => {
     const { row, review } = reviewedChapter('已经定稿的正文', 'old-ctx', { status: 'finalized' })
     const result = deriveReviewCenter({ novel: novel([row]), findings: [], candidates: [], impactReports: [], contextVersion: () => 'new-ctx', reviews: [review] })
     expect(result.rows[0].status).toBe('finalized')
-    expect(result.rows[0].reviewStale).toBe(true)
-    expect(result.rows[0].heat).toBe('stale')
-    expect(result.totals.stale).toBe(1)
+    expect(result.rows[0].reviewStale).toBe(false)
+    expect(result.rows[0].heat).toBe('recheck')
+    expect(result.rows[0].recheckReason).toBe('设定或资料改过')
+    expect(result.rows[0].invalidationReason).toBe(result.rows[0].recheckReason)
+    expect(result.queue).toEqual([])
+    expect(result.totals.stale).toBe(0)
     expect(result.totals.needsReview).toBe(0)
+  })
+
+  it('可以重审的定稿章，没处理的意见仍在待处理里', () => {
+    const { row, review } = reviewedChapter('已经定稿的正文', 'old-ctx', { status: 'finalized' })
+    const finding: ReviewFinding = { id: 'left', chapterId: row.id, sourceVersionId: buildAnalysisSourceVersionId(row.content), type: 'style', severity: 'suggestion',
+      title: '称呼', explanation: '前后称呼不一', evidence: [], blocksFinalization: false, status: 'open' }
+    const result = deriveReviewCenter({ novel: novel([row]), findings: [finding], candidates: [], impactReports: [], contextVersion: () => 'new-ctx', reviews: [review] })
+    expect(result.rows[0].heat).toBe('recheck')
+    expect(result.queue.map(item => item.id)).toEqual(['finding:left'])
+  })
+
+  it('前章入典后说明重审原因，锁定章仍按原来的规则标记', () => {
+    const first = chapter({ id: 'first', chapterIndex: 0, content: '' })
+    const done = reviewedChapter('已经定稿。', 'old', { chapterIndex: 1, status: 'finalized' })
+    const locked = reviewedChapter('已经锁定。', 'old', { id: 'locked', chapterIndex: 2, status: 'locked' })
+    const result = deriveReviewCenter({ novel: novel([first, done.row, locked.row]), findings: [], candidates: [],
+      reviews: [done.review, locked.review], impactReports: [], contextVersion: () => 'new',
+      canonMutations: [{ id: 'm', novelId: 'n1', candidateId: 'k', chapterId: first.id, appliedAt: '2026-01-03', type: 'fact', summary: '收到信' }] })
+    expect(result.rows[1]).toMatchObject({ heat: 'recheck', recheckReason: '前面改过', invalidationReason: '前面改过' })
+    expect(result.rows[2]).toMatchObject({ heat: 'stale', reviewStale: true, recheckReason: '' })
+    expect(result.totals.stale).toBe(1)
   })
 
   it('does not say a never-reviewed chapter was invalidated just because an impact report mentions it', () => {
@@ -152,6 +176,20 @@ describe('deriveReviewCenter', () => {
     expect(queue.filter(item => item.kind === 'finding').map(item => [item.id, item.repeats, item.quote, item.deferred])).toEqual([
       ['finding:1', 2, '今夜月明。', false], ['finding:2', 2, '今夜月明。', false],
       ['finding:3', 2, '', true], ['finding:4', 1, '今夜月明。', false],
+    ])
+  })
+
+  it('不同标题的叙事质量批注仍按类别统计，旧存档也显示具体标题', () => {
+    const chapters = [chapter(), chapter({ id: 'c2', chapterIndex: 1 })]
+    const findings = chapters.map(({ id, content }, index): ReviewFinding => ({
+      id, chapterId: id, type: 'style', severity: 'warning', title: index ? '两处明显错别字' : '叙事质量',
+      explanation: index ? '[叙事质量] 两处明显错别字\n说明二' : '[叙事质量] 海风描写明显重复\n**说明一**',
+      evidence: [], sourceVersionId: buildAnalysisSourceVersionId(content), blocksFinalization: false, status: 'open',
+    }))
+    const { queue } = deriveReviewCenter({ novel: novel(chapters), findings, candidates: [], reviews: [], impactReports: [], contextVersion: () => 'ctx' })
+    expect(queue.filter(item => item.kind === 'finding')).toMatchObject([
+      { title: '海风描写明显重复', detail: '说明一', repeats: 2 },
+      { title: '两处明显错别字', detail: '说明二', repeats: 2 },
     ])
   })
 

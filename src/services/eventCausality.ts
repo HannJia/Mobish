@@ -113,6 +113,13 @@ export function createEventCausalityRevision(novel: Novel, records: CanonMutatio
   return r
 }
 /** Captured on open, checked inside the aggregate queue. */
+/** 入典记录给作者看的一句话。因果记录里存的是事件编号，显示时换成事件标题。 */
+export function canonRecordText(record: Pick<CanonMutationRecord, 'summary' | 'eventCausality'>, events: Pick<EventLogEntry, 'id' | 'title'>[]): string {
+  const revision = record.eventCausality
+  if (!revision) return record.summary
+  const name = (id: string) => `「${events.find(event => event.id === id)?.title || '已删除的事件'}」`
+  return `${revision.action === 'revoke' ? '撤销' : '确认'}因果：${name(revision.fromEventId)} → ${name(revision.toEventId)}，${eventCausalityLabels[revision.relation]}`
+}
 export function captureEventCausalityBaseline(novel: Novel, records: CanonMutationRecord[]): string {
   novel = sourceNovel(novel)
   return JSON.stringify({ novelId:novel.id, chapters:chapters(novel).map(c => [c.id,c.chapterIndex,c.status,buildAnalysisSourceVersionId(c.content)]), events:novel.eventLog, records:records.filter(r => r.type === 'event_causality') })

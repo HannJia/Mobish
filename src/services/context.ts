@@ -17,7 +17,7 @@ import { isRemoteEmbeddingEnabled } from '@/services/embeddings'
 import { formatChapterPlan, formatChapterPlanContext } from '@/services/storyPlanning'
 import { formatWithheldRevealContext, getChapterOutlineView } from './chapterOutline'
 import { buildBoundKnowledgeSignature } from '@/services/knowledgeContext'
-import { projectStoryTime, projectStoryTimeTimeline } from './storyTime'
+import { projectStoryTime, projectStoryTimeTimeline, type StoryTimeProjection } from './storyTime'
 import { chapterLabel, chapterTitleForDisplay } from '@/v3/write/chapterNumber'
 import { equipmentSnapshot, formatEquipmentTotals } from '@/services/dataPanelEquipment'
 import { buildReconstructionContextPack, contextArcs, formatReconstructionContextPack } from '@/services/reconstructionContext'
@@ -49,6 +49,7 @@ export interface ReviewContext {
   chapterContent: string
   semanticEvidence: string
   structuredState?: string
+  authorDecisions?: string
 }
 
 interface ContextBudget {
@@ -189,7 +190,8 @@ function readContextKnowledge(snapshot?: KnowledgeBase[]): KnowledgeBase[] {
   try { return useKnowledgeStore().knowledgeBases } catch { return [] }
 }
 
-function buildContextSignature(novel: Novel, currentChapter: Chapter, storyMemories: StoryMemoryRecord[] = [], canonMutations: CanonMutationRecord[] = [], knowledge?: KnowledgeBase[]): string {
+function buildContextSignature(novel: Novel, currentChapter: Chapter, storyMemories: StoryMemoryRecord[] = [], canonMutations: CanonMutationRecord[] = [],
+  knowledge?: KnowledgeBase[], chapterTime = projectStoryTime(novel, currentChapter)): string {
   novel = withCurrentStoryEntities(novel, currentChapter.chapterIndex)
   // Keep exact content, including same-length edits and fields whose timestamps
   // have not yet been saved. Only a few current chapter contexts are retained.
@@ -198,7 +200,7 @@ function buildContextSignature(novel: Novel, currentChapter: Chapter, storyMemor
       volumeIndex: currentChapter.volumeIndex, title: currentChapter.title, content: currentChapter.content, summary: getCurrentChapterSummary(currentChapter) },
     outline: novel.outline, settings: novel.settings,
     storyMemory: storyMemorySignature(novel, storyMemories, currentChapter.chapterIndex),
-    storyTime: { current: projectStoryTime(novel, currentChapter), prior: projectStoryTimeTimeline(novel, currentChapter.chapterIndex) },
+    storyTime: { current: chapterTime, prior: projectStoryTimeTimeline(novel, currentChapter.chapterIndex) },
     volumes: novel.volumes, characters: novel.characters,
     events: novel.eventLog, arcs: novel.storyArcs, plans: novel.chapterPlans, data: novel.dataPanels,
     chapters: novel.chapters.filter(chapter => chapter.chapterIndex < currentChapter.chapterIndex)
@@ -298,7 +300,7 @@ export function buildChapterGuidance(novel: Novel, chapterIdx: number, creationD
   if (!creationDraft) return formatChapterPlanContext(novel, chapterIdx, rawTitle)
   const approved = getApprovedPlanning(creationDraft, chapterIdx, novel)
   return [
-    formatApprovedPlanning(creationDraft, chapterIdx, novel),
+    formatApprovedPlanning(creationDraft, chapterIdx, novel, rawTitle),
     ...getChapterOutlineView(novel, chapterIdx).plans
       .filter(plan => plan.outline || !approved?.chapters.some(item => item.id === 'chapter-plan:' + plan.id))
       .map(plan => formatChapterPlan(plan, novel, rawTitle)),
@@ -320,6 +322,7 @@ export function buildWritingContext(
   knowledgeSnapshot?: KnowledgeBase[],
   /** 给审校用：标题原样写，见 buildChapterGuidance。 */
   rawTitle = false,
+  chapterTime = projectStoryTime(novel, currentChapter),
 ): WritingContext {
   const knowledge = orderKnowledgeSources(readContextKnowledge(knowledgeSnapshot))
   const sourceWarnings = formatEntitySourceWarnings(novel, currentChapter.chapterIndex)
@@ -328,8 +331,8 @@ export function buildWritingContext(
   const characterState = formatCharacterStateContext(novel, canonMutations, currentChapter.chapterIndex,
     { limit: Math.min(6000, Math.floor(maxContext * 0.45)) })
   const cacheKey = JSON.stringify([novel.id, currentChapter.id, contextWindow || 8000, rawTitle])
-  const sourceSignature = buildContextSignature(novel, currentChapter, storyMemories, canonMutations, knowledge)
-  const approved = getApprovedPlanning(creationDraft, currentChapter.chapterIndex, novel)
+  const sourceSignature = buildContextSignature(novel, currentChapter, storyMemories, canonMutations, knowledge, chapterTime)
+  const approved = getApprovedPlanning(creationDraft, currentChapter.chapterIndex, novel, rawTitle)
   // Whether a draft is passed changes the chapter guidance and plan lines even when nothing is approved yet.
   const signature = sourceSignature + JSON.stringify(approved) + (creationDraft ? '|draft' : '') + characterState + sourceWarnings
   const cached = contextCache.get(cacheKey)
@@ -343,7 +346,6 @@ export function buildWritingContext(
   const storyArcContext = buildStoryArcContext(novel, currentChapter, budget)
   const timelineContext = buildTimelineContext(novel, currentChapter, budget)
   const chapterGuidance = buildChapterGuidance(novel, chapterIdx, creationDraft, rawTitle)
-  const chapterTime = projectStoryTime(novel, currentChapter)
   const timeline = projectStoryTimeTimeline(novel, currentChapter.chapterIndex).sort((a, b) => a.chapterIndex - b.chapterIndex)
   const recentTimes = timeline.slice(-3)
   const knownTimes = timeline.filter(item => item.time.known)
@@ -358,6 +360,7 @@ export function buildWritingContext(
     ? `本章边界为故事日 ${chapterTime.startDay}–${chapterTime.endDay}，本章经过 ${chapterTime.elapsedDays} 天。`
     : `${chapterTime.startDay !== undefined ? `本章已知开始为故事日 ${chapterTime.startDay}；` : '本章开始时间未知；'}本章结束时间未知（${chapterTime.reason || '待作者确认'}），不得从全局最新时钟补值。`}${chapterTime.label ? ` 时间标签：${chapterTime.label}。` : ''}${priorTimes ? `\n前序 ${timeline.length} 章中 ${unknownTimes} 章时间待核对；仅列最近章节及最近有效锚点，未知间隔不能推算：\n${priorTimes}` : ''}`, Math.min(900, Math.floor(maxContext * 0.1)))
   const reconstructionPack = buildReconstructionContextPack(novel, currentChapter, {
+    review: rawTitle,
     creationDraft,
     canonMutations,
     targetType: 'chapter',
@@ -577,6 +580,7 @@ export function buildReviewContext(
   canonMutations: CanonMutationRecord[] = [],
   storyMemories: StoryMemoryRecord[] = [],
   knowledgeSnapshot?: KnowledgeBase[],
+  chapterTime?: StoryTimeProjection,
 ): ReviewContext {
   // Review the author's plan for this chapter. Workflow progress and later plans
   // are not evidence that the current manuscript changed. Keep original records intact.
@@ -586,7 +590,7 @@ export function buildReviewContext(
       || plan.outline?.withheldReveals.some(reveal => reveal.untilChapterNumber > currentChapter.chapterIndex + 1)))
     .map(plan => ({ ...plan, status: 'planned' })) }
   const budget = getContextBudget(contextWindow)
-  const writingContext = buildWritingContext(novel, currentChapter, contextWindow, creationDraft, canonMutations, storyMemories, knowledgeSnapshot, true)
+  const writingContext = buildWritingContext(novel, currentChapter, contextWindow, creationDraft, canonMutations, storyMemories, knowledgeSnapshot, true, chapterTime)
   novel = withCurrentStoryEntities(novel, currentChapter.chapterIndex)
   const reviewSource = [currentChapter.title, writingContext.chapterGuidance, writingContext.previousSummary, chapterContent.slice(0, 1200)].join('\n')
   const relationships = getRelationshipProjection(novel, canonMutations, currentChapter.chapterIndex, 'before')

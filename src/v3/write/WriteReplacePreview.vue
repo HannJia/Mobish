@@ -4,11 +4,11 @@
       <div v-if="gap" :style="{ height: gap + 'px' }" />
       <div class="rp-slot" :data-row="index" :data-row-key="row.key">
         <section class="rp-ch">
-          <h4>{{ row.label }}<small>{{ row.plan.count.toLocaleString() }} 处</small></h4>
-          <p v-for="(paragraph, number) in row.plan.paragraphs.slice(0, paragraphLimit)" :key="number" class="rp-para">
+          <h4>{{ row.label }}<small>{{ row.count.toLocaleString() }} 处</small></h4>
+          <p v-for="(paragraph, number) in row.paragraphs.slice(0, paragraphLimit)" :key="number" class="rp-para">
             <template v-for="(piece, at) in paragraph" :key="at"><template v-if="'text' in piece">{{ piece.text }}</template><template v-else><del>{{ piece.del }}</del><ins v-if="piece.ins">{{ piece.ins }}</ins></template></template>
           </p>
-          <p v-if="row.plan.paragraphs.length > paragraphLimit" class="rp-more">本章另有 {{ row.plan.paragraphs.length - paragraphLimit }} 段一起替换。</p>
+          <p v-if="row.paragraphs.length > paragraphLimit" class="rp-more">另有 {{ row.paragraphs.length - paragraphLimit }} 段一起替换。</p>
         </section>
       </div>
     </template>
@@ -20,15 +20,15 @@
 // 全书替换预览的章节列表（1.3.1 丙2）：高频词时差异片段有几十万个，只挂载滚到眼前的那几章（useVirtualRows），
 // 滚动的是弹窗主体。内容和段落上限与整列渲染时一样，替换本身按全部结果做，和这里挂了几章无关。
 import { computed, ref } from 'vue'
-import type { ChapterReplacePlan } from './bookReplace'
+import type { ReplacePreviewBlock } from './bookReplace'
 import { useVirtualRows } from './useVirtualRows'
 
-const props = defineProps<{ chapters: Array<{ plan: ChapterReplacePlan; label: string }>; paragraphLimit: number }>()
+const props = defineProps<{ blocks: ReplacePreviewBlock[]; paragraphLimit: number }>()
 
-const rows = computed(() => props.chapters.map(item => ({ key: item.plan.chapterId, type: 'chapter', ...item })))
+const rows = computed(() => props.blocks.map(item => ({ type: 'chapter', ...item })))
 /** 还没挂载过的章按字数估高度（宽弹窗一行约 60 字、25px），只影响滚动条长短。 */
-function estimate(row: { plan: ChapterReplacePlan }) {
-  return row.plan.paragraphs.slice(0, props.paragraphLimit).reduce((height, paragraph) => {
+function estimate(row: ReplacePreviewBlock) {
+  return row.paragraphs.slice(0, props.paragraphLimit).reduce((height, paragraph) => {
     const length = paragraph.reduce((sum, piece) => sum + ('text' in piece ? piece.text.length : piece.del.length + piece.ins.length), 0)
     return height + Math.ceil(length / 60 || 1) * 25 + 16
   }, 46)

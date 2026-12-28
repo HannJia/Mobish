@@ -77,6 +77,33 @@ describe('shared volume parsing', () => {
     expect(parseVolumeEstimates('第116～170章')).toMatchObject({ estimatedChapters: 55 })
   })
 
+  it('没写篇幅时按卷统计章标题，同一章号只算一次', () => {
+    const volumes = parseVolumesFromText(`## 第一卷：出发
+## 第一章 离岸
+- **第二章** 遇险
+1. 第2章 遇险
+## 第二卷：返航
+### 第11章 起锚
+* 第12章 靠岸
+## 第三卷：重逢
+回忆第11章的经历。`)
+    expect(volumes.map(volume => volume.estimatedChapters)).toEqual([2, 2, 0])
+    expect(volumes[0].estimatedWordCount).toBe(0.5)
+  })
+
+  it('已有章数、字数或章号范围时不按列出的章标题估算', () => {
+    const volumes = parseVolumesFromText(`第一卷 出发
+第1章 离岸
+预估章数：8章
+第二卷 返航
+第9章 起锚
+预估字数：9万字
+第三卷 重逢
+第3-20章
+第3章 进城`)
+    expect(volumes.map(volume => volume.estimatedChapters)).toEqual([8, 40, 18])
+  })
+
   it('leaves tables without volume rows as ordinary text', () => {
     expect(parseVolumesFromText('## 主要角色表\n| 角色 | 身份 |\n| --- | --- |\n| 林昭 | 后勤 |')).toEqual([])
   })

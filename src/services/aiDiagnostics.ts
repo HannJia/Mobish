@@ -1,6 +1,8 @@
 import type { ChatCompletionResult } from './ai'
 
 const FINISH_REASONS = new Set(['stop', 'length', 'content_filter', 'tool_calls', 'function_call', 'client_stop'])
+const REASONING_ONLY_TRUNCATION_REASON = '思考过程用光了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。'
+const CONTENT_TRUNCATION_REASON = '内容写到一半就到了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。'
 
 function isTokenCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -8,6 +10,11 @@ function isTokenCount(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isReasoningOnlyTruncation(result: ChatCompletionResult): boolean {
+  const reasoningTokens = result.usage?.completion_tokens_details?.reasoning_tokens
+  return result.finishReason === 'length' && isTokenCount(reasoningTokens) && reasoningTokens > 0 && !result.content.trim()
 }
 
 /** Copy only known numeric counters; never retain provider text or unknown fields. */
@@ -32,16 +39,31 @@ export function structuredOutputDiagnostic(result: ChatCompletionResult): string
   const tokens = result.usage?.completion_tokens
   const reasoningTokens = result.usage?.completion_tokens_details?.reasoning_tokens
   const hasReasoningUsage = isTokenCount(reasoningTokens)
-  const reasoningOnlyTruncation = result.finishReason === 'length' && hasReasoningUsage && reasoningTokens > 0 && !result.content.trim()
+  const reasoningOnlyTruncation = isReasoningOnlyTruncation(result)
   return `结束原因：${finish}；正文长度：${result.content.length} 字符`
     + (isTokenCount(tokens) ? `；输出用量：${tokens} Token` : '')
     + (hasReasoningUsage ? `；推理用量：${reasoningTokens} Token` : '')
-    + (reasoningOnlyTruncation ? '。思考过程用光了输出上限。请在「设置 → 模型配置」中调高该模型的「最大输出 Token 数」后重试。' : '')
+    + (reasoningOnlyTruncation ? `。${REASONING_ONLY_TRUNCATION_REASON}` : '')
+}
+
+/** 输出没写完的原因和怎么办；正常写完返回空字符串。 */
+export function incompleteOutputReason(result: ChatCompletionResult): string {
+  if (!result.finishReason || result.finishReason === 'stop') return ''
+  if (result.finishReason === 'length') {
+    return isReasoningOnlyTruncation(result)
+      ? REASONING_ONLY_TRUNCATION_REASON
+      : CONTENT_TRUNCATION_REASON
+  }
+  const finish = FINISH_REASONS.has(result.finishReason) ? result.finishReason : '未知'
+  return `模型提前结束了输出（结束原因：${finish}）。请重试，或换一个模型。`
 }
 
 export function assertStructuredOutputComplete(result: ChatCompletionResult, task: string): void {
   if (result.finishReason && result.finishReason !== 'stop') {
-    throw new Error(`${task}输出未正常完成，未采用部分结果（${structuredOutputDiagnostic(result)}）`)
+    const extra = result.finishReason === 'length' && !isReasoningOnlyTruncation(result)
+      ? incompleteOutputReason(result)
+      : ''
+    throw new Error(`${task}输出未正常完成，未采用部分结果（${structuredOutputDiagnostic(result)}${extra ? `。${extra}` : ''}）`)
   }
   if (!result.content.trim()) {
     throw new Error(`${task}未返回正文，未采用空结果（${structuredOutputDiagnostic(result)}）`)

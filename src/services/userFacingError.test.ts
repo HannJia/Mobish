@@ -12,6 +12,7 @@ describe('user-facing error text', () => {
     expect(describeError('章节来源绑定要求非空章节 ID 和正文').text).toBe('内容为空，无法生成摘要。')
     expect(describeError('人物记忆数据无效：states[0]（投影字段不得持久化）').text).toBe('人物记忆数据不完整，已暂停显示。')
     expect(describeError('故事审校事务不能嵌套执行').text).toContain('保存失败，请重试')
+    expect(describeError('Invalid project backup: 备份数据不完整或无效：重复 ID a').text).toContain('保存失败，请重试')
   })
 
   it('leaves ordinary messages unchanged', () => {

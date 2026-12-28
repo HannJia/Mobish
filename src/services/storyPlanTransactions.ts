@@ -24,6 +24,23 @@ export type ChapterPlanEdit =
 
 export interface ChapterPlanEditResult { changed: boolean; plans: ChapterPlan[]; created?: ChapterPlan; completed: number; reviewChapterIds?: string[] }
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+const MAX_PLAN_BEATS = 12
+
+function normalizeBeats(beats: string[]): string[] {
+  return beats.map(item => item.trim()).filter(Boolean).slice(0, MAX_PLAN_BEATS)
+}
+
+/** 分卷页编辑用：概要和目标一样时当作没写；要点每行一条。 */
+export function chapterPlanDetail(plan: Pick<ChapterPlan, 'objective' | 'summary' | 'beats'>): { summary: string; beatsText: string } {
+  return { summary: plan.summary === plan.objective ? '' : plan.summary, beatsText: plan.beats.join('\n') }
+}
+
+/** 上面的反过来：概要留空就用目标，要点去掉行首的列表记号。 */
+export function chapterPlanDetailUpdates(objective: string, detail: { summary: string; beatsText: string }): Pick<ChapterPlan, 'objective' | 'summary' | 'beats'> {
+  const target = objective.trim()
+  const beats = detail.beatsText.split('\n').map(line => line.replace(/^\s*(?:[-*·•]|\d+[.．、)）])(?!\d)/, ''))
+  return { objective: target, summary: detail.summary.trim() || target, beats: normalizeBeats(beats) }
+}
 
 /** Inputs used by chapter planning, excluding the plans this candidate batch will add. */
 export function chapterPlanningSourceVersion(novel: Novel, memories: StoryMemoryRecord[] = [], knowledge: KnowledgeBase[]): string {
@@ -36,7 +53,7 @@ export function chapterPlanningSourceVersion(novel: Novel, memories: StoryMemory
 function normalizePlan(data: ChapterPlanInput, id: string, now: string): ChapterPlan {
   const start = Math.max(0, Math.round(data.targetChapterStart))
   return { ...copy(data), id, title: data.title.trim(), objective: data.objective.trim(), summary: data.summary.trim(),
-    beats: data.beats.map(item => item.trim()).filter(Boolean).slice(0, 12), targetChapterStart: start,
+    beats: normalizeBeats(data.beats), targetChapterStart: start,
     targetChapterEnd: Math.max(start, Math.round(data.targetChapterEnd)), relatedArcIds: [...new Set(data.relatedArcIds)],
     relatedEventIds: [...new Set(data.relatedEventIds)], versions: data.versions || [], createdAt: now, updatedAt: now }
 }
@@ -95,7 +112,7 @@ export function applyChapterPlanEdit(aggregate: StoryAggregate, edit: ChapterPla
     plan.title = plan.title.trim(); plan.objective = plan.objective.trim(); plan.summary = plan.summary.trim()
     plan.targetChapterStart = Math.max(0, Math.round(plan.targetChapterStart))
     plan.targetChapterEnd = Math.max(plan.targetChapterStart, Math.round(plan.targetChapterEnd))
-    plan.beats = plan.beats.map(item => item.trim()).filter(Boolean).slice(0, 12)
+    plan.beats = normalizeBeats(plan.beats)
     changes.push({ target: { kind: 'plan', id: plan.id, label: plan.title }, action: 'update', fields: Object.keys(edit.updates) })
   } else if (edit.action === 'delete') {
     const plan = novel.chapterPlans.find(item => item.id === edit.planId)

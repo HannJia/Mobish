@@ -105,6 +105,38 @@ function sourceProblem(novel: Novel, source: DataPanelReferenceSource): string {
   return ''
 }
 
+export function lastDataPanelWrite(item: DataPanelItem, change: DataPanelChange, fieldId: string): number {
+  if (!item.referenceHistory) return item.lastMentionChapterIndex ?? -1
+  const mutation = change.mutation
+  let latest = -1
+  for (const { source, changes } of item.referenceHistory.revisions) {
+    if (source.kind !== 'chapter' && source.kind !== 'automation') continue
+    const written = changes.some(({ key, after }) => {
+      if (mutation?.kind === 'equipment') return key === 'ownerItemId' || key === 'equipmentState'
+      if (mutation?.kind === 'field') return key.startsWith('field:') && typeof after === 'object'
+        && !Array.isArray(after) && after.name === mutation.field.name
+      return key === fieldKey(fieldId)
+    })
+    if (written) latest = Math.max(latest, source.chapterIndex)
+  }
+  return latest
+}
+
+export function fieldWrittenByChapter(item: DataPanelItem, field: DataPanelField, chapterIndex: number): boolean {
+  if (field.formula || field.autoCalculate || !item.referenceHistory) return false
+  const { revisions } = item.referenceHistory
+  for (let i = revisions.length - 1; i >= 0; i--) {
+    const { changes, source } = revisions[i]
+    if (changes.some(change => change.key === fieldKey(field.id))) return source.kind === 'chapter' && source.chapterIndex === chapterIndex
+  }
+  return false
+}
+
+export function dataPanelInputRules(revision: DataPanelReferenceRevision) {
+  return Object.entries(revision.dependencies || {}).flatMap(([key, value]) => key.startsWith('field:')
+    && value && typeof value === 'object' && !Array.isArray(value) ? value.automationRules || [] : [])
+}
+
 function automationTimeProblem(novel: Novel, revision: DataPanelReferenceRevision): string {
   const source = revision.source
   if (source.kind !== 'automation') return ''
@@ -112,8 +144,7 @@ function automationTimeProblem(novel: Novel, revision: DataPanelReferenceRevisio
     || source.ruleSteps.some(step => !step || typeof step.ruleId !== 'string' || !Number.isSafeInteger(step.steps) || step.steps < 1)
     || new Set(source.ruleSteps.map(step => step.ruleId)).size !== source.ruleSteps.length
     || !Object.keys(revision.dependencies || {}).length) return '自动推算缺少计算依据'
-  const inputRules = Object.entries(revision.dependencies || {}).flatMap(([key, value]) => key.startsWith('field:')
-    && value && typeof value === 'object' && !Array.isArray(value) ? value.automationRules || [] : [])
+  const inputRules = dataPanelInputRules(revision)
   if (source.ruleSteps.some(step => inputRules.filter(rule => rule.id === step.ruleId && rule.enabled).length !== 1)) return '自动推算的规则依据不完整'
   const rules = inputRules.filter(rule => rule.trigger === 'elapsed_days' && rule.sourceFieldName === STORY_CLOCK_SOURCE
     && source.ruleSteps.some(step => step.ruleId === rule.id))
@@ -199,7 +230,7 @@ export function projectDataPanelReferences(novel: Novel, beforeChapterIndex?: nu
       const cursor = rule.storyTimeCursor
       if (!cursor || cursor.value !== rule.lastSourceValue || !Array.isArray(cursor.sources) || !cursor.sources.length
         || cursor.sources.some(point => !storyTimePointIsCurrent(novel, point))) {
-        issues.push(`${original.name}/${field.name}：时间规则结算来源待核对，请编辑并确认该字段后重新推算`)
+        issues.push(`${original.name}/${field.name}：推算所依据的故事时间已变化`)
       }
     }
     const { state, problems, chapterFields } = projectPanelState(novel, original, beforeChapterIndex)

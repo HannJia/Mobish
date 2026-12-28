@@ -3,7 +3,7 @@ import { beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { characterStateFixture, stateTestTime as now } from '@/test/characterStateFixture'
 import type { ReconstructionWorkspaceSnapshot } from '@/types/reconstruction'
-import { applyChapterPlanEdit } from './storyPlanTransactions'
+import { applyChapterPlanEdit, chapterPlanDetail, chapterPlanDetailUpdates } from './storyPlanTransactions'
 import { createCreationDraftFromNovel, syncCreationDraftPlanning } from './reconstructionCreation'
 import { getApprovedPlanning } from './reconstructionPlanning'
 
@@ -11,6 +11,34 @@ const emptyWorkspace = (): ReconstructionWorkspaceSnapshot => ({ candidates: [],
 const input = (title = '调查线') => ({ horizon: 'near' as const, status: 'planned' as const, title, objective: '找到线索', summary: '推进调查', beats: ['询问', '跟进'],
   targetChapterStart: 0, targetChapterEnd: 1, relatedArcIds: [], relatedEventIds: [], source: 'user' as const })
 beforeEach(() => setActivePinia(createPinia()))
+
+describe('分卷页章纲详情', () => {
+  it('概要和要点往返不丢内容', () => {
+    const { objective, summary, beats } = input()
+    const detail = chapterPlanDetail({ objective, summary, beats })
+    expect(detail).toEqual({ summary, beatsText: '询问\n跟进' })
+    expect(chapterPlanDetailUpdates(objective, detail)).toEqual({ objective, summary, beats })
+  })
+
+  it('概要与目标相同时显示为空，保存时跟随目标', () => {
+    const detail = chapterPlanDetail({ objective: '找到线索', summary: '找到线索', beats: [] })
+    expect(detail.summary).toBe('')
+    expect(chapterPlanDetailUpdates('找到线索', detail).summary).toBe('找到线索')
+    expect(chapterPlanDetailUpdates('核对墨号', detail).summary).toBe('核对墨号')
+  })
+
+  it('清理列表记号和空行，保留正文开头的时间和数字', () => {
+    const beatsText = '  1. 询问  \n\n- 跟进\n· 查账\n三更后翻进盐仓\n1949 年的账\n3 天后开匣'
+    expect(chapterPlanDetailUpdates('调查', { summary: '', beatsText }).beats).toEqual([
+      '询问', '跟进', '查账', '三更后翻进盐仓', '1949 年的账', '3 天后开匣',
+    ])
+  })
+
+  it('最多保留前 12 条非空要点', () => {
+    const beats = Array.from({ length: 13 }, (_, i) => '行动' + i)
+    expect(chapterPlanDetailUpdates('调查', { summary: '', beatsText: beats.join('\n') }).beats).toEqual(beats.slice(0, 12))
+  })
+})
 
 describe('chapter plan impact transactions', () => {
   it.each([true, false])('confirms planning without changing prose or Canon, with an existing first chapter: %s', existing => {

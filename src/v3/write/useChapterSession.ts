@@ -5,14 +5,15 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { useStyleLearningStore } from '@/stores/styleLearning'
 import { revisionSegments } from '@/services/styleLearning'
+import { applyFindingEdits, type FindingTextEdit } from '@/services/findingEdits'
 import { useEditorRecovery, type EditorDraftSession } from '@/composables/useEditorRecovery'
 import { registerDraftSaver, type DraftFlushToken } from '@/services/appLifecycle'
 import { buildReviewContextVersion, buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/reconstructionReviewVersion'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { deferWarmupDuringChapterSave, noteAuthorInput } from '@/services/chapterReviewInvalidation'
-import { projectStoryTime } from '@/services/storyTime'
+import { projectStoryTime, storyTimeWaitingFor } from '@/services/storyTime'
 import { markAiAccepted } from '@/v3/writingLog'
-import { deriveChapterWorkflow, type ChapterWorkflow } from '../selectors/chapterWorkflow'
+import { deriveChapterWorkflow, hasChapterPlan, type ChapterWorkflow } from '../selectors/chapterWorkflow'
 import type { Chapter, ChapterRevision, Novel } from '@/types/novel'
 import type { EditorDraft } from '@/types/editorRecovery'
 
@@ -111,12 +112,9 @@ export function useChapterSession(options: ChapterSessionOptions) {
     .filter(item => item.chapterId === options.chapterId.value))
   const latestReview = computed(() => workspace.getLatestChapterReview(options.novelId.value, options.chapterId.value))
   const storyTime = computed(() => novel.value && chapter.value ? projectStoryTime(novel.value, { ...chapter.value, content: stable.value.content }) : undefined)
-  const hasPlan = computed(() => {
-    const n = novel.value, c = chapter.value
-    if (!n || !c) return false
-    return Boolean(n.chapterPlans?.some(plan => plan.targetChapterStart <= c.chapterIndex && plan.targetChapterEnd >= c.chapterIndex)
-      || c.sceneNotes?.length)
-  })
+  /** 本章自己没改，只是前面这一章的时间还没重新确认。 */
+  const storyTimeWaiting = computed(() => novel.value && chapter.value && storyTime.value?.known === false ? storyTimeWaitingFor(novel.value, { ...chapter.value, content: stable.value.content }) : undefined)
+  const hasPlan = computed(() => !!novel.value && !!chapter.value && hasChapterPlan(novel.value, chapter.value))
   const workflow = computed<ChapterWorkflow | undefined>(() => {
     void changed.value
     const c = chapter.value
@@ -444,6 +442,46 @@ export function useChapterSession(options: ChapterSessionOptions) {
     return accepted?.status === 'accepted'
   }
 
+  async function acceptFindingBatch(before: string, edits: Array<FindingTextEdit & { suggested: string }>): Promise<boolean> {
+    const n = novel.value, c = chapter.value
+    if (!n || !c || content.value !== before) throw new Error('正文已变化，请重新核对。')
+    const sequence = loadSequence
+    if (!saved.value && !await saveNow()) throw new Error('正文尚未保存。')
+    if (sequence !== loadSequence || content.value !== before) throw new Error('正文已变化，请重新核对。')
+    const proposed = applyFindingEdits(before, edits)
+    const revision = await novels.proposeChapterRevision(n.id, c.id, proposed, 'review', '一起修改 · ' + edits.length + ' 处',
+      { expectedBaseContent: before })
+    if (!revision) throw new Error('正文没有变化。')
+    let accepted: ChapterRevision | null
+    try {
+      accepted = await novels.acceptChapterRevision(n.id, c.id, revision.id, { edits })
+    } catch (cause) {
+      await novels.rejectChapterRevision(revision.id)
+      throw cause
+    }
+    const next = novels.getNovel(n.id)?.chapters.find(item => item.id === c.id)
+    if (accepted?.status === 'accepted') {
+      if (next) {
+        const netAdded = next.content.replace(/\s/g, '').length - before.replace(/\s/g, '').length
+        if (netAdded > 0) markAiAccepted(netAdded)
+        if (sequence === loadSequence) {
+          persistedContent = next.content
+          for (const { text } of edits) if (text) acceptedAiTexts.push(text)
+          setEditor(next.content, next.title)
+        }
+      }
+      for (const [index, { suggested, text }] of edits.entries()) {
+        if (suggested && text && suggested !== text) {
+          styleLearning.recordAcceptedEdit({ novelId: n.id, chapterId: c.id, revisionId: revision.id + ':' + index,
+            aiText: suggested, finalText: text, now: accepted.appliedAt ?? accepted.updatedAt })
+        }
+      }
+    }
+    await refreshRevision()
+    markChanged()
+    return accepted?.status === 'accepted'
+  }
+
   async function rejectRevision(revisionId?: string, kind: 'rejected' | 'rerolled' = 'rejected') {
     const revision = revisionId ? pendingRevisions.value.find(row => row.id === revisionId) : pendingRevision.value
     if (!revision) return false
@@ -493,8 +531,8 @@ export function useChapterSession(options: ChapterSessionOptions) {
   return {
     novel, chapter, content, title, loading, loadError, saving, saveError, saved, stale, flushStable, contextVersion,
     stableContent: computed(() => stable.value.content),
-    reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime,
+    reviewSignature, reviewSourceVersion, contentVersion, findings, candidates, latestReview, storyTime, storyTimeWaiting,
     workflow, drafts, pendingRevision, pendingRevisions, revisionHistory, hasPlan, saveNow, saveTitle, beginComposition, endComposition, restoreDraft, discardDraft, restoreVersion,
-    refreshRevision, acceptRevision, acceptReviewReplacement, rejectRevision, markChanged, syncFromStore,
+    refreshRevision, acceptRevision, acceptReviewReplacement, acceptFindingBatch, rejectRevision, markChanged, syncFromStore,
   }
 }

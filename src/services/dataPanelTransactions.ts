@@ -1,13 +1,17 @@
-import type { DataPanelChange, DataPanelItem, Novel, StoryClock } from '@/types/novel'
+import type { Chapter, DataPanelChange, DataPanelField, DataPanelItem, Novel, StoryClock } from '@/types/novel'
 import type { StoryAggregate } from './storyAggregate'
-import { buildDataPanelAutomationSuggestions, calculateDataPanelFields, dataPanelReferenceInput } from './dataPanel'
-import { applyDataPanelProposal, rejectDataPanelProposal } from './dataPanelProposalMutations'
-import { bindDataPanelProposalSource, dataPanelProposalSourceIsCurrent, initializeDataPanelTimeBaselines,
+import { buildDataPanelAutomationSuggestions, calculateDataPanelFields, dataPanelReferenceInput, findDataPanelField, ruleDelta } from './dataPanel'
+import { applyDataPanelProposal, rejectDataPanelProposal, settleAutomationSteps } from './dataPanelProposalMutations'
+import { bindDataPanelProposalSource, dataPanelProposalSourceIsCurrent, dataPanelProposalTarget,
+  sameDataPanelChange, reconcileDataPanelProposals, initializeDataPanelTimeBaselines,
   automationFieldInputsCurrent, dataPanelTimeCursorIsCurrent, preserveDataPanelTimeProgress, usesStoryTime } from './dataPanelProposalSource'
 import { captureStoryImpact } from './storyImpactAnalysis'
 import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './storyImpactTransactions'
-import { captureDataPanelReferenceItem, dataPanelProvenanceInput, projectDataPanelReferences, recordDataPanelReference } from './dataPanelReference'
-import { projectStoryTime, projectStoryTimeOrigin, captureStoryTimePoint, recordStoryTime, setStoryTimeOrigin, type StoryTimeConfirmation } from './storyTime'
+import { withStoryReviewInvalidation } from './chapterReviewInvalidation'
+import { previousChapterTimes, retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
+import { captureDataPanelReferenceItem, dataPanelProvenanceInput, fieldWrittenByChapter, projectDataPanelReferences, recordDataPanelReference } from './dataPanelReference'
+import { projectStoryTime, projectStoryTimeOrigin, projectStoryTimeTimeline, captureStoryTimePoint, rebindDataPanelTimeSources,
+  recordStoryTime, setStoryTimeOrigin, type StoryTimeConfirmation } from './storyTime'
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 export const captureDataPanelBaseline = (novel: Novel, itemId = '') => JSON.stringify([novel.id, itemId, novel.dataPanels, novel.storyClock])
@@ -124,63 +128,121 @@ export function decideDataPanelProposals(aggregate: StoryAggregate, ids: string[
       || a.createdAt.localeCompare(b.createdAt))
   // Every decision must be valid both before the batch and immediately before application.
   const current = new Set(selected.filter(change => dataPanelProposalSourceIsCurrent(novel, change)).map(change => change.id))
-  const createdOwners = new Map<string, string>()
-  const sourceStillCurrent = (change: DataPanelChange): boolean => {
-    if (dataPanelProposalSourceIsCurrent(novel, change)) return true
-    const source = change.sourceBinding, owner = source?.ownerTarget
-    const createdId = owner && owner.itemId === null ? createdOwners.get(owner.name) : undefined
-    if (!source || !owner || !createdId) return false
-    // A separately selected role creation may satisfy this batch's explicit missing owner.
-    // All other source dependencies must still match; never adopt an unrelated replacement.
-    return dataPanelProposalSourceIsCurrent(novel, { ...change, sourceBinding: { ...source, ownerTarget: { ...owner, itemId: createdId } } })
+  if (decision === 'accept' && selected.length && selected.every(change => change.sourceBinding && 'chapterId' in change.sourceBinding)) {
+    retainFinalizedChapterStatuses(novel)
   }
+  const affected = new Map<string, AutomationTarget>()
   let count = 0
   for (const change of selected) {
-    const valid = current.has(change.id) && sourceStillCurrent(change)
-    const changed = decision === 'accept' ? valid && applyDataPanelProposal(novel, change.id, drafts[change.id], now, nextId)
-      : rejectDataPanelProposal(novel, change.id, now, valid)
-    if (changed) {
-      count++
-      if (decision === 'accept' && change.mutation?.kind === 'create' && change.mutation.item.category === '角色') {
-        createdOwners.set(change.mutation.item.name, change.itemId)
-      }
+    const valid = current.has(change.id)
+    const decided = decision === 'reject'
+      ? rejectDataPanelProposal(novel, change.id, now, valid)
+      : valid && applyDataPanelProposal(novel, change.id, drafts[change.id], now, nextId)
+    if (!decided) continue
+    count++
+    const kind = change.sourceBinding?.kind
+    if (!valid || change.mutation || !(kind === 'automation' || decision === 'accept' && kind === 'chapter')) continue
+    const item = novel.dataPanels.find(row => row.id === change.itemId)!
+    const field = findDataPanelField(item, change.fieldId, change.fieldName)!
+    if (field.automationRules?.some(rule => rule.enabled)) {
+      affected.set(dataPanelProposalTarget(change), { item, field, after: change.chapterIndex })
     }
   }
   if (count) {
     releaseStaleReservations(novel)
+    if (affected.size) queueCompletedAutomation(novel, affected, now, nextId)
     if (original !== referenceInput()) recordDataPanelImpact(aggregate, before, ['dataPanels'], now, nextId)
   }
   return count
 }
 
+type AutomationTarget = { item: DataPanelItem; field: DataPanelField; after: number }
+
+function queueCompletedAutomation(novel: Novel, affected: Map<string, AutomationTarget>, now: string, nextId: () => string) {
+  const entries = [...affected.values()]
+  const first = Math.min(...entries.map(entry => entry.after))
+  const completed = novel.chapters.filter(row => row.chapterIndex > first && ['completed', 'reviewed', 'finalized', 'locked'].includes(row.status))
+    .sort((a, b) => a.chapterIndex - b.chapterIndex)
+  if (!completed.length) return
+  const timed = entries.some(({ field }) => field.automationRules!.some(rule => rule.enabled && usesStoryTime(rule)))
+  const days = timed ? new Map(projectStoryTimeTimeline(novel, Infinity)
+    .filter(row => row.time.known).map(row => [row.chapterIndex, row.time.endDay])) : undefined
+  for (const chapter of completed) {
+    const targets = new Set<string>(), fields = new Set<DataPanelField>(), items = new Set<DataPanelItem>()
+    for (const [key, { item, field, after }] of affected) {
+      if (chapter.chapterIndex <= after) continue
+      const rules = field.automationRules!
+      if (!rules.some(rule => rule.enabled && rule.pendingChapterIndex === undefined)) {
+        affected.delete(key)
+        continue
+      }
+      // 先按原规则排除没出现、天数不足等章节，避免逐章重放面板历史。
+      if (!rules.some(rule => ruleDelta(rule, item, chapter.chapterIndex, chapter.content, days?.get(chapter.chapterIndex)))) continue
+      targets.add(key)
+      fields.add(field)
+      items.add(item)
+    }
+    if (!affected.size) break
+    if (targets.size) queueChapterAutomation(novel, chapter, now, nextId, { targets, fields, items: [...items] })
+  }
+}
+
 export function queueDataPanelAutomation(novel: Novel, chapterIndex: number, expectedContent: string, now: string, nextId: () => string) {
   const chapter = novel.chapters.find(row => row.chapterIndex === chapterIndex)
   if (!chapter || chapter.content !== expectedContent) throw new Error('自动推算所依据的正文已变化，请重新核对。')
-  const chapterTime = projectStoryTime(novel, chapter), storyDay = chapterTime.known ? chapterTime.endDay : undefined
   const before = JSON.stringify([novel.dataPanels, novel.dataPanelChanges])
+  rebindDataPanelTimeSources(novel)
   releaseStaleReservations(novel)
-  initializeDataPanelTimeBaselines(novel, novel.dataPanels, captureStoryTimePoint(novel, chapter.id, 'start'), false, captureStoryTimePoint(novel, chapter.id))
-  const reference = projectDataPanelReferences(novel, chapterIndex + 1)
-  const eligible = novel.dataPanels.map(item => ({ ...item, fields: item.fields
-    .filter(field => automationFieldInputsCurrent(novel, chapterIndex, item.id, field.id, reference))
-    .map(field => ({ ...field, automationRules: field.automationRules?.filter(rule => !usesStoryTime(rule) || dataPanelTimeCursorIsCurrent(novel, rule, chapterIndex)) })) }))
-  const suggestions = chapter.content.trim() ? buildDataPanelAutomationSuggestions(eligible, chapterIndex, chapter.content, storyDay) : []
-  let added = 0
-  for (const { rules, ruleSteps, ...proposal } of suggestions) {
-    const sourceBinding = bindDataPanelProposalSource(novel, chapter, proposal, 'automation', ruleSteps)
-    const existing = novel.dataPanelChanges.find(change => change.itemId === proposal.itemId && change.fieldId === proposal.fieldId && change.chapterIndex === chapterIndex
-      && JSON.stringify(change.sourceBinding) === JSON.stringify(sourceBinding))
-    if (existing) {
-      if (existing.status === 'pending') for (const rule of rules) rule.pendingChapterIndex = chapterIndex
-      continue
-    }
-    novel.dataPanelChanges.unshift({ ...proposal, id: nextId(), createdAt: now, status: 'pending', confidence: 'clear', sourceBinding })
-    for (const rule of rules) rule.pendingChapterIndex = chapterIndex
-    added++
-  }
+  const added = queueChapterAutomation(novel, chapter, now, nextId)
   const changed = before !== JSON.stringify([novel.dataPanels, novel.dataPanelChanges])
   if (changed) novel.updatedAt = now
   return { added, changed }
+}
+
+function queueChapterAutomation(novel: Novel, chapter: Chapter, now: string, nextId: () => string,
+  scope?: { targets: Set<string>; fields: Set<DataPanelField>; items: DataPanelItem[] }) {
+  const { chapterIndex } = chapter
+  const previous = novel.dataPanelChanges
+  novel.dataPanelChanges = reconcileDataPanelProposals(novel, chapter, 'automation', scope?.targets)
+  // 保留同一对象里的来源字段，只推算这次处理过的字段。
+  const items = scope ? scope.items.map(item => ({
+    ...item,
+    fields: item.fields.map(field => ({ ...field,
+      automationRules: scope.fields.has(field) ? field.automationRules!.filter(rule => rule.enabled) : undefined })),
+  })) : novel.dataPanels
+  const end = captureStoryTimePoint(novel, chapter.id)
+  initializeDataPanelTimeBaselines(novel, items, captureStoryTimePoint(novel, chapter.id, 'start'), false, end)
+  const reference = projectDataPanelReferences(scope ? { ...novel, dataPanels: scope.items } : novel, chapterIndex + 1)
+  const eligible = items.map(item => ({ ...item, fields: item.fields
+    .filter(field => automationFieldInputsCurrent(novel, chapterIndex, item.id, field.id, reference))
+    .map(field => ({ ...field, automationRules: field.automationRules?.filter(rule => !usesStoryTime(rule) || dataPanelTimeCursorIsCurrent(novel, rule, chapterIndex)) })) }))
+  const suggestions = chapter.content.trim() ? buildDataPanelAutomationSuggestions(eligible, chapterIndex, chapter.content, end?.day) : []
+  let added = 0
+  for (const { rules, ruleSteps, ...proposal } of suggestions) {
+    const sourceBinding = bindDataPanelProposalSource(novel, chapter, proposal, 'automation', ruleSteps)
+    // 本章正文已定下这个值，时间后确认时只结算步数。
+    const item = novel.dataPanels.find(row => row.id === proposal.itemId)!
+    const field = item.fields.find(row => row.id === proposal.fieldId)!
+    if (fieldWrittenByChapter(item, field, chapterIndex)) {
+      settleAutomationSteps(novel, rules, chapterIndex, ruleSteps, end)
+      continue
+    }
+    const target = dataPanelProposalTarget(proposal)
+    const existing = previous.find(change => change.chapterIndex === chapterIndex && dataPanelProposalTarget(change) === target
+      && JSON.stringify(change.sourceBinding) === JSON.stringify(sourceBinding))
+    if (existing && existing.status !== 'pending') continue
+    novel.dataPanelChanges = novel.dataPanelChanges.filter(change => !(change.status === 'pending'
+      && change.sourceBinding?.kind === 'chapter' && change.sourceBinding.chapterId === chapter.id && sameDataPanelChange(change, proposal)))
+    if (existing) {
+      // 只有预留丢失、推算依据没变时，才复用原来的编号。
+      if (!novel.dataPanelChanges.includes(existing)) novel.dataPanelChanges.unshift(existing)
+    } else {
+      novel.dataPanelChanges.unshift({ ...proposal, id: nextId(), createdAt: now, status: 'pending', confidence: 'clear', sourceBinding })
+      added++
+    }
+    for (const rule of rules) rule.pendingChapterIndex = chapterIndex
+  }
+  return added
 }
 
 export function editDataStoryClock(aggregate: StoryAggregate, currentDay: number, label: string | undefined, baseline: string,
@@ -188,8 +250,7 @@ export function editDataStoryClock(aggregate: StoryAggregate, currentDay: number
   const { novel } = aggregate
   if (captureDataClockBaseline(novel) !== baseline) throw new Error('故事时间已经变化，请重新核对后保存。')
   if (!Number.isFinite(currentDay) || currentDay < 0) throw new Error('故事时间必须是有效的非负天数。')
-  const before = captureStoryImpact(novel, aggregate.workspace), day = Math.round(currentDay * 100) / 100
-  const previous = novel.storyClock
+  const day = Math.round(currentDay * 100) / 100
   if (chapterIndex !== undefined) {
     const chapter = novel.chapters.find(row => row.chapterIndex === chapterIndex)
     if (!chapter) throw new Error('故事时间对应章节已不存在。')
@@ -198,17 +259,17 @@ export function editDataStoryClock(aggregate: StoryAggregate, currentDay: number
     if (!priorTime?.known || priorTime.endDay === undefined) throw new Error('请先明确填写本章绝对开始日和结束日，不能从未知前章补时间。')
     const startDay = priorTime.endDay
     // Only the end was entered here; the inferred start must retain its dependency.
-    const result = recordStoryTime(novel, { chapterId: chapter.id, chapterIndex, content: chapter.content, mode: 'relative',
+    return saveChapterTime(aggregate, { chapterId: chapter.id, chapterIndex, content: chapter.content, mode: 'relative',
       elapsedDays: Math.round((day - startDay) * 100) / 100, label, source: 'author' }, now, nextId)
-    if (!result.changed) return { clock: novel.storyClock!, changed: false }
-    queueDataPanelAutomation(novel, chapterIndex, chapter.content, now, nextId)
-  } else {
-    const nextDay = Math.round(day * 100) / 100, nextLabel = label?.trim() || `第 ${nextDay + 1} 天`
-    const originTime = projectStoryTimeOrigin(novel)
-    if (originTime.known && previous && originTime.endDay === nextDay && originTime.label === nextLabel) return { clock: previous, changed: false }
-    setStoryTimeOrigin(novel, day, label, now, nextId)
-    initializeDataPanelTimeBaselines(novel, novel.dataPanels, captureStoryTimePoint(novel))
   }
+  const previous = novel.storyClock
+  const nextDay = Math.round(day * 100) / 100, nextLabel = label?.trim() || `第 ${nextDay + 1} 天`
+  const originTime = projectStoryTimeOrigin(novel)
+  if (originTime.known && previous && originTime.endDay === nextDay && originTime.label === nextLabel) return { clock: previous, changed: false }
+  const before = captureStoryImpact(novel, aggregate.workspace)
+  setStoryTimeOrigin(novel, day, label, now, nextId)
+  rebindDataPanelTimeSources(novel)
+  initializeDataPanelTimeBaselines(novel, novel.dataPanels, captureStoryTimePoint(novel))
   novel.updatedAt = now
   recordDataPanelImpact(aggregate, before, ['storyClock'], now, nextId)
   return { clock: novel.storyClock!, changed: true }
@@ -219,13 +280,7 @@ export function confirmDataChapterTime(aggregate: StoryAggregate, input: StoryTi
   now: string, nextId: () => string): DataClockEditResult {
   const { novel } = aggregate
   if (captureDataClockBaseline(novel) !== baseline) throw new Error('正文或故事时间已变化，请重新打开并核对。')
-  const before = captureStoryImpact(novel, aggregate.workspace)
-  const result = recordStoryTime(novel, input, now, nextId)
-  if (!result.changed) return { clock: novel.storyClock!, changed: false }
-  queueDataPanelAutomation(novel, input.chapterIndex, input.content, now, nextId)
-  novel.updatedAt = now
-  recordDataPanelImpact(aggregate, before, ['storyClock'], now, nextId)
-  return { clock: novel.storyClock!, changed: true }
+  return saveChapterTime(aggregate, input, now, nextId)
 }
 
 export function confirmStoryTimeRelative(aggregate: StoryAggregate, chapterId: string, elapsedDays: number, baseline: string,
@@ -234,11 +289,25 @@ export function confirmStoryTimeRelative(aggregate: StoryAggregate, chapterId: s
   if (captureDataClockBaseline(novel) !== baseline) throw new Error('故事时间已经变化，请重新核对后保存。')
   const chapter = novel.chapters.find(row => row.id === chapterId)
   if (!chapter || chapter.status === 'locked') throw new Error('章节不存在或已锁定。')
-  const before = captureStoryImpact(novel, aggregate.workspace)
-  const result = recordStoryTime(novel, { chapterId, chapterIndex: chapter.chapterIndex, content: chapter.content, mode: 'relative', elapsedDays, source }, now, nextId)
-  if (!result.changed) return { clock: novel.storyClock!, changed: false }
-  queueDataPanelAutomation(novel, chapter.chapterIndex, chapter.content, now, nextId)
-  novel.updatedAt = now
-  recordDataPanelImpact(aggregate, before, ['storyClock'], now, nextId)
-  return { clock: novel.storyClock!, changed: true }
+  return saveChapterTime(aggregate, { chapterId, chapterIndex: chapter.chapterIndex, content: chapter.content,
+    mode: 'relative', elapsedDays, source }, now, nextId)
+}
+
+function saveChapterTime(aggregate: StoryAggregate, input: StoryTimeConfirmation, now: string, nextId: () => string): DataClockEditResult {
+  const { novel } = aggregate
+  const chapter = novel.chapters.find(row => row.id === input.chapterId)
+  const previous = input.source === 'author' && chapter?.contentReviewSignature ? projectStoryTime(novel, chapter) : undefined
+  const save = () => {
+    retainFinalizedChapterStatuses(novel)
+    const before = captureStoryImpact(novel, aggregate.workspace)
+    const result = recordStoryTime(novel, input, now, nextId)
+    if (!result.changed) return { clock: novel.storyClock!, changed: false }
+    if (previous) previousChapterTimes(novel)!.set(input.chapterId, previous)
+    queueDataPanelAutomation(novel, input.chapterIndex, input.content, now, nextId)
+    novel.updatedAt = now
+    recordDataPanelImpact(aggregate, before, ['storyClock'], now, nextId)
+    return { clock: novel.storyClock!, changed: true }
+  }
+  // 单独调用时也要等自动推算完成，再按实际变化判断审校是否失效。
+  return previousChapterTimes(novel) ? save() : withStoryReviewInvalidation(aggregate, [], save).value
 }

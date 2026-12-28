@@ -4,8 +4,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.isCompleteChapterAnalysis = isCompleteChapterAnalysis;
 exports.isEventCausalityExtraction = isEventCausalityExtraction;
 exports.buildAnalysisSourceVersionId = buildAnalysisSourceVersionId;
+exports.withAnalysisPayloadId = withAnalysisPayloadId;
+exports.hasSavedChapterAnalysis = hasSavedChapterAnalysis;
 exports.buildChapterAnalysisCandidates = buildChapterAnalysisCandidates;
 const eventCausalityValidation_1 = require("./eventCausalityValidation");
+const candidateReferences_1 = require("./candidateReferences");
 function isCompleteChapterAnalysis(value) {
     return !!value && [value.events, value.characters, value.knowledgeChanges, value.relationshipChanges]
         .every(items => Array.isArray(items) && items.every(item => !!item && typeof item === 'object' && !Array.isArray(item)))
@@ -77,13 +80,27 @@ function makeCandidate(input) {
         updatedAt: now,
     };
 }
+const payloadMarker = ':payload:';
+function analysisCandidatePrefix(chapterId, sourceVersionId) {
+    return chapterId + ':analysis:' + sourceVersionId + ':';
+}
+function withAnalysisPayloadId(candidate) {
+    return { ...candidate, id: candidate.id + payloadMarker + buildAnalysisSourceVersionId(candidate.proposedValue) };
+}
+function hasSavedChapterAnalysis(chapter, candidates) {
+    const version = buildAnalysisSourceVersionId(chapter.content);
+    const prefix = analysisCandidatePrefix(chapter.id, version);
+    const current = candidates.filter(item => item.sourceVersionId === version
+        && item.id.startsWith(prefix) && item.id.includes(payloadMarker, prefix.length));
+    return current.length > 0 && current.every(item => item.status !== 'stale');
+}
 function buildChapterAnalysisCandidates(novel, chapter, sourceVersionId, payload) {
     if (!isEventCausalityExtraction(payload.eventCausalityChanges))
         throw new Error('事件因果提取格式无效，未保存本次分析。');
     const candidates = [];
     // 候选变化属于某一次正文分析。把正文版本放进 ID，避免同一章节改稿后
     // 新分析被旧候选的 ID 去重逻辑吞掉，也方便追踪候选来自哪一版正文。
-    const candidateId = (kind, index) => chapter.id + ':analysis:' + sourceVersionId + ':' + kind + ':' + index;
+    const candidateId = (kind, index) => analysisCandidatePrefix(chapter.id, sourceVersionId) + kind + ':' + index;
     for (const [index, event] of (payload.events || []).entries()) {
         const type = event.type === '伏笔' ? 'foreshadowing' : 'fact';
         candidates.push(makeCandidate({
@@ -141,23 +158,27 @@ function buildChapterAnalysisCandidates(novel, chapter, sourceVersionId, payload
         }));
     }
     for (const knowledge of payload.knowledgeChanges || []) {
-        const proposedValue = JSON.stringify({ characterId: knowledge.characterId, characterName: knowledge.characterName,
-            factId: knowledge.factId, fact: knowledge.fact, subjectId: knowledge.subjectId, objectId: knowledge.objectId, scope: knowledge.scope,
+        const characterId = (0, candidateReferences_1.findCharacterReference)(novel, knowledge.characterId, knowledge.characterName)?.id ?? knowledge.characterId;
+        const proposedValue = JSON.stringify({ characterId, characterName: knowledge.characterName,
+            factId: knowledge.factId, fact: knowledge.fact, subjectId: (0, candidateReferences_1.findCharacterReference)(novel, knowledge.subjectId)?.id,
+            objectId: (0, candidateReferences_1.findCharacterReference)(novel, knowledge.objectId)?.id, scope: knowledge.scope,
             state: knowledge.state, belief: knowledge.belief, learnedFrom: knowledge.learnedFrom });
         candidates.push(makeCandidate({
             id: candidateId('knowledge', buildAnalysisSourceVersionId(proposedValue + String(knowledge.evidence || ''))), novel, chapter, sourceVersionId, type: 'knowledge',
-            targetId: knowledge.characterId,
+            targetId: characterId,
             proposedValue,
             evidenceQuote: knowledge.evidence,
         }));
     }
     for (const relation of payload.relationshipChanges || []) {
-        const proposedValue = JSON.stringify({ characterId: relation.characterId, characterName: relation.characterName,
-            targetCharacterId: relation.targetCharacterId, targetCharacterName: relation.targetCharacterName,
+        const characterId = (0, candidateReferences_1.findCharacterReference)(novel, relation.characterId, relation.characterName)?.id ?? relation.characterId;
+        const targetCharacterId = (0, candidateReferences_1.findCharacterReference)(novel, relation.targetCharacterId, relation.targetCharacterName)?.id ?? relation.targetCharacterId;
+        const proposedValue = JSON.stringify({ characterId, characterName: relation.characterName,
+            targetCharacterId, targetCharacterName: relation.targetCharacterName,
             relation: relation.relation, dimension: relation.dimension, description: relation.description });
         candidates.push(makeCandidate({
             id: candidateId('relationship', buildAnalysisSourceVersionId(proposedValue + String(relation.evidence || ''))), novel, chapter, sourceVersionId, type: 'relationship',
-            targetId: relation.characterId,
+            targetId: characterId,
             proposedValue,
             evidenceQuote: relation.evidence,
         }));

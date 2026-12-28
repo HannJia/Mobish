@@ -1,7 +1,8 @@
 import type { Chapter, Novel } from '@/types/novel'
-import type { CanonMutationRecord, CreationDraft } from '@/types/reconstruction'
+import type { CanonMutationRecord, CreationDraft, ReviewFinding } from '@/types/reconstruction'
 import type { StoryMemoryRecord } from '@/types/storyMemory'
 import type { KnowledgeBase } from '@/types/knowledge'
+import type { StoryTimeProjection } from './storyTime'
 import { buildReviewContext, type ReviewContext } from './context'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { buildLocalConsistencyReviewBlock } from './chapterLocalReview'
@@ -18,15 +19,16 @@ export interface ChapterReviewSources {
   creationDraft?: CreationDraft
   canonMutations?: CanonMutationRecord[]
   storyMemories?: StoryMemoryRecord[]
+  reviewFindings?: ReviewFinding[]
 }
 
 /** Synchronous, explicit inputs shared by prompts, persisted identities and invalidation. */
-export function projectChapterReview(novel: Novel, chapter: Chapter, sources: ChapterReviewSources = {}) {
+export function projectChapterReview(novel: Novel, chapter: Chapter, sources: ChapterReviewSources = {}, chapterTime?: StoryTimeProjection) {
   return withProjectionScope(getActiveProjectionScope() ?? createProjectionScope(), () => {
     const knowledge = orderKnowledgeSources(sources.knowledge || [])
     const creationDraft = reviewCreationDraft(sources.creationDraft)
     const build = (text: string) => buildReviewContext(novel, chapter, text, undefined, undefined,
-      creationDraft, sources.canonMutations, sources.storyMemories, knowledge)
+      creationDraft, sources.canonMutations, sources.storyMemories, knowledge, chapterTime)
     const localBlock = buildLocalConsistencyReviewBlock(chapter.content)
     const alerts = scanContinuity(novel, chapter, chapter.content)
     // Empty/oversized chapters still need an editing baseline; no request is allowed for them.

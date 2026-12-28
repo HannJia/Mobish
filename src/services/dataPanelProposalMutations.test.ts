@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { DataPanelAutomationRule, DataPanelChange, DataPanelField, DataPanelItem, Novel } from '@/types/novel'
 import { equipmentSnapshot } from './dataPanelEquipment'
-import { applyDataPanelProposal, rejectDataPanelProposal } from './dataPanelProposalMutations'
+import { applyDataPanelProposal, dataPanelProposalBlock, rejectDataPanelProposal } from './dataPanelProposalMutations'
+import { bindAuthorDataPanelProposalSource } from './dataPanelProposalSource'
 
 const now = '2026-10-31T00:00:00.000Z'
 
 function novel(dataPanels: DataPanelItem[] = [], dataPanelChanges: DataPanelChange[] = []): Novel {
-  return {
+  const book: Novel = {
     id: 'novel-1', title: '合成测试', genre: 'fantasy', subGenre: 'xuanhuan', genreLabel: '幻想', subGenreLabel: '玄幻', tags: [],
     targetWordCountMin: 20, targetWordCountMax: 30, currentWordCount: 0,
     writingStyle: { narrativePov: '', toneStyle: '', descriptionDensity: '', dialogueStyle: '', combatStyle: '', pacingControl: '', emotionExpression: '' },
@@ -22,6 +23,9 @@ function novel(dataPanels: DataPanelItem[] = [], dataPanelChanges: DataPanelChan
     eventLog: [], storyArcs: [], chapterPlans: [], storyStateProposals: [], dataPanels, dataPanelChanges,
     storyClock: { currentDay: 5, label: '第 6 天', updatedAt: now }, status: 'writing', createdAt: now, updatedAt: now,
   }
+  // 单条应用和界面共用来源检查，测试中的手填提案也要绑定作者来源。
+  for (const row of dataPanelChanges) row.sourceBinding = bindAuthorDataPanelProposalSource(book, row)
+  return book
 }
 
 function field(id: string, name: string, value: string, extra: Partial<DataPanelField> = {}): DataPanelField {
@@ -37,6 +41,45 @@ function change(id: string, itemId: string, fieldId: string, oldValue: string, n
 }
 
 describe('data panel proposal mutations', () => {
+  it('只读地找到连续变化的起点，绕圈或来源失效时说明原因', () => {
+    const attack = field('attack', '攻击力', '6')
+    const rows = [['6', '3'], ['3', '2'], ['2', '5'], ['5', '3']].map(([oldValue, newValue], i) =>
+      change(String(i), 'hero', attack.id, oldValue, newValue, 0))
+    const [first, second, third, loop] = rows
+    const book = novel([item('hero', '林澈', [attack])], rows)
+    const check = (row: DataPanelChange) => {
+      const before = JSON.stringify(book)
+      const block = dataPanelProposalBlock(book, row)
+      expect(JSON.stringify(book)).toBe(before)
+      expect(applyDataPanelProposal(book, row.id, undefined, now, () => row.id)).toBe(block === null)
+      return block
+    }
+    expect(check(third)).toEqual({ kind: 'earlier', change: first })
+    expect(check(second)).toEqual({ kind: 'earlier', change: first })
+    first.sourceBinding!.referenceVersion = 'old'
+    expect(check(first)).toEqual({ kind: 'source' })
+    expect(check(loop)).toEqual({ kind: 'value', current: '6' })
+    first.sourceBinding = bindAuthorDataPanelProposalSource(book, first)
+    for (const row of rows) expect(check(row)).toBeNull()
+    expect(attack.value).toBe('3')
+  })
+
+  it.each(['create', 'field'] as const)('同名的 %s 已经应用后提示已存在，检查结果与实际应用一致', kind => {
+    const attack = field('attack', '攻击力', '6')
+    const first = kind === 'create'
+      ? change('first', 'new:角色:林澈', '__create__', '未记录', '角色', 0, {
+        kind, item: { name: '林澈', category: '角色', fields: [attack], relatedKeywords: [] },
+      })
+      : change('first', 'hero', 'new:攻击力', '未记录', '6', 0, { kind, field: attack })
+    const other = { ...first, id: 'other' }
+    const book = novel([item('hero', '林澈', [])], [first, other])
+    for (const row of [first, other]) {
+      const block = dataPanelProposalBlock(book, row)
+      expect(block).toEqual(row === first ? null : { kind: 'exists' })
+      expect(applyDataPanelProposal(book, row.id, undefined, now, () => row.id)).toBe(block === null)
+    }
+  })
+
   it('binds a newly created owner when equipping an existing item', () => {
     const sword = item('sword', '铁剑', [], { category: '装备', equipmentState: 'stored' })
     const proposal = change('equip', sword.id, '__equipment__', equipmentSnapshot(sword, [sword]), '已装备', 0,
@@ -93,7 +136,8 @@ describe('data panel proposal mutations', () => {
     const sword = item('sword', '铁剑', [], { category: '装备', equipmentState: 'stored' })
     const proposal = change('equipment-1', sword.id, '__equipment__', '未指定 · 持有 / 未装备', '林澈 · 已装备 / 持续生效', 1,
       { kind: 'equipment', ownerItemName: '林澈', state: 'equipped' })
-    const book = novel([first, second, sword], [proposal])
+    const book = novel([first, sword], [proposal])
+    book.dataPanels.push(second)
     const before = JSON.stringify(book)
     expect(applyDataPanelProposal(book, proposal.id, undefined, now, () => { throw new Error('拒绝时不应取 ID') })).toBe(false)
     expect(JSON.stringify(book)).toBe(before)
@@ -107,6 +151,7 @@ describe('data panel proposal mutations', () => {
     expect(applyDataPanelProposal(book, proposal.id, undefined, now, () => 'field-version')).toBe(true)
     expect(book.dataPanels[0].fields.find(value => value.name === '抗性')?.value).toBe('3')
     const stale = change('field-stale', 'hero', 'new:速度', '错误旧值', '4', 3, { kind: 'field', field: field('speed', '速度', '4') })
+    stale.sourceBinding = bindAuthorDataPanelProposalSource(book, stale)
     book.dataPanelChanges.push(stale)
     expect(applyDataPanelProposal(book, stale.id, undefined, now, () => { throw new Error('旧值不匹配不应取 ID') })).toBe(false)
     expect(book.dataPanels[0].fields.some(value => value.name === '速度')).toBe(false)
@@ -117,6 +162,7 @@ describe('data panel proposal mutations', () => {
     target.automationRules = [{ id: 'rule', trigger: 'per_chapter', amount: 1, interval: 1, enabled: true, pendingChapterIndex: 1 }]
     const proposal = change('stale', 'hero', 'stock', '4', '6', 1)
     const book = novel([item('hero', '林澈', [target], { lastMentionChapterIndex: 2 })], [proposal])
+    expect(dataPanelProposalBlock(book, proposal)).toEqual({ kind: 'later', chapterIndex: 2 })
     expect(applyDataPanelProposal(book, proposal.id, undefined, now, () => { throw new Error('过期提案不应取 ID') })).toBe(false)
     expect(target.value).toBe('5')
     expect(proposal.status).toBe('pending')

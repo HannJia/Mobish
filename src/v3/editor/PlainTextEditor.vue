@@ -20,6 +20,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { Fragment, Slice, type Schema } from '@tiptap/pm/model'
 import { docToPlainText, offsetToPos, plainTextToDoc, posToOffset, splitLines } from './plainText'
 import { caretAnchorScrollTop } from './caretAnchor'
+import { tidyPastedText } from '@/services/proseBlankLines'
 
 export interface EditorMark {
   id: string
@@ -117,6 +118,12 @@ function insertPlain(view: EditorView, text: string): boolean {
   return true
 }
 
+/** 外面来的文字先去掉多余空行；从正文里复制、拖动的原样放回，不动作者留的场景分隔。 */
+function incomingText(data: DataTransfer | null): string | undefined {
+  const text = data?.getData('text/plain')
+  return text && !data?.getData('text/html')?.includes('data-pm-slice') ? tidyPastedText(text) : text
+}
+
 let pendingMarks: EditorMark[] | null = null
 let lastEmitted = props.modelValue
 let compositionActive = false
@@ -141,14 +148,14 @@ const editor = useEditor({
     attributes: { class: 'pte-doc', spellcheck: 'false', 'aria-label': '正文', 'aria-multiline': 'true', role: 'textbox' },
     clipboardTextParser: (text, _ctx, _plain, view) => textSlice(view.state.schema, text),
     handlePaste(view, event) {
-      const text = event.clipboardData?.getData('text/plain')
+      const text = incomingText(event.clipboardData)
       if (text == null) return false
       event.preventDefault()
       return insertPlain(view, text)
     },
     handleDrop(view, event, _slice, moved) {
       if (moved) return false
-      const text = event.dataTransfer?.getData('text/plain')
+      const text = incomingText(event.dataTransfer)
       if (!text) return true
       const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
       if (at) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at.pos)))

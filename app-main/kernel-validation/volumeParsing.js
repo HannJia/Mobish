@@ -15,10 +15,10 @@ function plain(text, keepBrackets = false) {
     return (keepBrackets ? unformatted : unformatted.replace(/[【】]/g, '')).trim();
 }
 function parseVolumeEstimates(text) {
-    // 「第56-115章」是章号范围，不是章数：先去掉再找章数，只有范围时按范围算。
+    // 「第56-115章」「第3章」是章号，不是章数：先去掉再找章数，只有范围时按范围算。
     const chapterRange = /第\s*(\d+)\s*[-–—~～至到]\s*(\d+)\s*章/;
     const range = plain(text).match(chapterRange);
-    const clean = plain(text).replace(new RegExp(chapterRange.source, 'g'), '');
+    const clean = plain(text).replace(new RegExp(chapterRange.source, 'g'), '').replace(/第\s*\d+\s*章/g, '');
     const chapter = clean.match(/(?:预估|预计|计划)?章(?:节数|数|节)[^\n：:]{0,8}[：:]\s*(?:约|共|大约)?\s*(\d+)\s*(?:章|个章节)?/)
         || clean.match(/(?:约|共|大约)?\s*(\d+)\s*(?:章|个章节)(?!节)/);
     const words = clean.match(/(?:预估|预计|计划)?字数[：:]\s*(?:约|共|大约)?\s*([\d.]+)\s*(万)?字/)
@@ -33,6 +33,7 @@ function parseVolumeEstimates(text) {
 /** Both the onboarding outline and the planning workspace use this parser. */
 const ordinalDigits = '一二三四五六七八九十百千零〇两0-9';
 const ordinal = new RegExp(`^(?:第\\s*([${ordinalDigits}]+)\\s*卷|卷\\s*([${ordinalDigits}]+))(?=$|[\\s：:—–·、.《(（【\\[-])`);
+const chapterOrdinal = new RegExp(`^第\\s*([${ordinalDigits}]+)\\s*章`);
 const wrappedHeading = /^【\s*(.*?)\s*】$/;
 const volumeSection = /^分卷(?:大纲|规划|建议|设计)(?:[：:]\s*|$)/;
 const volumeFieldHeading = /^(?:核心主题|本卷主题|主题|(?:主要)?剧情(?:概要|概述)?|关键转折点?|核心转折|重要转折|关键事件|核心事件|主要事件|目标|冲突|收束|(?:本卷)?角色变化|(?:预估|预计)(?:章节数和字数|章节数|章数|字数))\s*(?:[：:]|$)/;
@@ -156,7 +157,7 @@ function expandVolumeTables(lines) {
     }
     return result;
 }
-function parseVolumesFromText(raw, allowedBeatIds) {
+function parseVolumesFromText(raw, allowedBeatIds, countListedChapters = true) {
     const lines = expandVolumeTables(raw.replace(/```(?:markdown|md)?/gi, '').split(/\r?\n/));
     const blocks = [];
     let current;
@@ -171,14 +172,21 @@ function parseVolumesFromText(raw, allowedBeatIds) {
         // Some outlines put the first volume on the same line as the section title.
         const clean = headingText.replace(volumeSection, '').replace(wrappedHeading, '$1');
         const start = ordinal.test(clean) || /^卷名\s*[：:]/.test(clean);
+        const chapter = countListedChapters && heading[2].match(chapterOrdinal);
         const previousLevel = current?.level || 0;
         const endsMarkdownVolume = level > 0 && previousLevel > 0
             && (level < previousLevel || (level === previousLevel && !volumeFieldHeading.test(clean)));
         if (start) {
             // A list can continue volumes introduced by a Markdown heading.
-            current = { header: clean.replace(/^卷名\s*[：:]\s*/, ''), lines: [], level: level || previousLevel };
+            current = { header: clean.replace(/^卷名\s*[：:]\s*/, ''), lines: [], level: level || previousLevel, chapterNumbers: new Set() };
             blocks.push(current);
             outsideVolumeLevel = 0;
+        }
+        else if (current && chapter) {
+            const number = volumeNumber(chapter[1]);
+            if (number)
+                current.chapterNumbers.add(number);
+            current.lines.push(line);
         }
         else if (endsMarkdownVolume || outsideVolumeLevel) {
             current = undefined;
@@ -196,6 +204,8 @@ function parseVolumesFromText(raw, allowedBeatIds) {
         const lines = plain(body).split('\n');
         const { title, sourceVolumeNumber } = normalizeVolumeTitle(block.header);
         const estimates = parseVolumeEstimates(`${block.header}\n${body}`);
+        if (!estimates.estimatedChapters && !estimates.estimatedWordCount)
+            estimates.estimatedChapters = block.chapterNumbers.size;
         const theme = readVolumeField(lines, '核心主题|主题');
         const summary = body.replace(/^\s*(?:\*\*|__)?(?:预估|预计)?(?:章节数|章数|字数|章节数和字数).*$/gm, '').trim();
         const beatText = readVolumeField(lines, '承担的骨架节点|骨架节点');

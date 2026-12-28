@@ -16,7 +16,7 @@ import type { PlotSkeleton } from '@/types/reconstruction'
 import { contractCards, contractCardSignature } from '@/services/storyContract'
 import * as creation from '@/test/fixtures/creationPipeline'
 
-const { route, push } = vi.hoisted(() => ({ route: { params: { novelId: '' }, query: {} }, push: vi.fn() }))
+const { route, push, info } = vi.hoisted(() => ({ route: { params: { novelId: '' }, query: {} }, push: vi.fn(), info: vi.fn() }))
 const testModel = { id: 'test', modelName: 'test', maxTokens: 4096, temperature: 0.7, topP: 1 }
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push }) }))
 vi.mock('@/services/ai', async importOriginal => ({
@@ -29,7 +29,7 @@ vi.mock('@/services/storyAggregate', async importOriginal => ({
   saveStoryAggregate: vi.fn(async () => {}),
 }))
 vi.mock('@/v3/feedback', async importOriginal => ({
-  ...await importOriginal<object>(), useMessage: () => ({ success: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn() }),
+  ...await importOriginal<object>(), useMessage: () => ({ success: vi.fn(), warning: vi.fn(), info, error: vi.fn() }),
 }))
 beforeEach(() => {
   setActivePinia(createPinia()); vi.clearAllMocks()
@@ -156,6 +156,121 @@ describe('editable generated outline', () => {
     expect(callAI).not.toHaveBeenCalled()
     reopened.unmount()
   })
+  async function openCreation(patch: Partial<Parameters<ReturnType<typeof useNovelStore>['addNovel']>[0]> = {}) {
+    const store = useNovelStore(), workspace = useReconstructionWorkspaceStore()
+    const novel = store.addNovel({ genre: 'urban', subGenre: 'mystery', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,
+      writingStyle: store.defaultWritingStyle(), settings: store.defaultSettings(), ...patch })
+    route.params.novelId = novel.id
+    const wrapper = shallowMount(GenerateOutline)
+    await ready(wrapper)
+    return { store, workspace, novel, wrapper }
+  }
+  async function ready(wrapper: ReturnType<typeof shallowMount>) {
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.getComponent(StoryContractEditor).props('busy')).toBe(false))
+  }
+  const page = (wrapper: ReturnType<typeof shallowMount>) => (wrapper.vm.$ as unknown as { setupState: {
+    createSkeleton: () => Promise<void>; reopenContract: () => boolean; saveOutlineTitle: () => Promise<boolean>; bookTitleInput?: string } }).setupState
+  const editor = (wrapper: ReturnType<typeof shallowMount>) => wrapper.getComponent(StoryContractEditor)
+
+  it.each(['新建骨架', '改书名'])('确认契约后%s，再点回契约修改，仍能保存和确认', async step => {
+    const { workspace, novel, wrapper } = await openCreation()
+    await confirmContract(wrapper, novel.id)
+    if (step === '新建骨架') await page(wrapper).createSkeleton()
+    else { page(wrapper).bookTitleInput = '改过的书名'; expect(await page(wrapper).saveOutlineTitle()).toBe(true) }
+    await flushPromises()
+    expect(page(wrapper).reopenContract()).toBe(true)
+    await ready(wrapper)
+    expect(editor(wrapper).props('conflicts')).toBeUndefined()
+    const contract = { ...editor(wrapper).props('contract'), coreTheme: '点回来改的主题' }
+    editor(wrapper).vm.$emit('change', contract)
+    editor(wrapper).vm.$emit('save', contract)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).toBe('点回来改的主题'))
+    if (step === '改书名') expect(workspace.getCreationDraft(novel.id)!.contract.title).toBe('改过的书名')
+    await ready(wrapper)
+    await confirmContract(wrapper, novel.id)
+    wrapper.unmount()
+  })
+
+  it('改了一半去新建骨架再点回来，没保存的内容还在，并且能保存', async () => {
+    const { workspace, novel, wrapper } = await openCreation()
+    await confirmContract(wrapper, novel.id)
+    page(wrapper).reopenContract()
+    await ready(wrapper)
+    const contract = { ...editor(wrapper).props('contract'), coreTheme: '还没保存的主题' }
+    editor(wrapper).vm.$emit('change', contract)
+    editor(wrapper).vm.$emit('cancel')
+    await flushPromises()
+    await page(wrapper).createSkeleton()
+    page(wrapper).reopenContract()
+    await ready(wrapper)
+    expect(editor(wrapper).props('contract').coreTheme).toBe('还没保存的主题')
+    expect(editor(wrapper).props('conflicts')).toBeUndefined()
+    editor(wrapper).vm.$emit('save', contract)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).toBe('还没保存的主题'))
+    wrapper.unmount()
+  })
+
+  it('重新打开已经卡住的作品：说明哪些内容变了，核对后能直接保存并确认', async () => {
+    const { store, workspace, novel, wrapper } = await openCreation()
+    const contract = { ...editor(wrapper).props('contract'), coreTheme: '卡住的主题' }
+    editor(wrapper).vm.$emit('change', contract)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)?.editorDrafts?.length).toBe(1))
+    wrapper.unmount()
+    await store.addCharacter(novel.id, { name: '林岸' })
+    novel.synopsis = '后来改的简介'
+
+    const reopened = shallowMount(GenerateOutline)
+    await ready(reopened)
+    expect(editor(reopened).props('contract').coreTheme).toBe('卡住的主题')
+    expect(editor(reopened).props('conflicts')).toEqual(['简介', '人物'])
+    editor(reopened).vm.$emit('save', contract)
+    await ready(reopened)
+    expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).not.toBe('卡住的主题')
+    expect(editor(reopened).props('conflicts')).toEqual(['简介', '人物'])
+
+    editor(reopened).vm.$emit('resolve', contract)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).toBe('卡住的主题'))
+    await ready(reopened)
+    expect(editor(reopened).props('conflicts')).toBeUndefined()
+    await confirmContract(reopened, novel.id)
+    reopened.unmount()
+  })
+
+  it('AI 生成骨架时点回前面的步骤，说明在等什么，不会没有反应', async () => {
+    const { novel, wrapper } = await openCreation()
+    useConfigStore().isConfigured = true
+    vi.spyOn(useConfigStore(), 'getModelForTask').mockReturnValue(testModel as never)
+    await confirmContract(wrapper, novel.id)
+    let finish!: (value: never) => void
+    vi.mocked(callAI).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    void (page(wrapper) as unknown as { requestSkeletonGeneration: () => Promise<void> }).requestSkeletonGeneration()
+    await vi.waitFor(() => expect(callAI).toHaveBeenCalledTimes(1))
+    expect(page(wrapper).reopenContract()).toBe(false)
+    expect(info).toHaveBeenCalledWith('AI 正在生成故事骨架，写完或停止生成后再切换步骤')
+    finish({ content: '{"skeletons":[]}', finishReason: 'length' } as never)
+    await vi.waitFor(() => expect(wrapper.find('.generate-error').exists()).toBe(true))
+    expect(wrapper.get('.generate-error').text()).toContain('最大输出 Token 数')
+    expect(page(wrapper).reopenContract()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('契约已在另一个窗口改过时先提示核对，保存后那边的内容留在历史版本里', async () => {
+    const { workspace, novel, wrapper } = await openCreation()
+    const contract = { ...editor(wrapper).props('contract'), coreTheme: '这边的主题' }
+    editor(wrapper).vm.$emit('change', contract)
+    const draft = workspace.getCreationDraft(novel.id)!
+    workspace.setCreationDraft(novel.id, { ...draft, contract: { ...draft.contract, coreTheme: '另一个窗口的主题' } })
+    editor(wrapper).vm.$emit('confirm', contract)
+    await ready(wrapper)
+    expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).toBe('另一个窗口的主题')
+    expect(editor(wrapper).props('conflicts')).toEqual(['作品契约'])
+    editor(wrapper).vm.$emit('resolve', contract)
+    await vi.waitFor(() => expect(workspace.getCreationDraft(novel.id)!.contract.coreTheme).toBe('这边的主题'))
+    expect(JSON.stringify(workspace.getCreationDraft(novel.id)!.contract.cardHistory)).toContain('另一个窗口的主题')
+    wrapper.unmount()
+  })
+
   it('blocks formal contract changes when pending contract recovery fails to save', async () => {
     const store = useNovelStore(), workspace = useReconstructionWorkspaceStore()
     const novel = store.addNovel({ genre: 'urban', subGenre: 'mystery', tags: [], targetWordCountMin: 1, targetWordCountMax: 2,
@@ -209,7 +324,7 @@ describe('editable generated outline', () => {
     expect(callAI).toHaveBeenCalledTimes(2)
     expect(workspace.getCreationDraft(novel.id)!.outlineCandidate).toMatchObject({ source: 'model', complete: false })
     expect(novel.outline).toBe('')
-    expect(wrapper.get('.generate-error').text()).toContain('length')
+    expect(wrapper.get('.generate-error').text()).toContain('最大输出 Token 数')
     expect(wrapper.find('.generate-actions').exists()).toBe(true)
     expect(push).not.toHaveBeenCalled()
     wrapper.unmount()

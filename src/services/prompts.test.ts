@@ -97,6 +97,7 @@ it('reviews narrative closure without judging the chapter word count', () => {
   expect(prompt).not.toContain('确定性统计')
   expect(prompt).toContain('整份报告尽量控制在 1600 个中文字符以内')
   expect(prompt).toContain('不要输出思考过程、推理草稿、分析草稿')
+  expect(prompt).toContain('- 改法类型：改原句 / 补情节\n   - 修改建议：')
   expect(prompt).toContain('正文却出现相反的持有/位置状态')
   expect(prompt).toContain('必须列为严重问题')
 })
@@ -148,6 +149,13 @@ describe('章节结尾 Prompt', () => {
     expect(content).toContain('有效悬念')
     expect(content).toContain('强行截断')
     expect(content).toContain('"isComplete"')
+  })
+
+  it('计划中从未写到的事件交给全文审核', () => {
+    const content = buildChapterEndingCheckPrompt('顾青锁门回家。', '取出半张焦票核对墨号')[1].content
+    expect(content).toContain('正文从头到尾没写到的事件属于漏写，由后续全文审核指出')
+    expect(content).toContain('不能据此判定结尾不完整，也不要填进 openAction')
+    expect(content).toContain('正文已经写到一半就停住的行动仍判不完整')
   })
 
   it('收尾续写只完成当前剧情节拍', () => {

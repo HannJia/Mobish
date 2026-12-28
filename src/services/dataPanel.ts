@@ -7,6 +7,7 @@ import type {
   Novel,
 } from '@/types/novel'
 import { evaluateFormula } from './safeFormula'
+import { findByIdOrUniqueName } from './candidateReferences'
 
 export const STORY_CLOCK_SOURCE = '__story_clock__'
 
@@ -307,13 +308,13 @@ export function getDataPanelRuleLabel(rule: DataPanelAutomationRule, field: Data
   return `每 ${rule.interval} 天 ${signedLabel(rule.amount)}${field.unit || ''}`
 }
 
-function itemIsMentioned(item: DataPanelItem, text: string): boolean {
+export function itemIsMentioned(item: DataPanelItem, text: string): boolean {
   return [item.name, ...(item.relatedKeywords || [])]
     .filter(Boolean)
     .some(keyword => text.includes(keyword))
 }
 
-function ruleDelta(
+export function ruleDelta(
   rule: DataPanelAutomationRule,
   item: DataPanelItem,
   chapterIndex: number,
@@ -417,10 +418,7 @@ export function initializeElapsedRuleBaselines(items: DataPanelItem[], storyDay?
 /** A stable ID wins; name fallback must identify exactly one field. */
 export function findDataPanelField(item: Pick<DataPanelItem, 'fields'> | undefined, fieldId: string, fieldName: string): DataPanelField | undefined {
   if (!item) return undefined
-  const byId = item.fields.filter(field => field.id === fieldId)
-  if (byId.length) return byId.length === 1 ? byId[0] : undefined
-  const byName = item.fields.filter(field => field.name === fieldName)
-  return byName.length === 1 ? byName[0] : undefined
+  return findByIdOrUniqueName(item.fields, fieldId, field => field.name === fieldName)
 }
 
 export function settleDataPanelAutomationRules(item: DataPanelItem, change: DataPanelChange, storyDay?: number): void {

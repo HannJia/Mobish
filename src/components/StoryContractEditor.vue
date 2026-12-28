@@ -71,7 +71,7 @@
 
     <form class="contract-workspace" :data-mobile="mobilePanel" @submit.prevent="confirm">
       <div class="explore-column">
-        <ContractExplorationPanel :contract="form" :exploration="exploration" :knowledge-ids="knowledgeIds" :disabled="busy" :flush="flush" :run-key="runKey"
+        <ContractExplorationPanel :contract="form" :exploration="exploration" :knowledge-ids="knowledgeIds" :outline="outline" :disabled="busy" :flush="flush" :run-key="runKey"
           @change="value => emit('change', clone(form), value)" @busy="setExploring" @adopt="adopt" />
       </div>
 
@@ -85,6 +85,7 @@
         </header>
 
         <div class="contract-grid" data-guide="create.contract" tabindex="0" aria-label="契约卡片列表">
+          <p v-if="outline && confirmedCount < contractCards.length" class="outline-note">先看大纲里写明的内容填得对不对，没写到的可以和左边的 AI 商量着补，逐张确认。</p>
           <fieldset v-for="card in contractCards" :key="card.id" :disabled="busy || exploring"
             :class="{ confirmed: contractCardConfirmed(form, card.id), highlighted: highlightedCard === card.id }">
             <div class="card-heading">
@@ -165,10 +166,15 @@
         </div>
 
         <footer class="contract-footer">
+          <div v-if="conflicts" class="contract-conflict" role="alert">
+            <p>你改这份契约期间，{{ conflicts.join('、') || '其他设定' }}有变化，所以还没有保存。你填的内容都在，核对后可以直接保存。<template v-if="conflicts.includes('作品契约')">原来保存的契约会留在各卡片的「历史版本」里。</template></p>
+            <button type="button" class="m-btn sm pri" :disabled="busy || exploring" @click="emit('resolve', clone(form))">已核对，按当前设定保存</button>
+          </div>
+          <p v-if="exploring" class="footer-feedback" role="status">AI 正在回复探索对话，卡片和保存先锁住，回复完自动恢复。想现在改，可以在对话里点「停止并保留输出」。</p>
           <div class="contract-actions">
-            <button type="button" class="save-btn" :disabled="busy || exploring" @click="saveContract">保存</button>
-            <button type="submit" class="primary confirm-btn" :disabled="busy || exploring || issues.length > 0 || confirmedCount < contractCards.length"
-              :aria-busy="confirming" :title="issues[0] || (confirmedCount < contractCards.length ? pendingText : '确认全部契约并继续故事骨架')">{{ confirming ? '正在保存…' : '确认契约并继续' }}</button>
+            <button type="button" class="save-btn" :disabled="busy || exploring || !!conflicts" :title="blockedReason" @click="saveContract">保存</button>
+            <button type="submit" class="primary confirm-btn" :disabled="busy || exploring || !!conflicts || issues.length > 0 || confirmedCount < contractCards.length"
+              :aria-busy="confirming" :title="blockedReason || issues[0] || (confirmedCount < contractCards.length ? pendingText : '确认全部契约并继续故事骨架')">{{ confirming ? '正在保存…' : '确认契约并继续' }}</button>
           </div>
           <p v-if="adoptionError" role="alert" class="footer-feedback error">{{ adoptionError }}</p>
           <p v-else-if="feedbackText" role="status" class="footer-feedback">{{ feedbackText }}</p>
@@ -195,16 +201,21 @@ const props = defineProps<{
   /** 作品 id，探索对话按作品在后台继续。 */
   runKey: string
   knowledgeIds?: string[]
+  /** 建书时提供的大纲，探索对话按它给建议。 */
+  outline?: string
   storyClock?: StoryClock
   initialTitleSuggestions?: TitleSuggestion[]
   busy?: boolean
   cancelable?: boolean
+  /** 改契约期间别处变了的内容；有值时先请作者核对，再按当前设定保存。 */
+  conflicts?: string[]
   flush?: () => Promise<void>
 }>()
 const emit = defineEmits<{
   save: [contract: StoryContract]
   confirm: [contract: StoryContract]
   cancel: []
+  resolve: [contract: StoryContract]
   change: [contract: StoryContract, exploration?: ContractExploration]
   exploring: [busy: boolean]
   'update-origin': [origin: { day?: number; label: string }]
@@ -224,6 +235,8 @@ const blankConfirmCard = ref('')
 const openHistoryCard = ref('')
 const highlightedCard = ref('')
 const mobilePanel = ref<'chat' | 'contract'>('chat')
+// 窄窗口一次只显示一栏，要核对的提示在契约卡片那栏，得直接切过去。
+watch(() => !!props.conflicts, conflicted => { if (conflicted) mobilePanel.value = 'contract' }, { immediate: true })
 const openDrawer = ref<'' | 'title' | 'origin'>('')
 
 const originDayDraft = ref<string>(props.storyClock?.origin?.day !== undefined ? String(props.storyClock.origin.day) : '')
@@ -431,7 +444,7 @@ function setExploring(value: boolean) { exploring.value = value; emit('exploring
 const confirming = ref(false)
 watch(() => props.busy, busy => { if (!busy) confirming.value = false })
 function confirm() {
-  if (props.busy || exploring.value || issues.value.length || confirmedCount.value !== contractCards.length) return
+  if (props.busy || exploring.value || props.conflicts || issues.value.length || confirmedCount.value !== contractCards.length) return
   confirming.value = true
   emit('confirm', clone(form.value))
   void nextTick(() => { if (!props.busy) confirming.value = false })
@@ -443,6 +456,8 @@ const pendingText = computed(() => {
   if (pendingCards.value.length === 1) return `还需确认「${pendingCards.value[0].title}」`
   return `还需确认 ${pendingCards.value.length} 项`
 })
+const blockedReason = computed(() => exploring.value ? 'AI 正在回复探索对话，回复完再保存'
+  : props.conflicts ? '请先核对上面提到的变化' : undefined)
 const issues = computed(() => validateCreationStage({ ...createEmptyCreationDraft({ id: 'validation', now: '' }), contract: form.value }))
 </script>
 <style scoped>
@@ -598,6 +613,7 @@ const issues = computed(() => validateCreationStage({ ...createEmptyCreationDraf
 .pending-status[data-state="pending"] { color: var(--zhu); }
 .pending-status[data-state="confirmed"] { color: var(--qing); }
 .confirmation-count { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+.outline-note { margin: 0; padding: 2px 4px; font-size: 13px; line-height: 1.6; color: var(--ink-3); }
 
 .contract-grid {
   min-height: 0;
@@ -745,7 +761,9 @@ textarea, input {
 .contract-actions button.primary { border-color: var(--zhu); background: var(--zhu-solid); color: var(--on-solid); }
 .contract-actions button.primary:hover:not(:disabled) { filter: brightness(1.06); color: var(--on-solid); }
 .contract-actions button:disabled { opacity: .48; cursor: not-allowed; }
-.footer-feedback { margin: 0; font-size: 11.5px; color: var(--ink-3); }
+.contract-conflict { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border: 1px solid var(--jin); border-radius: var(--r-s); background: var(--jin-soft); }
+.contract-conflict p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.footer-feedback { margin: 0; font-size: 12px; line-height: 1.6; color: var(--ink-3); }
 .footer-feedback.error { color: var(--zhu); }
 .cancel { align-self: center; padding: 3px 10px; border: 0; background: transparent; color: var(--ink-3); font-size: 12px; cursor: pointer; }
 .cancel:hover:not(:disabled) { color: var(--zhu); }

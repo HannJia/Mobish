@@ -2,6 +2,7 @@ import type { Character, EventLogEntry, Novel, StoryArc } from '@/types/novel'
 import type { CandidateChange, CanonMutationRecord, CharacterStateChange } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { createCharacterStateChange } from './reconstructionCharacterState'
+import { characterProfileFields, findCandidateCharacter, normalizeName, planCharacterFields } from './characterCandidateMerge'
 import type { CharacterMemoryAuthorDecision } from '@/types/characterMemory'
 import { assertRepeatedCharacterMemoryDecision } from './characterMemoryIdentity'
 import { appendEntityRevision, captureEntityRevision, projectCanonicalEntities } from './entityProvenance'
@@ -42,10 +43,6 @@ function parseCandidateValue(candidate: CandidateChange): CandidateValue {
   } catch {
     throw new CanonMutationError('候选变化的数据格式无效，无法写入故事典籍')
   }
-}
-
-function normalizeName(value: unknown): string {
-  return String(value || '').trim().replace(/\s+/g, '').toLocaleLowerCase()
 }
 
 function authorEditedField(candidate: CandidateChange, key: string): boolean {
@@ -109,15 +106,13 @@ function addCanonicalCharacter(novel: Novel, candidate: CandidateChange, value: 
   const name = String(value.name || '').trim()
   if (!name) throw new CanonMutationError('角色候选缺少角色名')
   if (!novel.characters) novel.characters = []
-  const existing = novel.characters.find(character => normalizeName(character.name) === normalizeName(name))
+  const existing = findCandidateCharacter(novel, candidate)
   const gender = value.gender === 'male' || value.gender === 'female' ? value.gender : undefined
-  const fields: Partial<Character> = {
-    identity: String(value.identity || '').trim(),
-    personality: String(value.personality || '').trim(),
-    powerLevel: String(value.powerLevel || '').trim(),
-    faction: String(value.faction || '').trim(),
-    description: String(value.description || '').trim(),
-  }
+  const kept = existing && candidate.status === 'accepted'
+    ? planCharacterFields(existing, candidate.proposedValue).filter(row => row.action === 'keep').map(row => row.key) : []
+  const fields: Partial<Character> = {}
+  // 和人物卡一样的也写：正文改过以后，这一项要重新有依据。
+  for (const [key] of characterProfileFields) if (!kept.includes(key)) fields[key] = String(value[key] || '').trim()
   if (Array.isArray(value.aliases)) fields.aliases = value.aliases.map(String)
   if (characterStatuses.includes(value.status)) fields.status = value.status
 
@@ -329,7 +324,7 @@ export function applyCandidateChangeToCanon(novel: Novel, candidate: CandidateCh
       novelId: novel.id,
       chapterId: candidate.chapterId,
       type: candidate.type,
-      targetId: result.entity?.target.id || candidate.targetId,
+      targetId: result.entity?.target.id || characterState?.after.characterId || candidate.targetId,
       summary: result.summary,
       appliedAt: now,
       characterState,

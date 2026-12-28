@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import { createEmptyCreationDraft, type StoryContract } from '@/types/reconstruction'
 import StoryContractEditor from './StoryContractEditor.vue'
+import ContractExplorationPanel from './ContractExplorationPanel.vue'
 import { confirmTestContractCards } from '@/test/contractCardsFixture'
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -68,6 +69,34 @@ describe('contract card author confirmation', () => {
     const latest = wrapper.emitted('change')!.slice(-1)[0][0] as StoryContract
     expect(latest.endingDirection).toBe('暂不确定')
     expect(wrapper.text()).toContain('已确认 1 / 9')
+    wrapper.unmount()
+  })
+
+  it('别处有变化时说明原因，核对按钮交出当前内容；核对前不能保存', async () => {
+    const { contract } = createEmptyCreationDraft({ id: 'conflict-test', now: '2026-12-26T00:00:00.000Z' })
+    const wrapper = mount(StoryContractEditor, { props: { runKey: 'book', contract: { ...contract, coreTheme: '还没保存的主题' }, conflicts: ['人物', '作品契约'] } })
+    expect(wrapper.get('.contract-workspace').attributes('data-mobile')).toBe('contract')
+    const notice = wrapper.get('.contract-conflict')
+    expect(notice.text()).toContain('人物、作品契约有变化')
+    expect(notice.text()).toContain('历史版本')
+    expect(wrapper.get('.save-btn').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.save-btn').attributes('title')).toContain('核对')
+    await notice.get('button').trigger('click')
+    expect((wrapper.emitted('resolve')![0][0] as StoryContract).coreTheme).toBe('还没保存的主题')
+    await wrapper.setProps({ conflicts: undefined })
+    expect(wrapper.find('.contract-conflict').exists()).toBe(false)
+    expect(wrapper.get('.save-btn').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('探索对话回复期间写明卡片为什么点不动', async () => {
+    const { contract } = createEmptyCreationDraft({ id: 'exploring-test', now: '2026-12-26T00:00:00.000Z' })
+    const wrapper = mount(StoryContractEditor, { props: { runKey: 'book', contract } })
+    expect(wrapper.get('.contract-footer').text()).not.toContain('AI 正在回复')
+    wrapper.getComponent(ContractExplorationPanel).vm.$emit('busy', true)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.contract-footer').text()).toContain('AI 正在回复探索对话，卡片和保存先锁住')
+    expect(wrapper.get('.save-btn').attributes('title')).toContain('回复完再保存')
     wrapper.unmount()
   })
 })

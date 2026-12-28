@@ -1,32 +1,36 @@
 import type { Chapter, Novel } from '@/types/novel'
-import type { CandidateChange, ChapterReview, ReviewFinding } from '@/types/reconstruction'
+import type { CandidateChange, CanonMutationRecord, ChapterReview, ReviewFinding } from '@/types/reconstruction'
 import type { StoryImpactReport } from '@/types/storyImpact'
-import { deriveChapterWorkflow, type ChapterWorkflow } from './chapterWorkflow'
+import { deriveChapterWorkflow, finalizedRecheckReason, hasChapterPlan, type ChapterWorkflow } from './chapterWorkflow'
 import { projectStoryTime } from '@/services/storyTime'
 import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
+import { latestChapterReview } from '@/services/reconstructionReview'
 import { candidatePreview } from './candidatePreview'
-import { plainFindingTitle, stripEmphasis } from '@/services/reconstructionFindings'
+import { findingCategory, findingReason, findingTitle, stripEmphasis } from '@/services/reconstructionFindings'
 
 export interface ReviewCenterInput {
   novel: Novel
   findings: ReviewFinding[]
   candidates: CandidateChange[]
   reviews: ChapterReview[]
+  canonMutations?: readonly CanonMutationRecord[]
   impactReports: StoryImpactReport[]
   contextVersion: (chapter: Chapter) => string
 }
 
 export type ReviewCenterStatus = 'empty' | 'needs_review' | 'reviewing' | 'needs_revision' | 'ready' | 'finalized'
-/** 全书状态方格的着色类别。`stale` 只表示“曾审校、现已失效”，从未审校的章是 `drafting`。 */
-export type ReviewHeat = 'idea' | 'outlined' | 'drafting' | 'reviewing' | 'revision' | 'ready' | 'stale' | 'final'
+/** 定稿章可选重审，单独标记，避免计入待重审。 */
+export type ReviewHeat = 'idea' | 'outlined' | 'drafting' | 'reviewing' | 'revision' | 'ready' | 'stale' | 'recheck' | 'final'
 
 export interface ReviewCenterRow {
   chapter: Chapter
   workflow: ChapterWorkflow
   status: ReviewCenterStatus
   heat: ReviewHeat
-  /** 曾有已完成的审校，但当前正文、上下文或设定已使它不再有效。从未审校的章不算。 */
+  /** 定稿以后审校依据变了，说明为什么可以重审；定稿不撤，不算待办。 */
+  recheckReason: ReturnType<typeof finalizedRecheckReason>
+  /** 曾有已完成的审校，现在不再有效，需要重审。从未审校的章和定稿的章不算。 */
   reviewStale: boolean
   openFindings: ReviewFinding[]
   blockers: ReviewFinding[]
@@ -49,7 +53,7 @@ export interface ReviewQueueItem {
   category: string
   title: string
   detail: string
-  /** 有几章出现同类问题（类型和标题相同），含本章。 */
+  /** 有几章出现同类问题（类型和类别相同，无类别时按标题），含本章。 */
   repeats: number
   /** 批注引用的原文；正文已改、找不到时为空。 */
   quote: string
@@ -71,16 +75,6 @@ export const candidateTypeLabel: Record<CandidateChange['type'], string> = {
 }
 const LEVEL_RANK: Record<ReviewQueueLevel, number> = { blocker: 0, warning: 1, suggestion: 2, candidate: 3, review: 4 }
 
-function latestReview(reviews: ChapterReview[], chapterId: string): ChapterReview | undefined {
-  return reviews.filter(review => review.chapterId === chapterId).sort((left, right) =>
-    (right.completedAt || right.startedAt).localeCompare(left.completedAt || left.startedAt))[0]
-}
-
-function hasPlan(novel: Novel, chapter: Chapter): boolean {
-  return Boolean(novel.chapterPlans?.some(plan => plan.targetChapterStart <= chapter.chapterIndex && plan.targetChapterEnd >= chapter.chapterIndex)
-    || chapter.sceneNotes?.length)
-}
-
 function invalidationReason(row: { chapter: Chapter; workflow: ChapterWorkflow; latest?: ChapterReview; expectedVersion: string; impacts: StoryImpactReport[]; reviewedBefore: boolean }): string {
   const { chapter, workflow, latest, expectedVersion, impacts, reviewedBefore } = row
   if (!chapter.content.trim()) return '暂无正文'
@@ -101,7 +95,7 @@ function invalidationReason(row: { chapter: Chapter; workflow: ChapterWorkflow; 
 
 export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapshot {
   const rows = input.novel.chapters.slice().sort((left, right) => left.chapterIndex - right.chapterIndex).map(chapter => {
-    const latest = latestReview(input.reviews, chapter.id)
+    const latest = latestChapterReview(input.reviews, chapter.id)
     // A chapter with no review or checkpoint has no context identity to compare.
     // Keep the expensive prompt projection for stored reports and partial coverage.
     const hasReviewIdentity = Boolean(latest || chapter.contentReviewSignature || chapter.contentReviewCoverage)
@@ -113,7 +107,7 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
       chapter,
       content: chapter.content,
       contextVersion,
-      hasPlan: hasPlan(input.novel, chapter),
+      hasPlan: hasChapterPlan(input.novel, chapter),
       storyTimeKnown: projectStoryTime(input.novel, chapter).known,
       latestReview: latest,
       findings: chapterFindings,
@@ -134,22 +128,26 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
             : normalizeStoredReviewCoverage(chapter.contentReviewCoverage)?.status === 'running' ? 'reviewing' : 'needs_review'
     // 曾审校：存在已结束的审校记录，或本章仍留着审核签名。进行中的审校和部分覆盖不算。
     const reviewedBefore = Boolean(latest && latest.status !== 'running') || Boolean(chapter.contentReviewSignature)
-    const reviewStale = Boolean(chapter.content.trim()) && reviewedBefore && !workflow.reviewCurrent
+    const outdated = Boolean(chapter.content.trim()) && reviewedBefore && !workflow.reviewCurrent
+    const recheck = outdated && chapter.status === 'finalized'
+    const reviewStale = outdated && !recheck
+    const recheckReason: ReviewCenterRow['recheckReason'] = recheck
+      ? finalizedRecheckReason(input.novel, chapter, workflow.reviewCurrent, latest, input.canonMutations) : ''
     const heat: ReviewHeat = status === 'empty' ? (workflow.status === 'outlined' ? 'outlined' : 'idea')
-      : reviewStale ? 'stale'
+      : outdated ? (recheck ? 'recheck' : 'stale')
         : status === 'finalized' ? 'final'
           : status === 'needs_revision' ? 'revision'
             : status === 'ready' ? 'ready'
               : status === 'reviewing' ? 'reviewing' : 'drafting'
     return {
-      chapter, workflow, status, heat, reviewStale, openFindings, blockers, pendingCandidates, coveragePercent,
-      invalidationReason: invalidationReason({ chapter, workflow, latest, expectedVersion, impacts: input.impactReports, reviewedBefore }),
+      chapter, workflow, status, heat, reviewStale, recheckReason, openFindings, blockers, pendingCandidates, coveragePercent,
+      invalidationReason: recheck ? recheckReason : invalidationReason({ chapter, workflow, latest, expectedVersion, impacts: input.impactReports, reviewedBefore }),
       latestReviewAt: latest?.completedAt || latest?.startedAt || '',
     }
   })
 
   const kinds = new Map<string, Set<string>>()
-  const kindOf = (finding: ReviewFinding) => finding.type + ':' + plainFindingTitle(finding.title).replace(/\s/g, '')
+  const kindOf = (finding: ReviewFinding) => finding.type + ':' + (findingCategory(finding) || findingTitle(finding)).replace(/\s/g, '')
   for (const finding of rows.flatMap(row => row.openFindings)) {
     const key = kindOf(finding)
     kinds.set(key, (kinds.get(key) ?? new Set()).add(finding.chapterId))
@@ -162,12 +160,12 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
     for (const finding of row.openFindings) {
       queue.push({ id: 'finding:' + finding.id, chapterId: row.chapter.id, chapterIndex, kind: 'finding',
         level: finding.severity === 'blocker' ? 'blocker' : finding.severity === 'warning' ? 'warning' : 'suggestion',
-        category: findingTypeLabel[finding.type] ?? '审校', title: plainFindingTitle(finding.title), detail: stripEmphasis(finding.explanation),
+        category: findingTypeLabel[finding.type] ?? '审校', title: findingTitle(finding), detail: findingReason(finding) || stripEmphasis(finding.suggestedFix || ''),
         repeats: kinds.get(kindOf(finding))!.size, deferred: finding.status === 'deferred',
         quote: finding.quotedText && row.chapter.content.includes(finding.quotedText) ? finding.quotedText : '' })
     }
     for (const candidate of row.pendingCandidates) {
-      const preview = candidatePreview(candidate, input.novel.characters, input.novel.eventLog)
+      const preview = candidatePreview(candidate, input.novel.characters, input.novel.eventLog, input.novel.storyArcs)
       queue.push({ ...plain, id: 'candidate:' + candidate.id, chapterId: row.chapter.id, chapterIndex, kind: 'candidate', level: 'candidate',
         category: candidateTypeLabel[candidate.type] ?? '故事变化', title: '故事变化候选待确认', detail: preview.detail || preview.title })
     }

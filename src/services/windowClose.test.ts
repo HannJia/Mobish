@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { decideWindowClose, registerWindowCloseGuard, windowCloseContext } from './windowClose'
 import { dialogs, dismissDialog, runDialogAction } from '@/v3/feedback'
 import router from '@/router'
+import { startChapterCompletion } from '@/v3/write/chapterCompletionRuns'
+import type { Chapter } from '@/types/novel'
 
 const require = createRequire(import.meta.url)
 const { approveWindowUnload } = require('../../app-main/windowClose.cjs')
@@ -46,6 +48,21 @@ describe('desktop close confirmation', () => {
       await expect(decideWindowClose(router.resolve('/').path)).resolves.toEqual({ proceed: true, confirmed: false })
       expect(dialogs).toHaveLength(0)
     } finally { unregister() }
+  })
+
+  it('后台还在完成章节时写明会停下，在书架上也要问', async () => {
+    const chapter = { id: 'c3', chapterIndex: 2 } as Chapter
+    const task = startChapterCompletion('book', chapter, ['summary'])
+    try {
+      for (const path of ['/', '/write/book']) {
+        const kept = decideWindowClose(router.resolve(path).path), dialog = openDialog()
+        expect(dialog.content).toBe('第 3 章还在完成，退出就会停下。做完的步骤会留着，下次打开再点「完成本章」接着做。')
+        await runDialogAction(dialog.id, 'negative')
+        await expect(kept).resolves.toEqual({ proceed: false, confirmed: false })
+      }
+    } finally { task.finish() }
+    await expect(decideWindowClose('/')).resolves.toEqual({ proceed: true, confirmed: false })
+    expect(dialogs).toHaveLength(0)
   })
 
   it('gives creation and breakdown discussion their inspiration recovery copy', async () => {

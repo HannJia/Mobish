@@ -95,6 +95,7 @@
                     <button type="button" role="menuitem" @click="openImageStudio(book)"><V3Icon name="image" size="s" />{{ book.coverAssetId ? '重新生成封面' : 'AI 生成封面' }}</button>
                     <button v-if="book.coverAssetId" type="button" role="menuitem" @click="openCoverLayout(book)"><V3Icon name="edit" size="s" />封面排版与导出</button>
                     <button v-if="book.coverAssetId" type="button" role="menuitem" @click="removeCover(book)"><V3Icon name="refresh" size="s" />移除自定义封面</button>
+                    <button type="button" role="menuitem" @click="router.push(`/chapters/${book.id}`)"><V3Icon name="file" size="s" />导出作品</button>
                     <button v-if="book.status === 'archived'" type="button" role="menuitem" @click="act('unarchive', book)"><V3Icon name="archive" size="s" />取消归档</button>
                     <button v-else type="button" role="menuitem" @click="act('archive', book)"><V3Icon name="archive" size="s" />归档</button>
                     <button type="button" role="menuitem" class="danger" @click="act('trash', book)"><V3Icon name="trash" size="s" />移入回收站</button>
@@ -185,6 +186,7 @@ import { COVER_CHOICES, coverIdOf, coverUrl, coverUrlById } from '../covers'
 import { greeting, openBlockers, pendingItems, relativeTime, resumeTarget, shelfBookPath, shelfResumeActionLabel } from '../selectors/shelf'
 import { areaPath, toast, toastError } from '../shell'
 import { weekTotal, writingLog } from '../writingLog'
+import { isCarriedCandidate } from '@/services/chapterStoryCarry'
 import { finishStarPrompt, GITHUB_REPO_URL, shouldShowStarPrompt } from '@/services/githubStar'
 import dawn from '@/assets/v3/hero/dawn.webp'
 import noon from '@/assets/v3/hero/noon.webp'
@@ -300,7 +302,7 @@ const weekFinalized = computed(() => novels.activeNovels.reduce((sum, n) => sum 
   .filter(r => n.chapters.some(c => c.id === r.chapterId && (c.status === 'finalized' || c.status === 'locked')))
   .map(r => r.chapterId)).size, 0))
 const weekFacts = computed(() => novels.activeNovels.reduce((sum, n) => sum
-  + workspace.getCanonMutations(n.id).filter(m => m.appliedAt >= weekStart.value).length, 0))
+  + workspace.getCanonMutations(n.id).filter(m => m.appliedAt >= weekStart.value && !isCarriedCandidate(m.candidateId)).length, 0))
 const lastBackup = ref((() => { try { return localStorage.getItem(BACKUP_KEY) || '' } catch { return '' } })())
 
 function latestChapterId(book: Novel) { return [...book.chapters].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id }
@@ -311,7 +313,12 @@ function openBook(book: Novel) {
 }
 
 const menuFor = ref<string | null>(null)
-const toggleMenu = (id: string) => { menuFor.value = menuFor.value === id ? null : id }
+async function toggleMenu(id: string) {
+  menuFor.value = menuFor.value === id ? null : id
+  // 作品在页面底部时菜单会伸到屏幕外，打开后把它整个滚进来。
+  await nextTick()
+  document.querySelector('.menu[role="menu"]')?.scrollIntoView?.({ block: 'nearest' })
+}
 const closeMenu = () => { menuFor.value = null }
 const busy = ref(false)
 const renameFor = ref<Novel | null>(null), renameText = ref(''), renameInput = ref<HTMLInputElement | null>(null)

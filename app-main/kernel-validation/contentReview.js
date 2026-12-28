@@ -3,6 +3,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.extractActionableReview = extractActionableReview;
 exports.contentReviewVerdict = contentReviewVerdict;
+exports.declaredRequiredCount = declaredRequiredCount;
+exports.isAdviceOnlyReview = isAdviceOnlyReview;
 exports.reviewNeedsRewrite = reviewNeedsRewrite;
 function extractActionableReview(report) {
     const headings = [...report.matchAll(/^#{1,2}\s+(.+)\s*$/gm)];
@@ -40,6 +42,40 @@ function contentReviewVerdict(report) {
         && /原文证据[：:]|问题原因[：:]/.test(requiredSection))
         return 'changes-required';
     return 'passed';
+}
+/** 汇总本身也有数量，只核对它，不把它和分段、全章复核重复相加。 */
+function declaredRequiredCount(report) {
+    const text = report.replace(/\*\*/g, '');
+    const counts = [];
+    for (const section of text.split(/总体判断[：:]/).slice(1)) {
+        const entries = [...section.matchAll(/必改数量[：:][ \t]*(\d+)(?=\s|[条项。]|$)/g)];
+        if (entries.length !== 1)
+            return;
+        counts.push(Number(entries[0][1]));
+    }
+    const summary = /^# 全章审查汇总$/m.test(text) ? counts.shift() : undefined;
+    if (!counts.length)
+        return;
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    if (summary !== undefined && summary !== total)
+        return;
+    return total;
+}
+function isAdviceOnlyReview(report) {
+    if (contentReviewVerdict(report) !== 'changes-required' || declaredRequiredCount(report) !== 0)
+        return false;
+    const text = report.replace(/\r/g, '').replace(/\*\*/g, '');
+    const conclusions = [...text.matchAll(/总体判断[：:][ \t]*([^\n]*)/g)];
+    if (!conclusions[0][1].includes('建议修改')
+        || conclusions.some(([, value]) => /必须修改|不通过|未通过|不能通过|不可通过|❌/.test(value)))
+        return false;
+    for (const [, body] of text.matchAll(/(?:^|\n)#+[ \t]*(?:必改|本地硬伤预检)[^\n]*([\s\S]*?)(?=\n#+\s|$)/g)) {
+        const issues = body.replace(/^\s*---\s*$/gm, '').trim();
+        if (issues && (!/^(?:无|暂无|没有)(?:[。.!！\s]|问题|发现|必改项|$)/.test(issues)
+            || /^\s*(?:\d+[.、)）]|[-*+])\s*\S/m.test(issues)))
+            return false;
+    }
+    return true;
 }
 function reviewNeedsRewrite(report) {
     return contentReviewVerdict(report) !== 'passed';

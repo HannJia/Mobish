@@ -45,14 +45,41 @@ describe('chapter-bound character knowledge and relationships', () => {
     expect(getCharacterStateSnapshot(novel, [record], 1).knowledge[0].state).toBe(state)
   })
 
+  it('采纳旧候选时也纠正错号，命题没有对应角色时保留未确认身份', () => {
+    const { novel } = characterStateFixture()
+    const knowledge = knowledgeCandidate(novel, 0, { scope: '城主生死' })
+    const relation = relationshipCandidate(novel, 0)
+    for (const row of [knowledge, relation]) {
+      row.targetId = 'missing'
+      const refs = row.type === 'knowledge' ? { subjectId: 'missing', objectId: 'person-1' }
+        : { targetCharacterId: 'wrong', targetCharacterName: '苏禾' }
+      row.proposedValue = JSON.stringify({ ...JSON.parse(row.proposedValue), characterId: 'missing', characterName: '林澈', ...refs })
+      const record = applyCandidateChangeToCanon(novel, acceptCandidateChange(row, now), now).record
+      expect(record.targetId).toBe('person-0')
+      expect(record.characterState!.after.characterId).toBe('person-0')
+      if (row.type === 'knowledge') {
+        const { proposition } = getCharacterStateSnapshot(novel, [record], 1).knowledge[0]
+        expect(proposition).toMatchObject({ identityStatus: 'unresolved', objectId: 'person-1' })
+        expect(proposition?.subjectId).toBeUndefined()
+      } else expect(record.characterState!.after).toMatchObject({ targetCharacterId: 'person-1' })
+    }
+  })
+
   it('requires author approval, a real character, and an explicit false belief', () => {
     const { novel } = characterStateFixture()
     expect(() => applyCandidateChangeToCanon(novel, knowledgeCandidate(novel, 0), now)).toThrow('需要你确认')
-    for (const overrides of [{ characterId: 'missing' }, { characterName: '苏禾' }, { state: 'invented' }, { belief: '' }]) {
+    // 编号抄错但姓名唯一时可以采纳，找不到姓名时仍须拒绝。
+    for (const overrides of [{ characterId: 'missing', characterName: '陌生人' }, { state: 'invented' }, { belief: '' }]) {
       expect(() => applyCandidateChangeToCanon(novel, acceptCandidateChange(knowledgeCandidate(novel, 0, overrides), now), now)).toThrow()
     }
+    const accept = (value: Record<string, unknown>) =>
+      applyCandidateChangeToCanon(novel, acceptCandidateChange(knowledgeCandidate(novel, 0, value), now), now)
+    expect(() => accept({ characterName: '苏禾' })).toThrow('角色 ID 与名称不一致')
+    novel.characters[1].firstAppearChapter = 1
+    expect(() => accept({ subjectId: 'person-1' })).toThrow('尚未出现')
     novel.characters[1].aliases = ['林澈']
     expect(() => applyCandidateChangeToCanon(novel, acceptCandidateChange(knowledgeCandidate(novel, 0, { characterId: '' }), now), now)).toThrow('歧义')
+    expect(() => accept({ characterId: 'missing' })).toThrow('歧义')
   })
 
   it('requires exact source quotes and versions and rejects forged evidence offsets', () => {

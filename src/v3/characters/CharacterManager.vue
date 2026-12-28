@@ -337,8 +337,8 @@
         <p>保存设定后，全书 {{ novel?.chapters.filter(chapter => chapter.content.trim()).length || 0 }} 个已写章节的旧审校将失效，需要重新审校；只改头像或「算不算重要人物」不影响审校；性别和自定义栏会发给 AI，改了以后，涉及这个人物的章节要重新审校。</p>
         <div v-for="(relation, index) in form.relationships" :key="index" class="relationship-form-row">
           <V3Select v-model:value="relation.targetId" :options="relationTargetOptions" placeholder="关联角色" aria-label="关联角色" />
-          <V3Select v-model:value="relation.dimension" :options="dimensionOptions" placeholder="关系维度" aria-label="关系维度" />
-          <V3Input v-if="relation.dimension === 'custom'" v-model:value="relation.dimensionName" placeholder="自定义维度名称" aria-label="自定义维度名称" />
+          <V3Select v-model:value="relation.dimension" :options="dimensionOptions" placeholder="关系类别" aria-label="关系类别" />
+          <V3Input v-if="relation.dimension === 'custom'" v-model:value="relation.dimensionName" placeholder="类别名称" aria-label="类别名称" />
           <V3Input v-model:value="relation.relation" placeholder="关系描述" aria-label="关系描述" />
           <button type="button" class="m-btn sm" @click="form.relationships.splice(index, 1)">移除</button>
         </div>
@@ -935,7 +935,7 @@ const detailRows = computed(() => {
 })
 const relationTargetOptions = computed(() => characters.value.filter(char => char.id !== editingId.value).map(char => ({ label: char.name, value: char.id })))
 const selectedRelations = computed(() => relationshipProjection.value.edges.filter(edge => edge.source.id === selectedId.value || edge.target.id === selectedId.value))
-const dimensionOptions = [...relationshipDimensionOptions, { value: 'custom', label: '自定义维度' }]
+const dimensionOptions = [...relationshipDimensionOptions, { value: 'custom', label: '自己起名' }]
 const selectedKnowledge = computed(() => novel.value ? getCharacterStateSnapshot(novel.value, reconstructionWorkspace.getCanonMutations(novelId.value), latestChapter.value?.chapterIndex ?? -1, 'through').knowledge.filter(state => state.characterId === selectedId.value) : [])
 const relationshipEdges = computed(() => {
   const ids = new Set(filteredChars.value.map(char => char.id))
@@ -1001,7 +1001,7 @@ async function saveChar() {
     for (const relation of form.value.relationships) {
       const dimension = assertRelationshipDimension(relation.dimension === 'custom' ? 'custom:' + (relation.dimensionName || '').trim() : relation.dimension)
       const key = JSON.stringify([relation.targetId, dimension])
-      if (keys.has(key)) throw new Error('同方向同维度只能保留一条基础关系；不同维度可以并存。')
+      if (keys.has(key)) throw new Error('同方向同类别只能保留一条基础关系；不同类别可以并存。')
       keys.add(key)
     }
   } catch (cause) { saveError.value = (cause as Error).message; msg.error(saveError.value); return }
@@ -1022,7 +1022,7 @@ async function saveChar() {
       if (!session.running && session.sequence === session.savedSequence && session.version.operationId === checkpoint.lastOperationId) {
         resetForm()
         showAddModal.value = false
-        msg.success('角色已保存，匹配版本的表单草稿已清理')
+        msg.success('角色已保存')
       } else msg.info('已确认的版本已保存；之后的新输入仍保留，请核对后另存草稿。')
     }
   } catch (error) {

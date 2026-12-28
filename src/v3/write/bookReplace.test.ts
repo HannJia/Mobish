@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Chapter } from '@/types/novel'
-import { hitKey, planBookReplace, replaceOccurrences } from './bookReplace'
+import { hitKey, planBookReplace, previewPlace, replaceOccurrences } from './bookReplace'
 import { nthIndex } from './writeFind'
 
 const none = { chapters: new Set<string>(), hits: new Set<string>() }
@@ -16,6 +16,14 @@ describe('全书替换', () => {
     expect(text.slice(nthIndex(text, '甲', 1), nthIndex(text, '甲', 1) + 4)).toBe('甲来了，')
     expect(replaceOccurrences('甲甲甲', '甲甲', '乙').text).toBe('乙甲')
     expect(replaceOccurrences('林澈', '林澈', '').text).toBe('')
+  })
+
+  it('资料预览里保留的那处是普通文字', () => {
+    const key = 'outline', before = '白河渡口的巡河使白河。', after = '白河渡口的巡河使白砚。'
+    const preview = previewPlace({ key, area: 'outline', label: '总纲', before, after, count: 1, separable: true,
+      copies: [{ key, before, after }] }, '白河', '白砚', nth => nth === 0)
+    expect(preview.count).toBe(1)
+    expect(preview.paragraphs).toEqual([[{ text: '白河渡口的巡河使' }, { del: '白河', ins: '白砚' }, { text: '。' }]])
   })
 
   it('只列有替换的段落，长段落只留替换处前后一截', () => {

@@ -1,4 +1,4 @@
-import type { ChapterPlan, Novel } from '@/types/novel'
+import type { ChapterPlan, Novel, Volume } from '@/types/novel'
 import { contractCards, contractCardConfirmed, contractCardSignature, contractContent, materializeContractConfirmations, recordContractCardChanges } from './storyContract'
 import { styleLabel } from '@/data/styles'
 import {
@@ -15,6 +15,7 @@ import {
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { saveSkeletonRevision, skeletonCompletionIssues, skeletonContentSignature } from './creationDraft'
 import { volumeChapterRanges, volumeForChapterPlan } from './volumeParsing'
+import { scanOutline, volumeIntroduction, type OutlineScan } from './outlineLabels'
 import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
 function splitRules(value: string): string[] {
@@ -40,19 +41,24 @@ function beatKind(title: string): StoryBeat['kind'] {
   return 'custom'
 }
 
-function outlineBeats(outline: string): StoryBeat[] {
+function outlineBeats(outline: string, { chapters, volumes }: OutlineScan): StoryBeat[] {
   const headings = Array.from(outline.matchAll(/^#{1,4}\s+(.+)$/gm))
     .map(match => match[1].replace(/[：:].*$/, '').trim())
     .filter(title => title && !/推荐书名|主要角色|核心冲突|全书伏笔|字数|简介/.test(title))
-    .slice(0, 12)
-  return headings.map((title, index) => ({
-    id: 'beat:' + index,
-    title,
-    description: sectionText(outline, [title]).slice(0, 1200),
-    kind: beatKind(title),
-    relatedPlotlineIds: [],
-    relatedCharacterIds: [],
-  }))
+  const nodes = headings.length
+    ? headings.slice(0, 12).map(title => ({ title, objective: sectionText(outline, [title]) }))
+    : chapters.length && chapters.length <= 12 ? chapters
+    : volumes.slice(0, 12).map(({ title, summary }, index) => ({
+      title, objective: volumeIntroduction(summary) || chapters.find(item => item.volume === index)?.objective || '',
+    }))
+  return nodes.map(({ title, objective }, index) => {
+    const kind = beatKind(title)
+    return {
+      id: 'beat:' + index, title, description: objective.slice(0, 1200),
+      kind: !headings.length && index === 0 && kind === 'custom' ? 'opening' : kind,
+      relatedPlotlineIds: [], relatedCharacterIds: [],
+    }
+  })
 }
 
 export function createCreationDraftFromNovel(novel: Novel, now: string): CreationDraft {
@@ -88,18 +94,29 @@ export function createCreationDraftFromNovel(novel: Novel, now: string): Creatio
   return draft
 }
 
-export function buildPlotSkeletonFromOutline(novel: Novel, outline: string, now: string): PlotSkeleton {
-  const synopsis = sectionText(outline, ['小说简介', '一句话概括', '主线剧情走向']) || novel.synopsis || novel.settings.coreConflict.mainConflict || outline.trim().slice(0, 1500)
-  const ending = sectionText(outline, ['结局方向', '最终结局', '结局']) || '待你确认'
-  const title = sectionText(outline, ['推荐书名']).split('\n').map(item => item.replace(/[\-*《》]/g, '').trim()).find(Boolean) || novel.title
+/** contract 传已确认的作品契约：读者承诺用作者确认过的，大纲没写结局时也用契约里的。 */
+export function buildPlotSkeletonFromOutline(novel: Novel, outline: string, now: string, contract?: StoryContract): PlotSkeleton {
+  const confirmed = (value = '') => contract?.approval === 'approved' && value.trim() !== '暂不确定' ? value.trim() : ''
+  const scan = scanOutline(outline)
+  const { fields } = scan
+  const beats = outlineBeats(outline, scan)
+  const markdown = sectionText(outline, ['小说简介', '一句话概括', '主线剧情走向'])
+  const plain = !markdown && !beats.length && !scan.chapters.length && !Object.keys(fields).length
+  const premise = plain ? outline.trim() : markdown || scan.synopsis || fields.premise
+    || novel.synopsis || novel.settings.coreConflict.mainConflict || outline.trim()
+  const logline = plain ? premise.slice(0, 120).split(/(?<=[。！？.!?])|[\r\n]/, 1)[0]
+    : markdown || scan.logline || fields.centralConflict || premise
+  const ending = sectionText(outline, ['结局方向', '最终结局', '结局']) || fields.endingDirection || confirmed(contract?.endingDirection) || '待你确认'
+  const title = sectionText(outline, ['推荐书名']).split('\n').map(item => item.replace(/[\-*《》]/g, '').trim()).find(Boolean)
+  const promise = [novel.settings.coreConflict.mainConflict, novel.settings.payoff.patterns.join('、')].filter(Boolean).join('；')
   return {
     id: 'skeleton:' + novel.id,
-    title: title || novel.title,
-    premise: synopsis.slice(0, 1500),
-    logline: synopsis.slice(0, 500),
-    promise: [novel.settings.coreConflict.mainConflict, novel.settings.payoff.patterns.join('、')].filter(Boolean).join('；'),
+    title: title || fields.title || novel.title,
+    premise: premise.slice(0, 1500),
+    logline: logline.slice(0, 500),
+    promise: confirmed(contract?.readerPromise) || promise || fields.readerPromise || fields.centralConflict || '',
     ending: ending.slice(0, 1200),
-    beats: outlineBeats(outline),
+    beats,
     approval: 'draft',
     updatedAt: now,
   }
@@ -186,7 +203,7 @@ export function normalizePlotSkeletonCandidates(novel: Novel, raw: unknown, now:
 }
 
 export function syncCreationDraftFromOutline(draft: CreationDraft, novel: Novel, outline: string, now: string): CreationDraft {
-  const skeleton = buildPlotSkeletonFromOutline(novel, outline, now)
+  const skeleton = buildPlotSkeletonFromOutline(novel, outline, now, draft.contract)
   const skeletons = draft.skeletons.length ? draft.skeletons : [skeleton]
   const selectedSkeletonId = draft.selectedSkeletonId && skeletons.some(item => item.id === draft.selectedSkeletonId)
     ? draft.selectedSkeletonId : undefined
@@ -261,13 +278,17 @@ export function chapterPlanSourceVersion(plan: ChapterPlan, volumeId: string | u
     plan.targetChapterStart, plan.targetChapterEnd, plan.relatedEventIds, volumeId]))
 }
 
+export function volumeSourceVersion(volume: Volume): string {
+  return buildAnalysisSourceVersionId(JSON.stringify([volume.title, volume.summary, volume.keyTurningPoints, volume.characterChanges,
+    ...(volume.skeletonBeatIds?.length ? [volume.skeletonBeatIds] : [])]))
+}
+
 export function syncCreationDraftPlanning(draft: CreationDraft, novel: Novel, now: string): CreationDraft {
   const changedVolumes = new Set<string>()
   const volumes: VolumeOutline[] = (novel.volumes || []).map(volume => {
     const id = 'volume:' + volume.id
     const old = draft.volumes.find(item => item.id === id)
-    const sourceVersion = buildAnalysisSourceVersionId(JSON.stringify([volume.title, volume.summary, volume.keyTurningPoints, volume.characterChanges,
-      ...(volume.skeletonBeatIds?.length ? [volume.skeletonBeatIds] : [])]))
+    const sourceVersion = volumeSourceVersion(volume)
     if (old?.sourceVersion === sourceVersion) return { ...old, chapterPlanIds: [] }
     changedVolumes.add(id)
     return { ...old, id, sourceVersion, title: volume.title, objective: volume.summary, conflict: volume.keyTurningPoints,

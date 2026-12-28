@@ -24,4 +24,12 @@ describe('explainAiError', () => {
   it('never echoes a bearer token', () => {
     expect(explainAiError('API 请求失败 (401): Authorization: Bearer sk-secret').detail).not.toContain('sk-secret')
   })
+
+  it('explains context length errors before quota and rate-limit rules', () => {
+    const hint = '发送的内容超过了模型的上下文长度：请换用上下文更长的模型，或减少挂载的知识库；如果「最大输出 Token 数」填得很大，也可以调小后再试。'
+    expect(explainAiError('API 请求失败 (429): too many tokens').hint).toContain('太频繁')
+    expect(explainAiError('API 请求失败 (429): too many tokens, please wait before trying again').hint).toContain('太频繁')
+    expect(explainAiError('context_length_exceeded').hint).toBe(hint)
+    expect(explainAiError('上下文超过限制').hint).toBe(hint)
+  })
 })

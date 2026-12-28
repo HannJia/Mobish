@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import type { Chapter } from '@/types/novel'
+import type { BookTextPlace } from '@/services/bookTextReplace'
 import WriteSearchPanel from './WriteSearchPanel.vue'
 import { findCacheStats, nthIndex, useFindState } from './writeFind'
 
@@ -54,7 +55,7 @@ describe('全书查找', () => {
 describe('全书替换', () => {
   beforeEach(() => { useFindState('other'); useFindState('book'); vi.clearAllMocks() })
 
-  function panel(applyReplace = vi.fn(async () => {}), undoReplace = vi.fn(async () => ({ restored: 2, skipped: 0 }))) {
+  function panel(applyReplace = vi.fn(async () => {}), undoReplace = vi.fn(async () => ({ restored: 2, skipped: 0, places: 0, skippedPlaces: 0 }))) {
     const chapters = [chapter('c1', 0, '旧的正文'), { ...chapter('c2', 1, '甲走了。甲又来了。'), status: 'completed' }, { ...chapter('c3', 2, '甲'), status: 'locked' }] as Chapter[]
     const wrapper = mount(WriteSearchPanel, { props: { chapters, volumeChapterIds: [], currentChapterId: 'c1', currentContent: '甲在门外。', applyReplace, undoReplace } })
     return { wrapper, applyReplace, undoReplace }
@@ -84,7 +85,7 @@ describe('全书替换', () => {
     expect(applyReplace).toHaveBeenCalledWith({ query: '甲', replacement: '丙', plans: [
       expect.objectContaining({ chapterId: 'c1', before: '甲在门外。', after: '丙在门外。', count: 1 }),
       expect.objectContaining({ chapterId: 'c2', before: '甲走了。甲又来了。', after: '丙走了。甲又来了。', count: 1 }),
-    ] })
+    ], places: [] })
     expect(message.success).toHaveBeenCalledWith('已替换 2 处，涉及 2 章')
     expect(wrapper.find('.m-modal').exists()).toBe(false)
   })
@@ -99,7 +100,7 @@ describe('全书替换', () => {
     await flushPromises()
     expect(wrapper.find('.rp-error').text()).toBe('正文在预览后有变化，请关掉预览重新打开。')
 
-    useFindState('book').lastReplace = { query: '甲', replacement: '丙', count: 3, chapters: [] }
+    useFindState('book').lastReplace = { query: '甲', replacement: '丙', count: 3, chapters: [], places: [] }
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.find-done').text()).toContain('已把「甲」替换为「丙」，共 3 处。')
     await wrapper.find('.find-done button').trigger('click')
@@ -107,8 +108,95 @@ describe('全书替换', () => {
     expect(undoReplace).toHaveBeenCalledOnce()
     expect(message.success).toHaveBeenCalledWith('已撤销替换，恢复了 2 章')
   })
+
+  it('一条资料里有几处就能分几处勾，重新勾上整条时每处都勾上', async () => {
+    const text = '宋迟要守住白河渡口，巡河使白河要收渡。'
+    const findPlaces = vi.fn((query: string, replacement: string, skip?: (key: string, nth: number) => boolean): BookTextPlace[] => {
+      let nth = 0, count = 0
+      const after = text.replace(new RegExp(query, 'g'), () => { if (skip?.('conflict', nth++)) return query; count++; return replacement })
+      return count ? [{ key: 'conflict', area: 'contract', label: '主要矛盾', before: text, after, count, separable: true, copies: [{ key: 'conflict', before: text, after }] }] : []
+    })
+    const applyReplace = vi.fn(async () => {})
+    const wrapper = mount(WriteSearchPanel, { props: { chapters: [chapter('c1', 0, '乙')], volumeChapterIds: ['c1'], currentChapterId: 'c1', currentContent: '乙', findPlaces, applyReplace } })
+    await wrapper.find('input').setValue('白河')
+    await wrapper.find('.find-toggle').trigger('click')
+    await wrapper.find('input[aria-label="替换为"]').setValue('白砚')
+    const whole = () => wrapper.get<HTMLInputElement>('input[aria-label="替换主要矛盾的 2 处"]'), first = () => wrapper.get<HTMLInputElement>('input[aria-label="替换主要矛盾的第 1 处"]')
+    await first().setValue(false)
+    expect(whole().element.indeterminate).toBe(true)
+    expect(wrapper.find('.find-sum').text()).toContain('勾选了 1 处')
+    await wrapper.find('.find-act button').trigger('click')
+    expect(wrapper.findAll('.rp-para').map(item => item.text())).toEqual(['宋迟要守住白河渡口，巡河使白河白砚要收渡。'])
+    await wrapper.findAll('.m-modal-f button')[0].trigger('click')
+    await whole().setValue(false)
+    expect(first().element.disabled).toBe(true)
+    await whole().setValue(true)
+    expect(first().element.checked).toBe(true)
+    await first().setValue(false)
+    await wrapper.find('.find-act button').trigger('click')
+    await wrapper.findAll('.m-modal-f button')[1].trigger('click')
+    await flushPromises()
+    expect(applyReplace).toHaveBeenCalledWith({ query: '白河', replacement: '白砚', plans: [], places: [expect.objectContaining({ count: 1, after: '宋迟要守住白河渡口，巡河使白砚要收渡。' })] })
+  })
+
+  it('全书替换把总纲、章纲这些资料一起列出来，默认勾上，可以逐条去掉', async () => {
+    const place = (key: string, label: string, before: string): BookTextPlace => {
+      const after = before.split('甲').join('丙'), count = before.split('甲').length - 1
+      return { key, area: 'outline', label, before, after, count, separable: count > 1, copies: [{ key, before, after }] }
+    }
+    const findPlaces = vi.fn(() => [place('outline', '总纲', '甲进城，甲救人。'), place('plan:1', '第 1 章章纲 · 目标', '让甲露面')])
+    const applyReplace = vi.fn(async () => {}), undoReplace = vi.fn(async () => ({ restored: 0, skipped: 1, places: 1, skippedPlaces: 1 }))
+    const wrapper = mount(WriteSearchPanel, { props: { chapters: [chapter('c1', 0, '乙')], volumeChapterIds: ['c1'], currentChapterId: 'c1', currentContent: '乙',
+      findPlaces, countKept: () => 2, applyReplace, undoReplace } })
+    await wrapper.find('input').setValue('甲')
+    expect(wrapper.find('.find-sum').text()).toBe('正文里没有，总纲、章纲、人物等资料里有 3 处，打开「替换」可以一起换')
+    await wrapper.find('.find-toggle').trigger('click')
+    await wrapper.find('input[aria-label="替换为"]').setValue('丙')
+    expect(wrapper.findAll('.find-place b').map(item => item.text())).toEqual(['总纲2 处', '第 1 章章纲 · 目标'])
+    await wrapper.find('input[aria-label="替换第 1 章章纲 · 目标的 1 处"]').setValue(false)
+    expect(wrapper.find('.find-sum').text()).toContain('勾选了 2 处')
+    await wrapper.find('.find-act button').trigger('click')
+    expect(wrapper.find('.m-modal').text()).toContain('共 2 处，涉及 1 条资料。')
+    expect(wrapper.find('.rp-notes').text()).toContain('已入典的故事变化里还有 2 条写着「甲」')
+    expect(wrapper.findAll('.rp-para').map(item => item.text())).toEqual(['甲丙进城，甲丙救人。'])
+    await wrapper.findAll('.m-modal-f button')[1].trigger('click')
+    await flushPromises()
+    expect(applyReplace).toHaveBeenCalledWith({ query: '甲', replacement: '丙', plans: [], places: [expect.objectContaining({ key: 'outline' })] })
+    expect(message.success).toHaveBeenCalledWith('已替换 2 处，涉及 1 条资料')
+
+    useFindState('book').lastReplace = { query: '甲', replacement: '丙', count: 2, chapters: [], places: [] }
+    await wrapper.vm.$nextTick()
+    await wrapper.find('.find-done button').trigger('click')
+    await flushPromises()
+    expect(message.warning).toHaveBeenCalledWith('已恢复 1 条资料；另有 1 章和 1 条资料在替换后又改过，没有恢复。正文可以在该章「版本历史」里找「全书替换前版本」。')
+
+    await wrapper.findAll('.find-opts .m-seg button')[1].trigger('click')
+    expect(wrapper.find('.find-place').exists()).toBe(false)
+  })
 })
 
+
+describe('替换预览写明会失效的内容', () => {
+  beforeEach(() => { useFindState('other'); useFindState('book') })
+  it('列出这些章里还没核对、已经入典的故事变化，没有就不写', async () => {
+    const countChanges = vi.fn(() => ({ pending: 21, confirmed: 3 }))
+    const wrapper = mount(WriteSearchPanel, { props: { chapters: [chapter('c1', 0, '甲来了'), chapter('c2', 1, '乙')], volumeChapterIds: ['c1'],
+      currentChapterId: 'c1', currentContent: '甲来了', countChanges, applyReplace: vi.fn(), undoReplace: vi.fn() } })
+    await wrapper.find('input').setValue('甲')
+    await wrapper.find('.find-toggle').trigger('click')
+    await wrapper.find('input[aria-label="替换为"]').setValue('丙')
+    await wrapper.find('.find-act button').trigger('click')
+    expect(countChanges).toHaveBeenCalledWith(new Set(['c1']))
+    const notes = wrapper.find('.rp-notes').text()
+    expect(notes).toContain('这些章还有 21 条故事变化没核对')
+    expect(notes).toContain('这些章已入典的 3 条故事变化也按旧正文记着')
+    expect(notes).toContain('填过的故事时间不变')
+    countChanges.mockReturnValue({ pending: 0, confirmed: 0 })
+    await wrapper.findAll('.m-modal-f button')[0].trigger('click')
+    await wrapper.find('.find-act button').trigger('click')
+    expect(wrapper.find('.rp-notes').text()).not.toContain('这些章')
+  })
+})
 
 describe('查找结果按章缓存', () => {
   beforeEach(() => { useFindState('other'); useFindState('book') })

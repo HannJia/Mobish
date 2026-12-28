@@ -7,6 +7,9 @@ import { appendStoryImpactReport, invalidateWrittenChapterReviews } from './stor
 import { assertEventCausalityPayload } from './eventCausalityValidation'
 import type { Novel } from '@/types/novel'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
+import { keepReviewsThroughChapter, retainFinalizedChapterStatuses } from './chapterReviewInvalidationRequests'
+import type { ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
+import { refreshDecisionSnapshot, storyDecisionSourceVersion } from './storyDecisions'
 
 /** Model fields are allowlisted proposal data. No model JSON flag authorizes Canon writes. */
 export function eventCausalityDraftFromCandidate(candidate: CandidateChange, editedValue = candidate.proposedValue): EventCausalityDraft {
@@ -35,7 +38,8 @@ export function eventCausalityCandidateHasCurrentEvidence(novel: Novel, candidat
 }
 
 /** Called ONLY inside transactStory, which wraps actual-review-input invalidation and durable SQL/kernel commit. */
-export function commitEventCausality(aggregate: StoryAggregate, input: EventCausalityEdit, now: string, id: () => string): CanonMutationRecord {
+export function commitEventCausality(aggregate: StoryAggregate, input: EventCausalityEdit, now: string, id: () => string,
+  knowledge: ReviewKnowledgeRevisions = []): CanonMutationRecord {
   const { novel, workspace } = aggregate
   if (!input.openBaseline || input.openBaseline !== captureEventCausalityBaseline(novel,workspace.canonMutations)) throw new Error('正文、事件或因果决定已变化，请保留输入并重新打开核对。')
   const draft = input.draft
@@ -53,6 +57,7 @@ export function commitEventCausality(aggregate: StoryAggregate, input: EventCaus
     || !candidate.evidence.some(e => e.sourceType === 'chapter' && e.sourceId === draft.chapterId && e.sourceVersionId === revision.evidence.sourceVersionId
       && e.quote === draft.quote && e.startOffset === draft.startOffset && e.endOffset === revision.evidence.endOffset))) throw new Error('候选正文证据已陈旧或不一致。')
   if (previous?.eventCausality && JSON.stringify(previous.eventCausality) === JSON.stringify(revision)) throw new Error('这条边已经确认，未重复保存。')
+  retainFinalizedChapterStatuses(novel)
   const before = captureStoryImpact(novel,workspace)
   const decisionId = id(), candidateId = candidate?.id || 'author-event-causality:' + decisionId
   const value = JSON.stringify({ fromEventId:draft.fromEventId,toEventId:draft.toEventId,relation:draft.relation,explanation:revision.explanation })
@@ -67,6 +72,10 @@ export function commitEventCausality(aggregate: StoryAggregate, input: EventCaus
     targetId:draft.edgeId,summary:(draft.action === 'revoke' ? '撤销' : '确认') + '事件因果：' + draft.fromEventId + ' → ' + draft.toEventId + '（' + eventCausalityLabels[draft.relation] + '）', appliedAt:now,eventCausality:revision }
   if (candidate) workspace.candidates = workspace.candidates.map(c => c.id === candidate.id ? accepted : c)
   else workspace.candidates.push(accepted)
+  if (candidate && draft.action === 'confirm') {
+    keepReviewsThroughChapter(novel, chapter.id)
+    refreshDecisionSnapshot(aggregate, chapter.id, storyDecisionSourceVersion(aggregate, chapter.id, knowledge))
+  }
   workspace.canonMutations.push(record)
   novel.updatedAt = now
   // The aggregate coordinator narrows this registration and the report to actual changed review inputs.

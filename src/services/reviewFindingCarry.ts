@@ -1,17 +1,21 @@
 import type { ReviewFinding } from '@/types/reconstruction'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
+import { createQuoteLocator, findingQuotes, findingTitle } from './reconstructionFindings'
 
 export const isOpenReviewFinding = (finding: ReviewFinding) => finding.status === 'open' || finding.status === 'deferred'
 
 export function localFindingRange(content: string, finding: ReviewFinding) {
-  const local = /错别字|错字|笔误|重复用词|用词重复|重复字|赘字|标点|格式/.test(finding.title)
-  if (!local || !isOpenReviewFinding(finding) || !['continuity', 'style', 'format'].includes(finding.type)) return
+  const local = /错别字|错字|笔误|重复用词|用词重复|重复字|赘字|标点|格式/.test(findingTitle(finding))
+    && ['continuity', 'style', 'format'].includes(finding.type)
+  if (!isOpenReviewFinding(finding) || !(finding.replacementText || local)) return
   if (finding.evidence.some(item => item.sourceType !== 'chapter' || item.sourceId !== finding.chapterId)) return
-  const quote = finding.quotedText || finding.evidence.find(item => item.quote)?.quote
-  if (!quote || /[\r\n]/.test(quote)) return
-  const start = content.indexOf(quote)
-  if (start < 0 || content.indexOf(quote, start + 1) !== -1) return
-  const end = start + quote.length
+  const { quotes } = findingQuotes(finding)
+  if (quotes.length !== 1) return
+  const hits = createQuoteLocator(content)(quotes[0])
+  if (hits.length !== 1 || !hits[0].exact) return
+  const { start, end } = hits[0]
+  const quote = content.slice(start, end)
+  if (/[\r\n]/.test(quote)) return
   const paragraphStart = content.lastIndexOf('\n', start - 1) + 1
   const paragraphEnd = content.indexOf('\n', end)
   return { quote, start, end, paragraph: content.slice(paragraphStart, paragraphEnd < 0 ? content.length : paragraphEnd) }

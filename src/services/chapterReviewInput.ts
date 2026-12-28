@@ -7,20 +7,33 @@ import { projectChapterReview, type ChapterReviewSources } from './chapterReview
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
 import { buildContinuityFindings, mergeReviewFindings, parseReviewFindings } from './reconstructionFindings'
 import { contentReviewVerdict } from './contentReview'
-import { isFindingBlocking } from './reconstructionReview'
+import { chapterReviewId, isFindingBlocking } from './reconstructionReview'
+import { describeDecisions } from './reviewDecisions'
 export type { ChapterReviewSources } from './chapterReviewProjection'
+
+/** 契约的修改记录只用来算审校标识。它写着改名前的旧名字，发给模型的那份要去掉；没有记录时不另算。 */
+function withoutContractHistory(sources: ChapterReviewSources): ChapterReviewSources | undefined {
+  const draft = sources.creationDraft
+  if (!draft?.contract.cardHistory?.length) return undefined
+  const { cardHistory: _history, ...contract } = draft.contract
+  return { ...sources, creationDraft: { ...draft, contract } }
+}
 
 /** The same chapter source, local checks and prompt builder for editor, batch and candidate inspections. */
 export function buildChapterReviewInput(novel: Novel, chapter: Chapter, sources: ChapterReviewSources = {}, content = chapter.content) {
-  // Capture the same data for identity, local checks and every model-request slice.
-  // Vue proxies cannot be passed to structuredClone, so use the persisted JSON shape.
-  const captured = JSON.parse(JSON.stringify({ novel, chapter, sources })) as { novel: Novel; chapter: Chapter; sources: ChapterReviewSources }
-  novel = captured.novel; chapter = captured.chapter; sources = captured.sources
-  const target = { ...chapter, content }
-  const projected = projectChapterReview(novel, target, sources)
+  // 投影已同步生成各段内容，作者决定只补到请求里，不参与审校标识。
+  const projected = projectChapterReview(novel, { ...chapter, content }, sources)
   const { contextVersion } = projected
+  const sent = withoutContractHistory(sources)
+  const buildSent = sent ? projectChapterReview(novel, { ...chapter, content }, sent).buildContext : projected.buildContext
+  const authorDecisions = sources.reviewFindings && describeDecisions(content, chapter.id, sources.reviewFindings)
   return {
     chapterId: chapter.id, content, ...projected,
+    buildContext(text: string) {
+      const context = buildSent(text)
+      if (authorDecisions) context.authorDecisions = authorDecisions
+      return context
+    },
     signature: buildChapterReviewSignature(content, contextVersion),
     sourceVersionId: buildChapterReviewSourceVersion(content, contextVersion),
   }
@@ -46,7 +59,7 @@ export function buildChapterReviewResult(input: ReviewChecks, report: string,
   const semanticChecksPassed = contentReviewVerdict(merged) === 'passed'
   const previous = reviews.find(row => row.chapterId === input.chapterId && row.sourceVersionId === input.sourceVersionId)
   return { report: merged,
-    review: { id: previous?.id || 'review:' + input.chapterId + ':' + input.sourceVersionId,
+    review: { id: previous?.id || chapterReviewId(input.chapterId, input.sourceVersionId),
       chapterId: input.chapterId, sourceVersionId: input.sourceVersionId, startedAt: previous?.startedAt || now, completedAt: now,
       deterministicChecksPassed, semanticChecksPassed, findings,
       candidateChanges: candidates.filter(row => row.chapterId === input.chapterId && (!row.sourceVersionId || row.sourceVersionId === bodyVersion)),

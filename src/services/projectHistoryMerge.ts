@@ -69,6 +69,8 @@ export function prepareHistoryRestore(current: ProjectBackup, historical: Projec
   }
   for (const review of workspace.chapterReviews) {
     review.status = 'needs_revision'; review.deterministicChecksPassed = false; review.semanticChecksPassed = false
+    delete review.adviceOnly
+    delete review.requiredFindingIds
     review.sourceVersionId = invalidatedVersion
   }
   const appliedCandidateIds = new Set(workspace.canonMutations.map(record => record.candidateId).filter(Boolean))

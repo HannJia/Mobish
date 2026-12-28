@@ -1,15 +1,16 @@
 <template>
   <section class="causality-panel" aria-label="作者确认的事件因果">
-    <p>方向为来源事件 → 目标事件。导致＝产生结果；使能＝提供必要条件；阻碍＝妨碍目标；动机＝促使行动。</p>
+    <p>箭头从起因指向结果。导致：直接带来结果；使能：提供必要条件；阻碍：妨碍它发生；动机：促使人物行动。</p>
     <button type="button" :disabled="saving" @click="open()">新增因果决定</button>
     <article v-for="edge in projection.edges" :key="edge.revision.edgeId">
       <strong>{{ eventName(edge.revision.fromEventId) }} —{{ eventCausalityLabels[edge.revision.relation] }}→ {{ eventName(edge.revision.toEventId) }}</strong>
-      <p>{{ edge.revision.explanation }}；第 {{ edge.revision.evidence.chapterIndex + 1 }} 章 @{{ edge.revision.evidence.startOffset }}–{{ edge.revision.evidence.endOffset }}「{{ edge.revision.evidence.quote }}」</p>
+      <p>{{ edge.revision.explanation }}</p>
+      <p>第 {{ edge.revision.evidence.chapterIndex + 1 }} 章「{{ edge.revision.evidence.quote }}」</p>
       <button type="button" :disabled="saving" @click="open(edge.revision)">修改</button>
       <button type="button" :disabled="saving" @click="open(edge.revision, 'revoke')">撤销</button>
     </article>
     <article v-for="item in projection.inactive" :key="item.recordId">
-      {{ item.edgeId }}：{{ item.reason }}（历史保留）
+      {{ edgeName(item.edgeId) }}：{{ item.reason }}
       <button type="button" :disabled="saving" @click="openHistorical(item.edgeId)">重新核对</button>
       <button type="button" :disabled="saving" @click="openHistorical(item.edgeId, 'revoke')">登记撤销</button>
     </article>
@@ -23,18 +24,16 @@
     <form v-if="draft" @submit.prevent="save">
       <fieldset :disabled="saving">
         <legend>{{ draft.action === 'revoke' ? '撤销因果决定' : '核对因果决定' }}</legend>
-        <label>来源事件（起因）<select v-model="draft.fromEventId"><option value="">请选择</option><option v-for="event in novel.eventLog" :key="event.id" :value="event.id">{{ event.title }} [{{ event.id }}]</option></select></label>
-        <label>目标事件（结果/行动）<select v-model="draft.toEventId"><option value="">请选择</option><option v-for="event in novel.eventLog" :key="event.id" :value="event.id">{{ event.title }} [{{ event.id }}]</option></select></label>
+        <label>起因<select v-model="draft.fromEventId"><option value="">请选择</option><option v-for="event in novel.eventLog" :key="event.id" :value="event.id">{{ event.title }}（第 {{ event.chapterIndex + 1 }} 章）</option></select></label>
+        <label>结果<select v-model="draft.toEventId"><option value="">请选择</option><option v-for="event in novel.eventLog" :key="event.id" :value="event.id">{{ event.title }}（第 {{ event.chapterIndex + 1 }} 章）</option></select></label>
         <label>关系类型<select v-model="draft.relation"><option v-for="(label, key) in eventCausalityLabels" :key="key" :value="key">{{ label }}</option></select></label>
-        <label>明确说明<textarea v-model="draft.explanation" required /></label>
-        <label>生效及证据章节<select v-model="draft.chapterId" :disabled="!!candidateId"><option v-for="chapter in orderedChapters" :key="chapter.id" :value="chapter.id">第 {{ chapter.chapterIndex + 1 }} 章 {{ chapter.title }}</option></select></label>
-        <label>完整唯一正文引文<textarea v-model="draft.quote" :required="!candidateId" :readonly="!!candidateId" /></label>
-        <label>引文起始位置（从 0 起）<input v-model.number="draft.startOffset" type="number" min="0" :readonly="!!candidateId" required /></label>
-        <button v-if="!candidateId" type="button" @click="locate">定位唯一引文</button>
+        <label>说明<textarea v-model="draft.explanation" required /></label>
+        <label>出自哪一章<select v-model="draft.chapterId" :disabled="!!candidateId"><option v-for="chapter in orderedChapters" :key="chapter.id" :value="chapter.id">第 {{ chapter.chapterIndex + 1 }} 章 {{ chapter.title }}</option></select></label>
+        <label>正文依据（照抄原句，全章只出现一次）<textarea v-model="draft.quote" :required="!candidateId" :readonly="!!candidateId" /></label>
         <p v-if="candidateId && !proposalCanAdopt" role="status">这条还没有找到正文依据，暂时不能采用。可以重新分析，也可以暂缓或拒绝。</p>
-        <label>作者说明<textarea v-model="authorNote" /></label>
-        <p>打开时的正文与决定已绑定；正文、顺序或端点变化后请重新打开核对。失败时本表输入保留。</p>
-        <label><input v-model="authorChecked" type="checkbox" />我已核对两端事件、方向、类型和正文证据，确认这条决定</label>
+        <label>你的备注（可不填）<textarea v-model="authorNote" /></label>
+        <p>核对期间改了正文，要关掉重新打开再确认；没存成功时，填的内容会留着。</p>
+        <label><input v-model="authorChecked" type="checkbox" />我对照正文看过了，确认这条因果</label>
         <button type="submit" :disabled="!authorChecked || !proposalCanAdopt">{{ saving ? '保存中…' : '确认并保存' }}</button>
         <template v-if="candidateId">
           <button type="button" @click="saveProposal('save')">保存候选修改</button>
@@ -45,7 +44,7 @@
       </fieldset>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
-    <details><summary>因果决定历史（{{ history.length }}）</summary><p v-for="record in history" :key="record.id">{{ record.appliedAt }} {{ record.summary }} [{{ record.id }}]</p></details>
+    <details><summary>因果决定历史（{{ history.length }}）</summary><p v-for="record in history" :key="record.id">{{ new Date(record.appliedAt).toLocaleString('zh-CN', { hour12: false }) }} {{ canonRecordText(record, novel.eventLog) }}</p></details>
   </section>
 </template>
 
@@ -57,7 +56,7 @@ import { useEditorRecovery, type EditorDraftSession } from '@/composables/useEdi
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import type { CandidateChange } from '@/types/reconstruction'
 import type { EventCausalityDraft, EventCausalityRevision } from '@/types/eventCausality'
-import { projectEventCausality, eventCausalityLabels } from '@/services/eventCausality'
+import { canonRecordText, projectEventCausality, eventCausalityLabels } from '@/services/eventCausality'
 import { eventCausalityCandidateHasCurrentEvidence, saveEventCausalityProposal } from '@/services/eventCausalityTransactions'
 import { assertEventCausalityPayload } from '@/services/eventCausalityValidation'
 import { candidatePreview } from '@/v3/selectors/candidatePreview'
@@ -140,7 +139,8 @@ function stash() {
   if (candidateId.value && draft.value && expectedCandidate.value) localDrafts.set(candidateId.value,{
     draft:JSON.parse(JSON.stringify(draft.value)),baseline:baseline.value,expected:expectedCandidate.value,note:authorNote.value })
 }
-function eventName(id: string) { return props.novel.eventLog.find(e => e.id === id)?.title || id }
+function eventName(id: string) { return props.novel.eventLog.find(e => e.id === id)?.title || '已删除的事件' }
+function edgeName(edgeId: string) { const r = history.value.filter(r => r.targetId === edgeId).slice(-1)[0]?.eventCausality; return r ? eventName(r.fromEventId) + ' → ' + eventName(r.toEventId) : '这条因果' }
 function capture() { baseline.value = store.captureEventCausalityOpenBaseline(props.novel.id); error.value = ''; authorChecked.value = false; candidateId.value = undefined; expectedCandidate.value = undefined; authorNote.value = '' }
 function open(revision?: EventCausalityRevision, action: EventCausalityDraft['action'] = 'confirm') {
   stash()
@@ -176,12 +176,14 @@ watch(() => [props.novel.id, props.focusCandidateId], () => {
 }, { immediate: true })
 function locate() {
   const d = draft.value, c = props.novel.chapters.find(c => c.id === d?.chapterId)
-  if (!d || !c || !d.quote.trim() || c.content.indexOf(d.quote) < 0 || c.content.indexOf(d.quote) !== c.content.lastIndexOf(d.quote)) { error.value = '引文必须在当前章节正文中唯一出现。'; return }
+  if (!d || !c || !d.quote.trim() || c.content.indexOf(d.quote) < 0 || c.content.indexOf(d.quote) !== c.content.lastIndexOf(d.quote)) { error.value = '正文依据要照抄这一章里的原句，而且这句话全章只出现一次。'; return false }
   d.startOffset = c.content.indexOf(d.quote); error.value = ''
   queueRecovery()
+  return true
 }
 async function save() {
   if (!draft.value || saving.value || !authorChecked.value || !proposalCanAdopt.value) return
+  if (!candidateId.value && !locate()) return
   saving.value = true; error.value = ''
   const input = JSON.parse(JSON.stringify({ draft:draft.value,openBaseline:baseline.value,candidateId:candidateId.value,expectedCandidate:expectedCandidate.value,authorNote:authorNote.value }))
   try {

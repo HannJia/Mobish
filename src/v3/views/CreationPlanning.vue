@@ -12,17 +12,21 @@
       <footer class="planning-footer">
         <div class="f-status" :data-tone="footerTone" role="status">
           <span class="lamp"></span>
-          <span v-if="!plannerState.generating && plannerState.hasVolumes && !plannerState.hasDrafts"
+          <span v-if="!plannerState.generating && !activeTask && plannerState.hasVolumes && !plannerState.hasDrafts"
             class="checks" title="分卷、章纲是必须项；篇幅、骨架节点、卷号是提醒项">
             <span v-for="c in plannerState.checks" :key="c.key"
               :class="c.ok ? 'ok' : c.block ? '' : 'warn'"
               :title="c.ok ? c.key : c.text"></span>
           </span>
           <span class="txt" :title="footerText">{{ footerText }}</span>
-          <span v-if="plannerState.generating" class="gen-bar" aria-hidden="true"><i></i></span>
+          <span v-if="plannerState.generating || activeTask" class="gen-bar" :class="{ exact: !!activeTask?.total }" aria-hidden="true"><i
+            :style="activeTask?.total ? { width: `${Math.round(activeTask.completed / activeTask.total * 100)}%` } : undefined"></i></span>
         </div>
 
         <div class="f-actions">
+          <button v-if="!plannerState.generating && activeTask" type="button" class="m-btn" @click="volumePlannerRef?.stopActiveTask()">
+            <V3Icon name="stop" size="s" />{{ activeTask.kind === 'plans' ? '停止并保留写好的章纲' : '停止重写' }}
+          </button>
           <template v-if="plannerState.generating">
             <button type="button" class="m-btn" @click="volumePlannerRef?.stopAndKeepGeneratedVolumes()">
               <V3Icon name="stop" size="s" />停止生成并保留已完成的卷
@@ -53,8 +57,8 @@
               <V3Icon name="chevL" size="s" />返回故事骨架
             </router-link>
             <button v-if="ready" type="button" class="m-btn" @click="editing = false">返回开始写作</button>
-            <button type="button" class="m-btn" :class="{ zhu: !hasBlockingChecks && !ready }"
-              :disabled="busy || ready || hasBlockingChecks" @click="confirmPlanning">
+            <button type="button" class="m-btn" :class="{ zhu: !hasBlockingChecks && !ready && !activeTask }" :title="confirmBlockedReason"
+              :disabled="busy || ready || hasBlockingChecks || !!activeTask" @click="confirmPlanning">
               {{ busy ? '保存中…' : ready ? '规划已确认' : '确认分卷与章纲' }}
               <V3Icon v-if="!busy && !ready" name="arrowR" size="s" />
             </button>
@@ -220,8 +224,14 @@ const blockingChecks = computed(() => plannerState.value.checks.filter(c => !c.o
 const warnChecks = computed(() => plannerState.value.checks.filter(c => !c.ok && !c.block))
 const hasBlockingChecks = computed(() => blockingChecks.value.length > 0 || !novel.value?.volumes.length || !plans.value.length)
 
+const activeTask = computed(() => plannerState.value.activeTask)
+const confirmBlockedReason = computed(() => {
+  if (activeTask.value) return activeTask.value.kind === 'plans' ? '章纲还在写，写完或停止后再确认' : '正在重写分卷，完成或停止后再确认'
+  return ready.value || !blockingChecks.value.length ? undefined : '还需要：' + blockingChecks.value.map(c => c.text).join('；')
+})
+
 const footerTone = computed(() => {
-  if (plannerState.value.generating) return 'busy'
+  if (plannerState.value.generating || activeTask.value) return 'busy'
   if (plannerState.value.hasDrafts) return 'warn'
   if (!plannerState.value.hasVolumes) return ''
   if (blockingChecks.value.length) return 'need'
@@ -230,6 +240,11 @@ const footerTone = computed(() => {
 })
 const footerText = computed(() => {
   if (plannerState.value.generating) return `AI 正在规划分卷 · 已完成 ${plannerState.value.streamingCompleted} 卷`
+  if (activeTask.value) {
+    const { kind, volumeNumber, completed, total } = activeTask.value
+    if (kind === 'rewrite') return `AI 正在重写第 ${volumeNumber} 卷`
+    return `AI 正在写第 ${volumeNumber} 卷的章纲` + (total ? ` · 已写好 ${completed} / ${total} 章` : '')
+  }
   if (plannerState.value.hasDrafts) return `第 ${plannerState.value.draftVolumeIndex + 1} 卷有未保存的修改（已暂存）`
   if (!plannerState.value.hasVolumes) return '还没有分卷规划'
   if (blockingChecks.value.length) return '还需要：' + blockingChecks.value.map(c => c.text).join('；')
@@ -318,6 +333,7 @@ async function startWriting() {
 .f-status .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .f-status .gen-bar { width: 120px; height: 4px; flex: none; border-radius: 4px; background: var(--line); overflow: hidden; }
 .f-status .gen-bar i { display: block; height: 100%; width: 45%; border-radius: 4px; background: var(--jin); animation: f-slide 1.3s ease-in-out infinite; }
+.f-status .gen-bar.exact i { min-width: 4px; animation: none; transition: width .3s; }
 @keyframes f-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
 .checks { display: flex; gap: 4px; flex: none; }
 .checks span { width: 8px; height: 8px; border-radius: 2px; background: var(--zhu-solid); }

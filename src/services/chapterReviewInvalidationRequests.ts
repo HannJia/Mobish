@@ -1,4 +1,5 @@
 import type { Chapter, Novel } from '@/types/novel'
+import type { StoryTimeProjection } from './storyTime'
 
 function replacementFields(chapter: Chapter) {
   return {
@@ -16,10 +17,16 @@ export interface ReplacementInputs {
 interface ReviewInvalidationScope {
   requests: string[][]
   retainedStatuses: Map<string, { content: string; status: Chapter['status'] }>
+  keptReviewBodies: Map<string, string>
+  previousChapterTimes: Map<string, StoryTimeProjection>
   replacement?: ReplacementInputs
 }
 const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
 const scopes = new WeakMap<Novel, ReviewInvalidationScope>()
+
+export function previousChapterTimes(novel: Novel) {
+  return scopes.get(novel)?.previousChapterTimes
+}
 
 /** Clear one chapter's active review while retaining its durable review history. */
 export function clearChapterReview(chapter: Chapter) {
@@ -36,6 +43,15 @@ export function registerChapterReviewInvalidation(novel: Novel, chapterIds: stri
   if (scope) scope.requests.push(ids)
   else for (const chapter of novel.chapters) if (requested.has(chapter.id)) clearChapterReview(chapter)
   return ids
+}
+
+export function keepReviewsThroughChapter(novel: Novel, chapterId: string): void {
+  const scope = scopes.get(novel)
+  if (!scope) return
+  const { chapterIndex } = novel.chapters.find(chapter => chapter.id === chapterId)!
+  for (const chapter of novel.chapters) {
+    if (chapter.chapterIndex <= chapterIndex) scope.keptReviewBodies.set(chapter.id, chapter.content)
+  }
 }
 
 /** Own candidate decisions change review inputs, not the already extracted manuscript. */
@@ -55,6 +71,13 @@ export function retainChapterStatus(novel: Novel, chapter: Chapter) {
   }
 }
 
+// 后章入典时，前章已清空的审校无法沿用，仍需保留定稿。
+export function retainFinalizedChapterStatuses(novel: Novel) {
+  for (const chapter of novel.chapters) {
+    if (chapter.status === 'finalized') retainChapterStatus(novel, chapter)
+  }
+}
+
 /** Only the fields overwritten by replace/undo. Bodies, versions and coverage are shared by reference. */
 export function captureReplacementBodies(novel: Novel, targets: readonly Chapter[] = novel.chapters) {
   const scope = scopes.get(novel)
@@ -68,7 +91,7 @@ export function captureReplacementBodies(novel: Novel, targets: readonly Chapter
 /** Open the private per-novel registration scope used by the transaction coordinator. */
 export function beginChapterReviewInvalidationScope(novel: Novel) {
   if (scopes.has(novel)) throw new Error('故事审校事务不能嵌套执行')
-  const scope: ReviewInvalidationScope = { requests: [], retainedStatuses: new Map() }
+  const scope: ReviewInvalidationScope = { requests: [], retainedStatuses: new Map(), keptReviewBodies: new Map(), previousChapterTimes: new Map() }
   scopes.set(novel, scope)
   return scope
 }

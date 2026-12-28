@@ -412,6 +412,8 @@ export interface ChapterReview {
   completedAt?: IsoDateTime
   deterministicChecksPassed: boolean
   semanticChecksPassed?: boolean
+  adviceOnly?: boolean
+  requiredFindingIds?: string[]
   findings: ReviewFinding[]
   candidateChanges: CandidateChange[]
   status: 'running' | 'needs_revision' | 'ready_to_finalize' | 'approved' | 'failed'

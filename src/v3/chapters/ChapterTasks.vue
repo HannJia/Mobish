@@ -376,6 +376,7 @@ function createAutonomousProcessor(targetNovelId: string) {
     getCreationDraft: () => reconstructionStore.getCreationDraft(targetNovelId),
     getCanonMutations: () => reconstructionStore.getCanonMutations(targetNovelId),
     getStoryMemories: () => reconstructionStore.getStoryMemories(targetNovelId),
+    getReviewFindings: () => reconstructionStore.getReviewFindings(targetNovelId),
     // 自动写作也带上作者写法：上一章末尾 800 字用来判断场景、挑同类样本。
     getPersonalStyle: (target, chapterIndex) => useStyleLearningStore().personalStyleFor(target,
       target.chapters.find(item => item.chapterIndex === chapterIndex - 1)?.content.slice(-800) || ''),

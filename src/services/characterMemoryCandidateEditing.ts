@@ -16,9 +16,9 @@ export function memoryCandidateFields(candidate: CandidateChange, value: Record<
       { key: 'scope', label: '条件、时间或适用范围（不明确可留空，先单独保留）', kind: 'multiline' },
     ])
   }
-  if (candidate.type === 'relationship') return [...fields, { key: 'dimension', label: '关系维度', kind: 'select', required: true, options: [
-    ...relationshipDimensionOptions, { value: 'custom', label: '自定义维度' },
-  ] }, { key: 'dimensionName', label: '自定义维度名称（选择自定义时填写）' }]
+  if (candidate.type === 'relationship') return [...fields, { key: 'dimension', label: '关系类别', kind: 'select', required: true, options: [
+    ...relationshipDimensionOptions, { value: 'custom', label: '自己起名' },
+  ] }, { key: 'dimensionName', label: '类别名称（选「自己起名」时填写）' }]
   return fields
 }
 export function memoryCandidateValue(candidate: CandidateChange, draft: Record<string, string>): string {

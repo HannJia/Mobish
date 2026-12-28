@@ -2,7 +2,7 @@ import type { CreateWizardForm } from '@/types/novel'
 import type { PlotSkeleton, StoryContract } from '@/types/reconstruction'
 import { genres } from '@/data/genres'
 import { buildChapter } from '@/stores/novel'
-import { prepareStoryCreation } from './storyCreation'
+import { prepareCreationBase } from './storyCreation'
 import type { QuickOutline } from './quickOutline'
 import { contractCards, toggleContractCard } from './storyContract'
 import { applyCreationEdit, captureCreationBaseline, type CreationEdit } from './creationTransactions'
@@ -46,7 +46,7 @@ export function prepareQuickStory(form: CreateWizardForm, preview: QuickOutline,
   if (issue) throw new Error(issue)
   const f = preview.fields
   const genre = genres.find(item => item.label === f.genre.trim())?.value || f.genre.trim()
-  const aggregate = prepareStoryCreation({ ...form, workingTitle: f.title.trim(), genre, subGenre: '',
+  const aggregate = prepareCreationBase({ ...form, workingTitle: f.title.trim(), genre, subGenre: '',
     targetWordCountMin: 0, targetWordCountMax: 0,
     settings: { ...form.settings, coreConflict: { ...form.settings.coreConflict, mainConflict: f.centralConflict.trim() },
       worldBuilding: { ...form.settings.worldBuilding, specialRules: f.worldRules.trim() } },

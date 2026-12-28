@@ -25,7 +25,7 @@
         <!-- 欢迎与快捷提问 -->
         <div v-if="messages.length === 0 && !adviceResult && !adviceLoading" class="chat-welcome">
           <p class="welcome-title">我是本书的写作助手</p>
-          <p class="chat-hint">这里是独立的书内对话，会参考已确认设定与当前草稿，不会直接修改正文。</p>
+          <p class="chat-hint">这里是独立的书内对话，会参考已确认设定、前面各章和当前草稿，不会直接修改正文。</p>
           <button v-if="chapterId" type="button" class="welcome-direction-cta"
             :disabled="thinking || adviceLoading" @click="emit('request-directions')">
             <span class="cta-mark">✦</span>
@@ -146,7 +146,7 @@
             @keydown.enter="handleSendKeydown"
           />
           <div class="chat-input-foot">
-            <span class="chat-scope" :title="scopeLabel">范围：{{ scopeLabel }}</span>
+            <span class="chat-scope" :title="scope.detail">范围：{{ scope.label }}</span>
             <button v-if="thinking" type="button" class="m-btn sm" @click="stop">停止</button>
             <button v-else type="button" class="m-btn sm zhu" :disabled="!inputText.trim()" @click="sendMessage">发送</button>
           </div>
@@ -298,10 +298,13 @@ function handleSendKeydown(event: KeyboardEvent) {
   void sendMessage()
 }
 
-const scopeLabel = computed(() => {
+const scope = computed(() => {
   const chapter = props.chapterId ? novel.value?.chapters.find(item => item.id === props.chapterId) : undefined
-  if (!chapter) return '全书已确认设定与章节摘要'
-  return chapter.chapterIndex > 0 ? `第1–${chapter.chapterIndex}章摘要 + 本章草稿` : '已确认设定 + 本章草稿'
+  if (!chapter) return { label: '全书设定、摘要和相关原文', detail: '参考已确认的设定、最近几章的摘要，以及按你的问题从全书正文里找到的几段原文。' }
+  if (!chapter.chapterIndex) return { label: '已确认设定 + 本章草稿', detail: '参考已确认的设定和本章草稿。' }
+  const earlier = chapter.chapterIndex > 1 ? `第1–${chapter.chapterIndex}章` : '第1章'
+  return { label: `${earlier}摘要和相关原文 + 本章草稿`,
+    detail: `参考已确认的设定、最近几章的摘要、按你的问题从${earlier}正文里找到的几段原文，以及本章草稿。后面各章的正文不会带进来。` }
 })
 
 watch(() => [messages.value.length, streamText.value, thinking.value, props.adviceLoading, props.adviceResult?.generatedAt], scrollToBottom)

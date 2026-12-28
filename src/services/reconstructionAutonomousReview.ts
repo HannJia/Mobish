@@ -3,7 +3,7 @@ import { withCurrentStoryEntities } from './effectiveStory'
 import { buildChapterAnalysisPrompt } from '@/services/prompts'
 import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates, isCompleteChapterAnalysis, type ChapterAnalysisCandidatePayload } from '@/services/reconstructionCandidates'
 import type { CandidateChange, CanonMutationRecord, ChapterReview, ReviewFinding } from '@/types/reconstruction'
-import { formatCharacterAnalysisReferences, formatCharacterStateContext } from './reconstructionCharacterState'
+import { formatCharacterAnalysisProfiles, formatCharacterAnalysisReferences, formatCharacterStateContext } from './reconstructionCharacterState'
 import { hasBlockingFindings } from '@/services/reconstructionReview'
 import type { Chapter, Novel } from '@/types/novel'
 import { buildChapterReviewResult, type ChapterReviewInput } from './chapterReviewInput'
@@ -120,6 +120,7 @@ export async function extractAutonomousChapterCandidates(input: {
       formatCharacterAnalysisReferences(input.novel, input.chapter.chapterIndex),
       formatCharacterStateContext(input.novel, input.canonMutations || [], input.chapter.chapterIndex),
       formatEventCausalityAnalysisReferences(input.novel, input.chapter.chapterIndex),
+      formatCharacterAnalysisProfiles(input.novel, input.chapter),
     ),
     signal: input.signal,
     noAutomaticRetry: true,

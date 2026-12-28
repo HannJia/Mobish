@@ -29,10 +29,10 @@
 
     <!-- 1. 作品契约页 -->
     <StoryContractEditor v-if="creationDraft && (!contractConfirmed || editingContract)" :run-key="novelId" :contract="contractInput || creationDraft.contract"
-      :exploration="contractExploration" :knowledge-ids="novel?.knowledgeBaseIds" :story-clock="novel?.storyClock"
+      :exploration="contractExploration" :knowledge-ids="novel?.knowledgeBaseIds" :story-clock="novel?.storyClock" :outline="creationDraft.initialInput?.outline?.text"
       :initial-title-suggestions="creationDraft.initialInput?.titleSuggestions"
       :flush="flushContractRecovery" :busy="initializing || contractBusy || generationBusy || acceptingOutline"
-      :cancelable="editingContract && contractConfirmed"
+      :cancelable="editingContract && contractConfirmed" :conflicts="contractConflicts" @resolve="resolveContractConflict"
       @change="changeContractInput" @exploring="setContractExploring" @save="saveContract" @confirm="confirmContract" @cancel="closeContractEditor" @update-origin="saveStoryOrigin" />
 
     <!-- 2. 故事骨架阶段（含空白起步/手动大纲或方案对照/泳道/方案台） -->
@@ -214,7 +214,7 @@
 
     <div class="generate-actions" v-if="hasError">
       <button type="button" class="m-btn ghost" @click="$router.push('/')">返回书架</button>
-      <button type="button" class="m-btn" @click="$router.push('/settings')">检查设置</button>
+      <button type="button" class="m-btn" @click="$router.push({ path: '/settings', query: { section: 'models' } })">打开模型设置</button>
       <button v-if="skeletonConfirmed && !showSkeleton" type="button" class="m-btn pri" :disabled="generationBusy" @click="startGenerate">重试大纲生成</button>
       <button type="button" class="m-btn" :disabled="generationBusy || contractBusy" @click="retryRecoverySaves">重试保存保留的输入与输出</button>
     </div>
@@ -230,6 +230,7 @@
 </template>
 
 <script setup lang="ts">
+import { scanOutline } from '@/services/outlineLabels'
 import { errorText } from '@/services/userFacingError'
 import { ref, watch, onMounted, computed, onUnmounted, markRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -251,8 +252,9 @@ import { buildOutlinePrompt, formatSettings } from '@/services/prompts'
 import { splitOutlineTitleSection, suggestTitles, type TitleSuggestion } from '@/services/titleSuggestions'
 import { renderMd } from '@/utils/markdown'
 import { buildConfirmedSkeletonConstraint, buildPlotSkeletonPrompt } from '@/services/reconstructionCreation'
-import type { CreationEdit } from '@/services/creationTransactions'
-import { safeAiErrorMessage, structuredOutputDiagnostic } from '@/services/aiDiagnostics'
+import { creationBaselineContract, describeCreationChanges, type CreationEdit } from '@/services/creationTransactions'
+import { sameContract } from '@/services/storyContract'
+import { incompleteOutputReason, safeAiErrorMessage, structuredOutputDiagnostic } from '@/services/aiDiagnostics'
 import { parsePlotSkeletonResponse, recoverPartialSkeletons } from '@/services/plotSkeletonResponse'
 import StorySkeletonPicker from '@/components/StorySkeletonPicker.vue'
 import { outlineGenerationRuns, skeletonGenerationRuns, type SkeletonGenerationRun } from './skeletonGenerationRuns'
@@ -297,13 +299,15 @@ const drawerBadgeCount = computed(() =>
   + (creationDraft.value?.editorDrafts?.length || 0))
 const outlineTocItems = computed(() => {
   const text = outlineSections.value.body
+  // 导入的大纲多半写成「核心冲突：……」这样的标签，和 AI 生成的小标题一样算数。
+  const { fields, volumes, chapters } = scanOutline(text)
   return [
     { label: '书名', ok: !!currentBookTitle.value.trim() },
-    { label: '小说简介', ok: /小说简介/.test(text) },
-    { label: '主线剧情走向', ok: /主线剧情走向/.test(text) },
-    { label: '主要角色表', ok: /主要角色表/.test(text) },
-    { label: '核心冲突', ok: /核心冲突/.test(text) },
-    { label: '分卷建议', ok: /分卷建议/.test(text) },
+    { label: '小说简介', ok: !!fields.premise || /小说简介/.test(text) },
+    { label: '主线剧情走向', ok: chapters.length > 0 || /主线剧情走向/.test(text) },
+    { label: '主要角色表', ok: !!fields.protagonistPremise || /主要角色表/.test(text) },
+    { label: '核心冲突', ok: !!fields.centralConflict || /核心冲突/.test(text) },
+    { label: '分卷建议', ok: volumes.length > 0 || /分卷建议/.test(text) },
     { label: '预估总字数分配', ok: /预估总字数分配|总字数分配/.test(text) },
     { label: '全书伏笔', ok: /全书伏笔|伏笔线|伏笔设计/.test(text) },
   ]
@@ -329,6 +333,7 @@ async function saveStoryOrigin(origin: { day?: number; label: string }) {
     if (contractInput.value) changeContractInput(contractInput.value)
     message.success('故事起点已保存')
   } catch (error) {
+    checkContractConflict()
     message.error(errorText(error, '故事起点保存失败'))
   } finally {
     contractBusy.value = false
@@ -341,6 +346,8 @@ const contractExploration = ref<ContractExploration>({ input: '', messages: [] }
 const contractExploring = ref(false)
 let contractBaseline = ''
 let contractSessionId: string = crypto.randomUUID()
+/** 改契约期间别处变了的内容；有值时契约页提示核对，由作者决定按当前设定保存。 */
+const contractConflicts = ref<string[]>()
 const contractConfirmed = computed(() => creationDraft.value?.approval.contract === 'approved' && creationDraft.value?.contract.approval === 'approved')
 const showContractEditor = computed(() => !!creationDraft.value && (!contractConfirmed.value || editingContract.value))
 const skeletonConfirmed = computed(() => contractConfirmed.value && creationDraft.value?.approval.skeleton === 'approved' && selectedSkeleton.value?.approval === 'approved')
@@ -356,10 +363,40 @@ async function commitCreation(edit: CreationEdit, baseline = pageBaseline) {
   pageBaseline = result.baseline
   return result
 }
+function contractUnedited(opened = creationBaselineContract(contractBaseline)): boolean {
+  return !contractInput.value || !!opened && sameContract(contractInput.value, opened)
+}
+/** 没有未保存的修改时，从当前契约重新开始：中途新建骨架、改书名都不影响之后的保存。 */
+function startFromSavedContract() {
+  contractInput.value = JSON.parse(JSON.stringify(creationDraft.value!.contract))
+  contractBaseline = pageBaseline; contractSessionId = crypto.randomUUID()
+  contractConflicts.value = undefined
+}
 function openContractEditor() {
   pageBaseline = reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)
+  const opened = creationBaselineContract(contractBaseline)
+  if (contractUnedited(opened)) startFromSavedContract()
+  else if (opened && sameContract(opened, creationDraft.value!.contract)) {
+    // 有未保存的修改，契约本身没在别处改过：接着改，改用当前设定比对。
+    contractBaseline = pageBaseline; contractConflicts.value = undefined
+    changeContractInput(contractInput.value!)
+  } else checkContractConflict()
   editingContract.value = true
   checkpointSurface('contract')
+}
+function checkContractConflict(): boolean {
+  const current = reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)
+  contractConflicts.value = contractBaseline && contractBaseline !== current ? describeCreationChanges(contractBaseline, current) : undefined
+  return !!contractConflicts.value
+}
+/** 作者核对过变化后，按当前设定保存正在改的契约；原来的输入仍留在暂存记录里。 */
+async function resolveContractConflict(contract: StoryContract) {
+  if (initializing.value || contractBusy.value || contractExploring.value || generationBusy.value || acceptingOutline.value) return
+  pageBaseline = reconstructionWorkspaceStore.captureCreationEditBaseline(novelId)
+  contractBaseline = pageBaseline; contractSessionId = crypto.randomUUID()
+  contractConflicts.value = undefined
+  changeContractInput(contract)
+  await storeContract(contract, false)
 }
 function closeContractEditor() {
   editingContract.value = false
@@ -369,15 +406,24 @@ function continueToOutline() {
   viewingSkeleton.value = false
   checkpointSurface('outline')
 }
+/** 现在不能切换步骤的原因；步骤条点了没反应会像卡住，所以要说清楚在等什么。 */
+function stepBlockedReason(): string {
+  if (skeletonGeneration.value) return 'AI 正在生成故事骨架，写完或停止生成后再切换步骤'
+  if (outlineGeneration.value) return 'AI 正在生成大纲，写完或停止生成后再切换步骤'
+  if (contractExploring.value) return 'AI 正在回复契约对话，回复完或停止后再切换步骤'
+  return acceptingOutline.value || contractBusy.value ? '正在保存，请稍等一下再切换步骤' : ''
+}
 /** 外层步骤条点回“作品契约”时调用；生成或保存进行中时不打断。 */
 function reopenContract(): boolean {
   if (!contractConfirmed.value || editingContract.value) return editingContract.value
-  if (generationBusy.value || acceptingOutline.value || editingOutline.value || contractBusy.value) return false
+  const blocked = stepBlockedReason() || (editingOutline.value ? '请先保存或取消正在编辑的大纲，再回到作品契约' : '')
+  if (blocked) { message.info(blocked); return false }
   openContractEditor()
   return true
 }
 function reopenSkeleton() {
-  if (generationBusy.value || contractBusy.value || acceptingOutline.value || contractExploring.value) return
+  const blocked = stepBlockedReason()
+  if (blocked) { message.info(blocked); return }
   editingContract.value = false
   viewingSkeleton.value = true
   checkpointSurface('skeleton')
@@ -537,6 +583,7 @@ function restoreEditorDraft(draft: CreationEditorDraft, fork = true) {
     contractExploration.value = JSON.parse(JSON.stringify(draft.exploration || { input: '', messages: [] }))
     for (const item of contractExploration.value.messages) if (item.status === 'running') item.status = 'interrupted'
     editingContract.value = true
+    checkContractConflict()
   }
   if (draft.skeleton) {
     skeletonSessionId = fork ? crypto.randomUUID() : draft.id; skeletonEditBaseline = draft.baseline
@@ -558,6 +605,7 @@ async function rebindEditorDraft() {
   editorSessionId = crypto.randomUUID(); skeletonSessionId = crypto.randomUUID(); manualSessionId = crypto.randomUUID()
   editorBaseline = pageBaseline; skeletonEditBaseline = pageBaseline; manualBaseline = pageBaseline
   contractBaseline = pageBaseline; contractSessionId = crypto.randomUUID()
+  contractConflicts.value = undefined
   try {
     if (contractInput.value) changeContractInput(contractInput.value)
     await editorWrite
@@ -565,6 +613,7 @@ async function rebindEditorDraft() {
     if (manualOutline.value) await queueEditorDraft({ id: manualSessionId, surface: 'manual-outline', baseline: pageBaseline, manualOutline: manualOutline.value, outlineText: '', updatedAt: new Date().toISOString() })
     if (outlineDraft.value) await queueEditorDraft({ id: editorSessionId, surface: 'outline', baseline: pageBaseline, manualOutline: '', outlineText: outlineDraft.value, updatedAt: new Date().toISOString() })
     hasError.value = false
+    message.success('已按当前设定另存，可以继续编辑和保存')
   }
   catch (error) { message.error(safeAiErrorMessage(error)) }
 }
@@ -631,6 +680,7 @@ async function saveOutlineTitle(): Promise<boolean> {
     await editorWrite
     await commitCreation({ action: 'rename', title })
     if (creationDraft.value) contractInput.value = JSON.parse(JSON.stringify(creationDraft.value.contract))
+    contractBaseline = pageBaseline; contractSessionId = crypto.randomUUID()
     if (novel.value?.knowledgeBaseIds?.length && novel.value.title !== previousTitle) {
       const knowledgeStore = useKnowledgeStore()
       const synced = syncDiscussionKnowledgeBaseForBook(knowledgeStore, novel.value, previousTitle)
@@ -660,6 +710,7 @@ async function storeContract(contract: StoryContract, confirm: boolean) {
     await markEditorSaved(contractSessionId)
     contractInput.value = JSON.parse(JSON.stringify(creationDraft.value.contract))
     contractBaseline = pageBaseline; contractSessionId = crypto.randomUUID()
+    contractConflicts.value = undefined
     if (confirm) {
       editingContract.value = false
       viewingSkeleton.value = true
@@ -667,7 +718,8 @@ async function storeContract(contract: StoryContract, confirm: boolean) {
     }
     message.success(confirm ? '作品契约已确认' : '作品契约已保存')
   } catch (error) {
-    message.error(errorText(error, '作品契约保存失败'))
+    // 设定变了就在契约页说明变了什么，并给出保存按钮，不只弹一句提示。
+    if (!checkContractConflict()) message.error(errorText(error, '作品契约保存失败'))
   } finally {
     contractBusy.value = false
   }
@@ -873,7 +925,7 @@ async function requestSkeletonGeneration(mode: SkeletonGenerationAttempt['mode']
       try { await commitCreation({ action: 'skeleton-candidates', candidates, attemptId: attempt.id }, attempt.baseline); committed = true }
       catch (error) { attempt.status = 'conflict'; throw error }
     }
-    if (!complete && !disposed) { hasError.value = true; errorMessage.value = '部分输出已保留；可明确续作、重试，或恢复后手工补齐并保存。' }
+    if (!complete && !disposed) { hasError.value = true; errorMessage.value = incompleteOutputReason(response) + '已收到的内容都留着：可以在「版本与生成记录」里继续或重试，也可以手动补齐后保存。' }
   } catch (error) {
     if (attempt) {
       if (attempt.status !== 'conflict') attempt.status = controller.signal.aborted ? 'cancelled' : 'failed'
@@ -961,7 +1013,7 @@ async function startGenerate() {
     continueToOutline()
     if (!complete && !disposed) {
       hasError.value = true
-      errorMessage.value = '大纲候选未完整生成，请编辑补齐后保存，或手动重新生成（' + structuredOutputDiagnostic(response) + '）'
+      errorMessage.value = (incompleteOutputReason(response) || '大纲还没有写全。') + '写好的部分已经留下，可以编辑补齐后保存，或重新生成。'
     }
 
 
@@ -1046,7 +1098,10 @@ onMounted(async () => {
     const editors = creationDraft.value?.editorDrafts?.filter(item => !item.savedAt) || []
     const contractEditor = creationDraft.value?.editorDrafts?.filter(item => item.surface === 'contract').slice(-1)[0]
     if (contractEditor?.savedAt && contractEditor.exploration) contractExploration.value = JSON.parse(JSON.stringify(contractEditor.exploration))
-    if (contractEditor && !contractEditor.savedAt && surface === 'contract') restoreEditorDraft(contractEditor, false)
+    if (contractEditor && !contractEditor.savedAt && surface === 'contract') {
+      restoreEditorDraft(contractEditor, false)
+      if (contractUnedited()) startFromSavedContract()
+    }
     // 探索对话还在后台回复：显示正在写的那份，不把它标成「中断」。
     const liveExploration = contractExplorationRuns.get(novelId)
     if (liveExploration) contractExploration.value = JSON.parse(JSON.stringify(liveExploration.state))

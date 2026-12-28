@@ -5,6 +5,7 @@ import type { InspirationMessage } from './inspiration'
 import { createNovelDraft } from '@/stores/novel'
 import { createCreationDraftFromNovel } from './reconstructionCreation'
 import { assertCreationEntryInput } from './creationEntryInput'
+import { contractFieldsFromOutline, scanOutline, type OutlineKey } from './outlineLabels'
 import type { ModelConfig } from '@/stores/config'
 import { callAI } from './ai'
 import { parseTitleSuggestions, titleSuggestionMessages } from './titleSuggestions'
@@ -43,6 +44,25 @@ export function prepareStoryCreation(
   entry: CreationSetupMethod,
   now = new Date().toISOString(),
   id?: string,
+): PreparedStoryCreation {
+  const outline = entry === 'outline' ? form.creationInput?.outline?.text || '' : ''
+  const workingTitle = form.workingTitle?.trim() || scanOutline(outline).fields.title
+  const prepared = prepareCreationBase({ ...form, workingTitle }, inspiration, entry, now, id)
+  if (entry === 'outline') {
+    const contract = prepared.workspace.creationDraft!.contract
+    contract.protagonistGoal = ''
+    const fields = contractFieldsFromOutline(outline)
+    for (const [key, value] of Object.entries(fields)) {
+      const current = contract[key as Exclude<OutlineKey, 'title' | 'premise'>]
+      if (Array.isArray(current) ? !current.length : !current?.trim()) Object.assign(contract, { [key]: value })
+    }
+  }
+  return prepared
+}
+
+// 快速创书直接确认预览里的字段，保留原始契约作为卡片历史的起点。
+export function prepareCreationBase(
+  form: CreateWizardForm, inspiration: InspirationMessage[], entry: CreationSetupMethod, now: string, id?: string,
 ): PreparedStoryCreation {
   if (form.creationInput) {
     assertCreationEntryInput(form.creationInput)

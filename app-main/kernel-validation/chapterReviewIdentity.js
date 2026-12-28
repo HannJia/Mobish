@@ -2,6 +2,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.buildChapterReviewSignature = buildChapterReviewSignature;
+exports.matchesChapterReviewBody = matchesChapterReviewBody;
 exports.buildChapterReviewSourceVersion = buildChapterReviewSourceVersion;
 exports.isStoredChapterReviewSignature = isStoredChapterReviewSignature;
 exports.isStoredChapterReviewSourceVersion = isStoredChapterReviewSourceVersion;
@@ -10,14 +11,20 @@ const reconstructionCandidates_1 = require("./reconstructionCandidates");
 function buildChapterReviewSignature(content, contextVersion) {
     return 'review-v8:' + (0, reconstructionCandidates_1.buildAnalysisSourceVersionId)(content) + ':' + contextVersion;
 }
+function chapterReviewSourcePrefix(content) {
+    return (0, reconstructionCandidates_1.buildAnalysisSourceVersionId)(content) + '|context:';
+}
+function matchesChapterReviewBody(version, content) {
+    return version.startsWith(chapterReviewSourcePrefix(content));
+}
 function buildChapterReviewSourceVersion(content, contextVersion) {
-    return (0, reconstructionCandidates_1.buildAnalysisSourceVersionId)(content) + '|context:' + buildChapterReviewSignature(content, contextVersion);
+    return chapterReviewSourcePrefix(content) + buildChapterReviewSignature(content, contextVersion);
 }
 /** Persisted reports use the same identity protocol as current execution. */
 function isStoredChapterReviewSignature(signature, content, contextVersion) {
     return signature === buildChapterReviewSignature(content, contextVersion);
 }
 function isStoredChapterReviewSourceVersion(version, content, contextVersion) {
-    const prefix = (0, reconstructionCandidates_1.buildAnalysisSourceVersionId)(content) + '|context:';
+    const prefix = chapterReviewSourcePrefix(content);
     return version.startsWith(prefix) && isStoredChapterReviewSignature(version.slice(prefix.length), content, contextVersion);
 }

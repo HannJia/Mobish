@@ -6,7 +6,7 @@
     </header>
     <div ref="messagesEl" class="messages" tabindex="0" aria-live="polite" aria-label="对话消息">
       <div class="messages-inner">
-        <p v-if="!state.messages.length" class="empty">补充你的想法，或让 AI 从类型、主角和冲突开始追问。建议可以逐卡采用，再由你确认。</p>
+        <p v-if="!state.messages.length" class="empty">{{ outline ? 'AI 会按你的大纲给建议，不另编故事。可以让它补上卡片里还空着的内容，再由你逐卡采用和确认。' : '补充你的想法，或让 AI 从类型、主角和冲突开始追问。建议可以逐卡采用，再由你确认。' }}</p>
         <article v-for="item in state.messages" :key="item.id" class="message" :class="item.role">
           <b class="msg-speaker"><img v-if="item.role !== 'user'" :src="mojianIcon" alt="" aria-hidden="true" class="speaker-seal" /><span>{{ item.role === 'user' ? '你' : '策划搭档' }}</span></b>
           <p>{{ item.reply || (item.status === 'running' ? '正在整理建议…' : item.content || '本轮没有返回可用内容') }}</p>
@@ -59,7 +59,7 @@ import type { ContractExploration, ContractSuggestion, StoryContract } from '@/t
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
 import { contractExplorationPersisters, contractExplorationRuns } from './contractExplorationRuns'
 
-const props = defineProps<{ contract: StoryContract; exploration?: ContractExploration; knowledgeIds?: string[]; disabled?: boolean; flush?: () => Promise<void>
+const props = defineProps<{ contract: StoryContract; exploration?: ContractExploration; knowledgeIds?: string[]; outline?: string; disabled?: boolean; flush?: () => Promise<void>
   /** 作品 id：回复按作品在后台继续，见 contractExplorationRuns.ts。 */
   runKey: string }>()
 const emit = defineEmits<{ change: [value: ContractExploration]; busy: [value: boolean]; adopt: [suggestion: ContractSuggestion] }>()
@@ -122,7 +122,7 @@ async function send() {
   const live = state.value
   live.messages.push({ id: crypto.randomUUID(), role: 'user', content: live.input.trim(), status: 'completed' })
   const exploration = copy(live)
-  const knowledgeIds = [...(props.knowledgeIds || [])]
+  const knowledgeIds = [...(props.knowledgeIds || [])], outline = props.outline
   const assistant: ContractExploration['messages'][number] = { id: crypto.randomUUID(), role: 'assistant', content: '', status: 'running' }
   live.messages.push(assistant)
   const output = () => live.messages.find(item => item.id === assistant.id)!
@@ -139,7 +139,7 @@ async function send() {
   try {
     await flush?.()
     requestController.signal.throwIfAborted()
-    const messages = await prepareContractExploration(model, baseline, exploration, knowledgeIds, requestController.signal)
+    const messages = await prepareContractExploration(model, baseline, exploration, knowledgeIds, requestController.signal, outline)
     const response = await callAI({ model: { ...model }, messages, signal: requestController.signal, taskName: '作品契约探索', noAutomaticRetry: true,
       onChunk: chunk => {
         output().content += chunk

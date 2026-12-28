@@ -384,7 +384,7 @@ async function reopenPhase(novelId: string): Promise<DesktopReviewWorkflowResult
       && reviewSnapshot(novelId).rows.find(row => row.chapter.id === target.id)?.workflow.reviewCurrent === true,
     '重开后审校中心没有显示有效审校状态')
     await openChapterFromReview(target)
-    assert(document.querySelector('.review-summary')?.textContent?.includes('有效') === true,
+    assert(document.querySelector('.review-summary')?.textContent?.includes('已通过') === true,
       '重开后写作台没有读取有效审校状态')
     assert(stats.requestCount === 0, '重开验证意外发送了审校请求')
     assert(workspace.getChapterReviews(novelId, target.id).some(row => row.status === 'ready_to_finalize'),

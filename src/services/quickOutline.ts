@@ -2,31 +2,10 @@ import type { ModelConfig } from '@/stores/config'
 import type { Volume } from '@/types/novel'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { callAI } from './ai'
-import { parseVolumesFromText, normalizeVolumeTitle, volumeNumber } from './volumeParsing'
+import { fieldKeys, outlineFields, scanOutline, type OutlineFields, type QuickChapter } from './outlineLabels'
 import { validateCreationOutlineText } from './creationEntryInput'
 
-// Keep the editable surface small. Only these text fields may come back from a model.
-export const outlineFields = {
-  title: '书名', genre: '类型', audience: '目标读者', pacingDirection: '篇幅与节奏',
-  styleDirection: '视角与文风', coreTheme: '主题', readerPromise: '读者承诺',
-  protagonistPremise: '主角', protagonistGoal: '主角目标', centralConflict: '主线冲突',
-  romanceDirection: '感情线', worldRules: '世界规则', endingDirection: '结局方向', premise: '故事主线',
-}
-export type OutlineKey = keyof typeof outlineFields
-export type OutlineFields = Record<OutlineKey, string>
-export const fieldKeys = Object.keys(outlineFields) as OutlineKey[]
-const aliases = new Map<string, OutlineKey>([
-  ['推荐书名', 'title'], ['作品名称', 'title'], ['题材', 'genre'], ['作品类型', 'genre'], ['读者', 'audience'],
-  ['文风', 'styleDirection'], ['风格', 'styleDirection'], ['篇幅', 'pacingDirection'], ['节奏', 'pacingDirection'],
-  ['核心主题', 'coreTheme'], ['主人公', 'protagonistPremise'], ['主角设定', 'protagonistPremise'],
-  ['核心冲突', 'centralConflict'], ['冲突', 'centralConflict'], ['主要矛盾', 'centralConflict'],
-  ['结局', 'endingDirection'], ['最终结局', 'endingDirection'], ['世界观', 'worldRules'],
-  ['小说简介', 'premise'], ['简介', 'premise'], ['主线', 'premise'], ['主线剧情走向', 'premise'],
-  ['故事梗概', 'premise'], ['一句话概括', 'premise'], ['梗概', 'premise'],
-])
-for (const key of fieldKeys) aliases.set(outlineFields[key], key)
-
-export interface QuickChapter { title: string; objective: string; index: number; volume: number }
+export { fieldKeys, outlineFields, type OutlineKey, type OutlineFields, type QuickChapter } from './outlineLabels'
 export interface QuickOutline {
   source: string
   fields: OutlineFields
@@ -38,58 +17,14 @@ export interface QuickOutline {
 
 export function previewQuickOutline(source: string, title = ''): QuickOutline {
   validateCreationOutlineText(source)
-  const fields = Object.fromEntries(fieldKeys.map(key => [key, ''])) as OutlineFields
-  fields.title = title.trim()
-  const volumes = parseVolumesFromText(source)
+  const { fields: labels, volumes, chapters, opening } = scanOutline(source)
+  const fields = Object.fromEntries(fieldKeys.map(key => [key, labels[key] || ''])) as OutlineFields
+  fields.title = title.trim() || fields.title
   const defaultVolume = !volumes.length
   if (defaultVolume) volumes.push({ id: crypto.randomUUID(), title: '正文', volumeIndex: 0, theme: '', summary: '',
     estimatedChapters: 0, estimatedWordCount: 0, keyTurningPoints: '', characterChanges: '' })
-  const chapters: QuickChapter[] = []
   const groups = volumes.map((): QuickChapter[] => [])
-  let volume = -1
-  let pending: OutlineKey | undefined
-  let current: QuickChapter | undefined
-  let opening = ''
-  for (const raw of source.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^#{1,6}\s*|^[-+*]\s+/, '').replace(/\*\*|__/g, '').trim()
-    if (!line) continue
-    const label = /^(?:【([^】]{1,12})】|([^：:]{1,12})(?=[：:]|$))[：:]?\s*(.*)$/.exec(line)
-    const key = label && aliases.get(label[1] || label[2])
-    if (key) {
-      current = undefined
-      pending = label[3] ? undefined : key
-      if (!fields[key]) fields[key] = label[3].trim()
-      continue
-    }
-    if (line.length < 240 && normalizeVolumeTitle(line).sourceVolumeNumber !== undefined) {
-      volume = Math.min(volume + 1, volumes.length - 1)
-      pending = undefined
-      current = undefined
-      continue
-    }
-    const heading = /^第\s*([零〇一二两三四五六七八九十百千\d]+)\s*[章节回]\s*[：:、.．-]?\s*(.*)$/.exec(line)
-    if (heading) {
-      pending = undefined
-      const owner = Math.max(0, volume)
-      const ordinal = volumeNumber(heading[1])
-      const [name, ...body] = heading[2].split(/[：:]/)
-      current = { title: name.trim() || '第' + heading[1] + '章', objective: body.join('：').trim(),
-        index: ordinal ? ordinal - 1 : chapters.length, volume: owner }
-      chapters.push(current)
-      groups[owner].push(current)
-    } else if (pending) {
-      if (!fields[pending]) fields[pending] = line
-      pending = undefined
-    } else if (/^#/.test(raw.trim())) {
-      current = undefined
-    } else if (current) {
-      if (current.objective.length < 1200) current.objective = (current.objective + '\n' + line).trim().slice(0, 1200)
-    } else if (!opening && !/^《[^》]+》$/.test(line)) opening = line
-  }
-  if (!title.trim()) {
-    fields.title ||= source.match(/^[ \t]*(?:#+[ \t]*)?《([^》\n]{1,100})》/m)?.[1] || ''
-    fields.title = fields.title.replace(/^《([^》]+)》$/, '$1')
-  }
+  for (const chapter of chapters) groups[chapter.volume].push(chapter)
   // A volume can restart numbering or continue the book's numbering. Preserve gaps,
   // including earlier volumes with estimates but no individual chapter headings.
   let start = 0

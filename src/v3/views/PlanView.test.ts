@@ -284,6 +284,40 @@ describe('V3 规划三栏与真实投影', () => {
     expect(wrapper!.get('.planner-stub').attributes('data-selection')).toBe('fs1')
   })
 
+  it('改稿并重新核对过的章，旧正文留下的伏笔不再列出来；没重新核对时写明是哪一章', async () => {
+    const { novel, chapter, workspace } = planningBook()
+    const from = (row: EventLogEntry, sourceVersionId: string, quote: string) => {
+      appendEntityRevision(row, captureEntityRevision('event', undefined, row, { kind: 'chapter', chapterId: chapter.id, chapterIndex: 0, sourceVersionId,
+        evidence: [{ quote, startOffset: 0, endOffset: quote.length }] }, now, 'r-' + row.id))
+      return row
+    }
+    const version = buildAnalysisSourceVersionId(chapter.content)
+    novel.eventLog = [from(event({ id: 'old', source: 'ai' }), 'old-body', '旧正文。'), from(event({ id: 'new', source: 'ai', lastProgressChapterIndex: 0 }), version, chapter.content)]
+    // 换过人名的旧伏笔：标题是作者改的，其余字段还对着旧正文。
+    const old = novel.eventLog[0], before = { ...old }
+    old.title = '换过名字的青灯'
+    appendEntityRevision(old, captureEntityRevision('event', before, old, { kind: 'author' }, now, 'r-rename'))
+    chapter.status = 'finalized'
+    await mountPlan()
+    expect(wrapper!.get('[data-event-id="old"]').text()).toContain('换过名字的青灯')
+    expect(wrapper!.get('[data-event-id="old"]').text()).toContain('来源待核对')
+    expect(wrapper!.get('.projection-notice').text()).toContain('第 1 章的正文改过，有 1 条')
+    workspace.replaceCandidates(novel.id, [{ id: 'c', novelId: novel.id, chapterId: chapter.id, type: 'foreshadowing', status: 'accepted', sourceVersionId: version,
+      proposedValue: '{}', evidence: [], createdAt: now, updatedAt: now }])
+    await nextTick()
+    expect(wrapper!.find('[data-event-id="old"]').exists()).toBe(false)
+    expect(wrapper!.find('[data-event-id="new"]').exists()).toBe(true)
+    expect(wrapper!.find('.projection-notice').exists()).toBe(false)
+  })
+
+  it('打开时停在接下来要写的那章', async () => {
+    const { novels, novel } = planningBook()
+    novels.addChapter(novel.id, { title: '旧疤', content: '', volumeIndex: 0 })
+    delete route.query.planChapter
+    await mountPlan()
+    expect(wrapper!.get('.plan-detail h2').text()).toBe('灯座之下')
+  })
+
   it('总纲保存失败仍保留输入和重试入口，成功调用既有影响事务', async () => {
     const { novels, novel } = book()
     const save = vi.spyOn(novels, 'updateOutlineWithImpact').mockRejectedValueOnce(new Error('保存被阻止')).mockResolvedValueOnce(true)

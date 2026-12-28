@@ -43,6 +43,7 @@ export interface ChatCompletionOptions {
   taskName?: string
   stream?: boolean
   onChunk?: (chunk: string) => void // 流式回调
+  onThinking?: () => void
   signal?: AbortSignal
   maxTokens?: number // 覆盖模型默认 maxTokens
   timeoutMs?: number // 覆盖默认请求超时
@@ -64,13 +65,25 @@ export interface ChatCompletionOptions {
 }
 
 /**
- * 关闭思考的请求字段。只用于已用真实请求核实过的官方接口（2026-11-22 核实 DeepSeek：
- * 默认会先思考，带 thinking.type=disabled 时正常返回且无思考内容）；中转站和其他服务商不加，避免未知参数导致请求被拒。
+ * 关闭思考的请求字段。DeepSeek 于 2026-11-22 实测，百炼于 2026-12-27 按官方文档核对。
+ * 硅基流动于 2026-12-27 按官方文档核对，并用 Qwen/Qwen3.8-27B 实测。
+ * 百炼仅混合思考模型支持此开关，中转站和其他服务商不加。
  */
-export function disableThinkingFields(model: Pick<ModelConfig, 'baseUrl'>, disable?: boolean): Record<string, unknown> {
+export function disableThinkingFields(model: Pick<ModelConfig, 'baseUrl' | 'modelName'>, disable?: boolean): Record<string, unknown> {
   if (!disable) return {}
   try {
-    if (new URL(model.baseUrl).hostname.toLowerCase() === 'api.deepseek.com') return { thinking: { type: 'disabled' } }
+    const host = new URL(model.baseUrl).hostname.toLowerCase()
+    if (host === 'api.deepseek.com') return { thinking: { type: 'disabled' } }
+    if (host === 'dashscope.aliyuncs.com') {
+      const name = model.modelName.toLowerCase()
+      if (name !== 'qwen3.7-max-2026-05-17' && /^qwen(?:4|3\.[5-9])-(?:max|plus|flash)(?:-\d{4}(?:-\d{2}-\d{2})?)?$/.test(name)) {
+        return { enable_thinking: false }
+      }
+    }
+    if ((host === 'api.siliconflow.cn' || host === 'api.siliconflow.com')
+      && /^(?:pro\/)?qwen\/qwen3\.[5-9]-\d+b(?:-a\d+b)?$/i.test(model.modelName)) {
+      return { enable_thinking: false }
+    }
   } catch { /* 地址无效时由正常请求流程报错 */ }
   return {}
 }
@@ -237,7 +250,10 @@ async function readAiStream(
         }
         const parsed = decodeAiEvent(protocol, event.event, payload, usage)
         // 推理文字也是模型在输出：思考较久的模型不会被空闲超时误停。空的保活事件不算。
-        if (parsed.thinking) resetIdle()
+        if (parsed.thinking) {
+          resetIdle()
+          options.onThinking?.()
+        }
         if (parsed.failed) {
           const error = aiObject(aiObject(payload).error ?? aiObject(aiObject(payload).response).error)
           if (typeof error.message === 'string') throw new AiHttpError(400, `${String(error.code ?? error.type ?? '')} ${error.message}`)

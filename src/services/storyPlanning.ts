@@ -13,7 +13,7 @@ import type {
 import { callAI } from '@/services/ai'
 import { parseAiJsonObject } from '@/utils/aiJson'
 import { buildBoundKnowledgeContext } from '@/services/knowledgeContext'
-import { assertStructuredOutputComplete, validateStructuredJson } from './aiDiagnostics'
+import { assertStructuredOutputComplete, incompleteOutputReason, validateStructuredJson } from './aiDiagnostics'
 import { volumeChapterRanges } from './volumeParsing'
 import { effectiveSinglePlan, formatChapterOutline, formatWithheldRevealContext } from './chapterOutline'
 import { chapterThreads } from './chapterThreads'
@@ -499,8 +499,9 @@ export function missingVolumeChapterIndexes(novel: Novel, volumeId: string): num
 
 export async function generateVolumeChapterPlanDrafts(
   novel: Novel, volume: Volume, model: ModelConfig, storyMemories: StoryMemoryRecord[] = [],
-  onProgress?: (completed: number, total: number) => void,
+  onProgress?: (completed: number, total: number, drafts: ChapterPlanDraft[]) => void,
   signal?: AbortSignal,
+  activityParentId?: string,
 ): Promise<{ drafts: ChapterPlanDraft[]; missing: number; error?: unknown }> {
   novel = withCurrentStoryEntities(novel)
   const range = volumeChapterRanges(novel.volumes).find(item => item.volumeId === volume.id)
@@ -518,8 +519,9 @@ export async function generateVolumeChapterPlanDrafts(
     && plan.targetChapterStart >= range.start && plan.targetChapterStart < range.endExclusive)
   const recentChapters = novel.chapters.filter(chapter => chapter.content.trim() && chapter.chapterIndex < range.endExclusive)
     .slice(-5).map(chapter => `${chapterLabel(chapter.chapterIndex, chapter.title)}：${compact(getCurrentChapterSummary(chapter) || chapter.content, 360)}`).join('\n')
-  onProgress?.(0, requested.length)
+  onProgress?.(0, requested.length, [])
   for (let offset = 0; offset < requested.length; offset += batchSize) {
+    const batchDrafts: ChapterPlanDraft[] = []
     const batch = requested.slice(offset, offset + batchSize)
     const requestedSet = new Set(batch)
     const context = [...existing, ...drafts].sort((a, b) => a.targetChapterStart - b.targetChapterStart)
@@ -528,7 +530,7 @@ export async function generateVolumeChapterPlanDrafts(
     const nearby = [...preceding, ...following].map(plan => `第${plan.targetChapterStart + 1}章起 ${chapterTitleForDisplay(plan.title, plan.targetChapterStart, '未命名')}：${compact(plan.summary || plan.objective, 320)}`).join('\n')
     try {
       const result = await callAI({
-        model, skillTask: 'planning', novelId: novel.id, maxTokens: model.maxTokens, signal,
+        model, skillTask: 'planning', novelId: novel.id, taskName: '生成本卷章纲', activityParentId, maxTokens: model.maxTokens, signal,
         messages: [{
           role: 'system',
           content: `你是长篇小说的章节策划编辑，按已保存的本卷大纲生成逐章细纲。只输出严格 JSON。\n\n${knowledgeContext}`,
@@ -557,7 +559,8 @@ ${formatStoryMemoryContext(novel, storyMemories, batch[0], 2000)}
 输出 {"plans":[{"targetChapterStart":${batch[0] + 1},"targetChapterEnd":${batch[0] + 1},"title":"章节标题","objective":"一句话本章目标","summary":"150–300 字场景段落","beats":["关键事件"],"relatedArcIds":[],"relatedEventIds":[]}]}。`,
         }],
       })
-      assertStructuredOutputComplete(result, '本卷章纲')
+      const incomplete = incompleteOutputReason(result)
+      if (incomplete) throw new Error(incomplete)
       validateStructuredJson(result.content, '本卷章纲')
       const parsed = parseAiJsonObject<{ plans?: AiPlan[] }>(result.content)
       for (const raw of Array.isArray(parsed?.plans) ? parsed.plans : []) {
@@ -570,16 +573,18 @@ ${formatStoryMemoryContext(novel, storyMemories, batch[0], 2000)}
         const beats = stringList(raw.beats)
         if (!title || !(objective || summary) || !beats.length) continue
         requestedSet.delete(index)
-        drafts.push({
+        const draft: ChapterPlanDraft = {
           title, objective: objective || summary.slice(0, 600), summary, beats,
           horizon: index === nextChapter ? 'next' : 'near',
           targetChapterStart: index, targetChapterEnd: index,
           relatedArcIds: stringList(raw.relatedArcIds).filter(id => arcIds.has(id)),
           relatedEventIds: stringList(raw.relatedEventIds).filter(id => eventIds.has(id)),
           status: 'planned', source: 'ai',
-        })
+        }
+        drafts.push(draft)
+        batchDrafts.push(draft)
       }
-      onProgress?.(drafts.length, requested.length)
+      onProgress?.(drafts.length, requested.length, batchDrafts)
     } catch (error) {
       if (signal?.aborted || !drafts.length) throw error
       return { drafts, missing: requested.length - drafts.length, error }

@@ -1,5 +1,5 @@
 import type { CandidateChange } from '@/types/reconstruction'
-import type { Character, EventLogEntry } from '@/types/novel'
+import type { Character, EventLogEntry, StoryArc } from '@/types/novel'
 import { candidateFieldValues, parseEditableCandidate } from '@/services/candidateEditing'
 import { memoryCandidateFields } from '@/services/characterMemoryCandidateEditing'
 import { eventCausalityLabels } from '@/services/eventCausalityValidation'
@@ -36,7 +36,7 @@ export function summarizePendingCanon(candidates: readonly CandidateChange[]) {
   return { total: byType.reduce((total, group) => total + group.count, 0), byType }
 }
 
-export function candidatePreview(candidate: CandidateChange, characters: Character[], events: EventLogEntry[] = []) {
+export function candidatePreview(candidate: CandidateChange, characters: Character[], events: EventLogEntry[] = [], arcs: StoryArc[] = []) {
   try {
     const data = parseEditableCandidate(candidate)
     if (candidate.type === 'event_causality') {
@@ -56,7 +56,9 @@ export function candidatePreview(candidate: CandidateChange, characters: Charact
     const identity = candidate.type === 'knowledge' || candidate.type === 'relationship'
       ? `角色：${characterName(data.characterName, data.characterId)}` + (candidate.type === 'relationship'
         ? ` → ${characterName(data.targetCharacterName, data.targetCharacterId)}（仅此方向）` : '') : ''
-    return { title: String(data.title || data.name || data.fact || data.relation || '故事变化候选'),
+    // 情节线只存了目标编号，标题要到事件和剧情线里找。
+    const target = candidate.type === 'plotline' ? [...events, ...arcs].find(item => item.id === candidate.targetId)?.title : ''
+    return { title: String(target || data.title || data.name || data.fact || data.relation || '故事变化候选'),
       detail: [identity, ...fields.filter(field => values[field.key]).map(field => field.label + '：'
         + (field.options?.find(option => option.value === values[field.key])?.label || values[field.key]))].filter(Boolean).join('\n') }
   } catch { return { title: '候选格式需要核对', detail: '候选内容无法解析，请在写作台核对。' } }

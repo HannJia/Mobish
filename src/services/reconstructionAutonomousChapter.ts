@@ -7,7 +7,7 @@ import { resolveChapterLengthPolicy } from './chapterLength'
 import { buildChapterPrompt } from './prompts'
 import type { ModelConfig } from '@/stores/config'
 import type { Novel } from '@/types/novel'
-import type { AiChapterDraft, CandidateChange, CanonMutationRecord, CreationDraft } from '@/types/reconstruction'
+import type { AiChapterDraft, CandidateChange, CanonMutationRecord, CreationDraft, ReviewFinding } from '@/types/reconstruction'
 import type { AutonomousChapterContext, AutonomousChapterResult } from './reconstructionAutonomous'
 import { buildAutonomousChapterReview } from './reconstructionAutonomousReview'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, buildReviewContextVersion, type ReviewKnowledgeRevisions } from './reconstructionReviewVersion'
@@ -27,6 +27,7 @@ export interface AutonomousChapterRuntime {
   getCreationDraft?: () => CreationDraft | undefined
   getCanonMutations?: () => CanonMutationRecord[]
   getStoryMemories?: () => StoryMemoryRecord[]
+  getReviewFindings?: () => ReviewFinding[]
   getPersonalStyle?: (novel: Novel, chapterIndex: number) => string
   writingModel: ModelConfig
   reviewModel: ModelConfig
@@ -117,7 +118,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       if (reason) return { status: 'needs_author', message: reason, checkpoint: `chapter-${chapterIndex}:needs-author` }
       signal?.throwIfAborted()
       const novel = ensureCurrent(), target = novel.chapters.find(row => row.id === chapter.id)!
-      const input = buildChapterReviewInput(novel, target, { knowledge: runtime.getKnowledgeRevisions?.(),
+      const input = buildChapterReviewInput(novel, target, { knowledge: runtime.getKnowledgeRevisions?.(), reviewFindings: runtime.getReviewFindings?.(),
         creationDraft: runtime.getCreationDraft?.(), canonMutations: runtime.getCanonMutations?.(), storyMemories: runtime.getStoryMemories?.() })
       const signature = input.signature
       let report: string
@@ -153,7 +154,7 @@ export function createAutonomousEmptyChapterProcessor(runtime: AutonomousChapter
       const target = novel.chapters.find(row => row.id === chapter.id)!
       const structured = buildAutonomousChapterReview({ chapter: target,
         report: draft!.report!, candidates, contextVersion: planningVersion, candidateExtractionError: errorMessage || undefined,
-        reviewInput: buildChapterReviewInput(novel, target, { knowledge: runtime.getKnowledgeRevisions?.(),
+        reviewInput: buildChapterReviewInput(novel, target, { knowledge: runtime.getKnowledgeRevisions?.(), reviewFindings: runtime.getReviewFindings?.(),
           creationDraft: runtime.getCreationDraft?.(), canonMutations: runtime.getCanonMutations?.(), storyMemories: runtime.getStoryMemories?.() }) })
       await persist({ ...draft!, stage: errorMessage ? 'reviewed' : 'analyzed', review: structured.review, analysisError: errorMessage || undefined, updatedAt: new Date().toISOString() })
     }

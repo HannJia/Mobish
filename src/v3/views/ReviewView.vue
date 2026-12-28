@@ -40,6 +40,14 @@
         </div>
         <button class="m-btn" type="button" :disabled="batchBusy || !reviewModel || !staleTargets.length" :title="reviewModel ? '' : '尚未配置审校模型'" @click="planBatch(staleTargets)">批量重审 {{ staleTargets.length }} 章</button>
       </section>
+      <section v-if="recheckRows.length" class="stale-banner recheck" role="status">
+        <V3Icon name="check" />
+        <div>
+          <b>{{ recheckRows.length }} 章已定稿，可以重审</b>
+          <p>{{ recheckText }}。不重审也保持定稿；重审发现必改问题，才会回到待修订。</p>
+        </div>
+        <button class="m-btn" type="button" :disabled="batchBusy || !reviewModel" :title="reviewModel ? '' : '尚未配置审校模型'" @click="planBatch(recheckRows)">重审 {{ recheckRows.length }} 章</button>
+      </section>
       <p v-if="batchError" class="batch-error" role="alert">{{ batchError }}</p>
       <p v-else-if="batchBusy" class="batch-note" role="status">正在审校，已到第 {{ batchIndex }}/{{ batchTotal }} 章。离开审校中心会停止，正在进行的这次请求下次要重新发。</p>
       <p v-else-if="batch && !batch.finished && allTargets.length" class="batch-note" role="status">上一轮批量审校没有做完，现在没有在运行。已用 {{ batch.calls }} 次 · {{ batch.tokens.toLocaleString() }} Token，审完的章节都已保存。点「批量审校」接着审，用量继续累计。</p>
@@ -115,6 +123,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { buildReviewContextVersion } from '@/services/reconstructionReviewVersion'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import { requestCoveredContentReview } from '@/services/chapterReview'
+import { withoutCarriedOriginals } from '@/services/chapterStoryCarry'
 import { estimateReviewBatch, loadReviewBatch, reviewBatchLifecycle, saveReviewBatch, type ReviewBatch } from '@/services/reviewBatch'
 import type { AiRequestLifecycle } from '@/services/ai'
 import type { StoredReviewCoverage } from '@/services/chapterReviewCoverage'
@@ -139,7 +148,7 @@ const emptySnapshot: ReviewCenterSnapshot = { rows: [], queue: [], totals: { cha
 const snapshot = computed<ReviewCenterSnapshot>(() => {
   const current = novel.value
   if (!current) return emptySnapshot
-  return deriveReviewCenter({ novel: current, findings: workspace.getReviewFindings(current.id), candidates: workspace.getCandidates(current.id), reviews: workspace.getChapterReviews(current.id), impactReports: workspace.getImpactReports(current.id),
+  return deriveReviewCenter({ novel: current, findings: workspace.getReviewFindings(current.id), candidates: workspace.getCandidates(current.id), reviews: workspace.getChapterReviews(current.id), canonMutations: workspace.getCanonMutations(current.id), impactReports: workspace.getImpactReports(current.id),
     contextVersion: chapter => buildReviewContextVersion(current, chapter, knowledge.knowledgeBases, workspace.getCreationDraft(current.id), workspace.getCanonMutations(current.id), workspace.getStoryMemories(current.id)) })
 })
 const rows = computed(() => snapshot.value.rows)
@@ -161,8 +170,8 @@ const reviewRun = computed<RunRecord>(() => {
   return { kind: '批量审校', id: novelId.value, steps, calls, callLimit, tokens, tokenLimit, checkpoint: (steps.find(s => s.status === 'failed') ?? steps.find(s => s.status !== 'done'))?.id,
     advice: runAdvice(batchError.value) }
 })
-const heatLabel: Record<ReviewHeat, string> = { idea: '构思', outlined: '章纲', drafting: '待审校', reviewing: '审校中', revision: '待修订', ready: '可定稿', stale: '审校失效', final: '定稿' }
-const heatOrder: ReviewHeat[] = ['final', 'ready', 'revision', 'stale', 'reviewing', 'drafting', 'outlined', 'idea']
+const heatLabel: Record<ReviewHeat, string> = { idea: '构思', outlined: '章纲', drafting: '待审校', reviewing: '审校中', revision: '待修订', ready: '可定稿', stale: '审校失效', final: '定稿', recheck: '定稿 · 可重审' }
+const heatOrder: ReviewHeat[] = ['final', 'recheck', 'ready', 'revision', 'stale', 'reviewing', 'drafting', 'outlined', 'idea']
 const levelTag: Record<ReviewQueueLevel, { tone: string; label: string }> = {
   blocker: { tone: 'zhu', label: '阻塞' }, warning: { tone: 'jin', label: '提醒' }, suggestion: { tone: 'dai', label: '建议' },
   candidate: { tone: 'qing', label: '候选' }, review: { tone: 'zi', label: '重审' },
@@ -180,7 +189,7 @@ const reviewPills = computed(() => {
   for (const row of rows.value) counts.set(row.heat, (counts.get(row.heat) || 0) + 1)
   return [
     // 入典是逐条故事变化的记录数，不是按章统计；入典记录没有“章级入典”状态，所以这里不按章冒充。
-    { key: 'canon', label: '入典', value: workspace.getCanonMutations(novelId.value).length, hint: '已逐条确认入典的故事记录条数，不按章计' },
+    { key: 'canon', label: '入典', value: withoutCarriedOriginals(workspace.getCanonMutations(novelId.value)).length, hint: '已逐条确认入典的故事记录条数，不按章计' },
     ...heatOrder.filter(key => counts.get(key)).map(key => ({ key, label: heatLabel[key], value: counts.get(key)!, hint: '按章统计' })),
   ]
 })
@@ -222,11 +231,15 @@ const focusRow = computed(() => {
     || rows.value[0]
 })
 function cellTitle(row: ReviewCenterRow) {
-  const reason = row.reviewStale && row.invalidationReason ? ` · ${row.invalidationReason}` : ''
+  const reason = (row.reviewStale || row.recheckReason) && row.invalidationReason ? ` · ${row.invalidationReason}` : ''
   return `第${row.chapter.chapterIndex + 1}章 · ${heatLabel[row.heat]}${reason} · ${row.chapter.wordCount.toLocaleString()} 字`
 }
 
 const staleRows = computed(() => rows.value.filter(row => row.reviewStale))
+/** 定稿以后前面或资料改过的章：定稿不撤，要不要重审由作者决定，所以不算进「批量审校」。 */
+const recheckRows = computed(() => rows.value.filter(row => row.heat === 'recheck'))
+const recheckText = computed(() => [...new Set(recheckRows.value.map(row => row.recheckReason))]
+  .map(reason => chapterNumbers(recheckRows.value.filter(row => row.recheckReason === reason).map(row => row.chapter)) + (reason || '上次的审校已过期')).join('，'))
 const staleTargets = computed(() => staleRows.value.filter(row => !row.workflow.locked))
 const lockedStale = computed(() => staleRows.value.length - staleTargets.value.length)
 // 需要（重新）审校：从未审校、上次中断没审完，或审核已失效；已定稿且审核仍有效的章、已有当前审校结果的章不重复请求模型。
@@ -256,17 +269,19 @@ function openQueueItem(item: ReviewQueueItem) {
   router.push({ path: `/write/${novelId.value}/${item.chapterId}`, query })
 }
 
+const reviewSources = (id: string) => ({ knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(id),
+  canonMutations: workspace.getCanonMutations(id), storyMemories: workspace.getStoryMemories(id), reviewFindings: workspace.getReviewFindings(id) })
 async function reviewOne(chapterId: string, signal?: AbortSignal, requestLifecycle?: AiRequestLifecycle) {
   const currentNovel = novelStore.getNovel(novelId.value), currentChapter = currentNovel?.chapters.find(chapter => chapter.id === chapterId), model = reviewModel.value
   if (!currentNovel || !currentChapter || !model || !currentChapter.content.trim() || currentChapter.status === 'locked') return
   taskStatus[chapterId] = 'running'; batchError.value = ''
   try {
     const source = currentChapter.content
-    const input = buildChapterReviewInput(currentNovel, currentChapter, { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(currentNovel.id), canonMutations: workspace.getCanonMutations(currentNovel.id), storyMemories: workspace.getStoryMemories(currentNovel.id) })
+    const input = buildChapterReviewInput(currentNovel, currentChapter, reviewSources(currentNovel.id))
     const signature = input.signature
     const ensureCurrent = () => {
       const latestNovel = novelStore.getNovel(currentNovel.id), latestChapter = latestNovel?.chapters.find(chapter => chapter.id === chapterId)
-      if (!latestNovel || !latestChapter || latestChapter.status === 'locked' || latestChapter.content !== source || buildChapterReviewInput(latestNovel, latestChapter, { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(latestNovel.id), canonMutations: workspace.getCanonMutations(latestNovel.id), storyMemories: workspace.getStoryMemories(latestNovel.id) }).signature !== signature) throw new Error('正文或审校依据已变化，未采用旧版本审校结果。')
+      if (!latestNovel || !latestChapter || latestChapter.status === 'locked' || latestChapter.content !== source || buildChapterReviewInput(latestNovel, latestChapter, reviewSources(latestNovel.id)).signature !== signature) throw new Error('正文或审校依据已变化，未采用旧版本审校结果。')
     }
     let coverage: StoredReviewCoverage | undefined
     const reviewText = await requestCoveredContentReview({ source, chapterIndex: currentChapter.chapterIndex, novelId: currentNovel.id, model, buildContext: input.buildContext, styleText: input.styleText, ensureCurrent, checkpoint: currentChapter.contentReviewCoverage?.checkpoint, checkpointKey: signature, signal, requestLifecycle,
@@ -289,7 +304,7 @@ function planBatch(targets: ReviewCenterRow[]) {
   const current = novel.value, model = reviewModel.value
   if (batchBusy.value || !current || !model || !targets.length) return
   const estimate = estimateReviewBatch(current, targets.map(row => ({ chapter: row.chapter, resumable: !!row.workflow.coverage })), model, config.getSkillPrompt('review', current.id),
-    { knowledge: knowledge.knowledgeBases, creationDraft: workspace.getCreationDraft(current.id), canonMutations: workspace.getCanonMutations(current.id), storyMemories: workspace.getStoryMemories(current.id) })
+    reviewSources(current.id))
   const saved = loadReviewBatch(current.id), used = saved && !saved.finished ? saved : undefined
   batchCalls.value = Math.max(used?.callLimit ?? 0, (used?.calls ?? 0) + withRetryMargin(estimate.calls))
   batchTokens.value = Math.max(used?.tokenLimit ?? 0, (used?.tokens ?? 0) + withRetryMargin(estimate.tokens))
@@ -355,6 +370,7 @@ onBeforeUnmount(() => batchController?.abort())
 .review-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .d-canon { background: var(--ink-2); box-shadow: 0 0 0 2px var(--zhu-soft); }
 .d-final { background: var(--qing); }
+.d-recheck { background: linear-gradient(135deg, var(--qing) 50%, var(--zi) 50%); }
 .d-ready { background: color-mix(in srgb, var(--qing) 30%, var(--paper)); box-shadow: inset 0 0 0 1.5px var(--qing); }
 .d-revision { background: var(--zhu-solid); }
 .d-stale { background: var(--zi); }
@@ -376,10 +392,12 @@ onBeforeUnmount(() => batchController?.abort())
 .h-ready { background: color-mix(in srgb, var(--qing) 22%, var(--paper)); color: var(--qing); border-color: var(--qing); }
 .h-stale { background: var(--zi-solid); }
 .h-final { background: var(--qing-solid); }
+.h-recheck { background: linear-gradient(to bottom, var(--qing-solid) 78%, var(--zi-solid) 78%); }
 .heat-cell.cur { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--zhu); }
 
 .stale-banner { display: flex; align-items: center; gap: 12px; margin: 18px 0; padding: 14px 16px; border: 1px solid var(--zi-soft); border-radius: var(--r-m); background: var(--zi-soft); }
 .stale-banner > svg { flex: none; width: 20px; height: 20px; color: var(--zi); }
+.stale-banner.recheck { border-color: var(--line); background: var(--paper); }.stale-banner.recheck > svg { color: var(--qing); }
 .stale-banner > div { flex: 1; min-width: 0; }
 .stale-banner p { margin: 3px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
 .batch-plan { display: grid; gap: var(--space-md); font-size: 13px; line-height: 1.7; }

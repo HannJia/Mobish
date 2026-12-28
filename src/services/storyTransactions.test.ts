@@ -134,6 +134,48 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     }
   })
 
+  it('全书替换一次写入，重新读取、导入备份和同步后保留正文、规划和历史', async () => {
+    const { findBookTextPlaces } = await import('./bookTextReplace')
+    const { createTestProjectBackup } = await import('@/test/projectBackupFixture')
+    const { parseProjectBackup } = await import('./projectBackup')
+    const { projectDocuments, parseCloudDocument } = await import('./cloudSyncModel')
+    const before = copy(await stored())
+    const places = findBookTextPlaces(novel, workspace.getCreationDraft(novel.id), '钥匙', '铜铃')
+    const first = novel.chapters[0]
+    const save = () => novels.replaceBookText(novel.id, {
+      chapters: [{ chapterId: first.id, expected: first.content, next: first.content.replace('钥匙', '铜铃') }],
+      places: places.map(row => ({ key: row.key, copies: row.copies.map(c => ({ key: c.key, expected: c.before, next: c.after })) })),
+    }, '全书替换前版本')
+    failWrite()
+    await expect(save()).rejects.toThrow('模拟磁盘事务失败')
+    expect(await stored()).toEqual(before)
+    expect(first.content).toContain('钥匙')
+    const writes = writeCount
+    await save()
+    expect(writeCount).toBe(writes + 1)
+    const saved = await stored()
+    expect(saved.novel!.chapters[0].content).toContain('铜铃')
+    expect(saved.novel!.chapters[0].versions![0].snapshot).toContain('钥匙')
+    expect(saved.novel!.chapterPlans![0].title).toBe('铜铃')
+    expect(saved.workspace.creationDraft!.chapterPlans[0]).toMatchObject({ title: '铜铃', approval: 'approved' })
+    expect(saved.workspace.creationDraft!.scenePlans[0].purpose).toBe('得到铜铃')
+    expect(saved.workspace.candidates).toEqual(before.workspace.candidates)
+    expect(saved.workspace.chapterReviews).toEqual(before.workspace.chapterReviews)
+    const backup = createTestProjectBackup([saved.novel!], [], [], [], [{ ...saved.workspace, novelId: novel.id,
+      chapterReviews: saved.workspace.chapterReviews!, aiRuns: saved.workspace.aiRuns! }])
+    const imported = parseProjectBackup(JSON.stringify(backup))
+    expect(imported).toEqual(backup)
+    const key = 'novel:' + novel.id
+    expect(parseCloudDocument(key, projectDocuments(imported).get(key)!)).toMatchObject({
+      novel: { chapters: imported.novels[0].chapters, chapterPlans: imported.novels[0].chapterPlans },
+      reconstructionWorkspace: { creationDraft: { chapterPlans: saved.workspace.creationDraft!.chapterPlans } },
+    })
+    if (!kernel) {
+      await (await import('./db/project')).replaceProjectInDb(imported)
+      expect(await stored()).toEqual(saved)
+    }
+  })
+
   it('writes only selected opening canon in one transaction and makes a concurrent retry a no-op', async () => {
     const { applyOpeningCanonSeed, buildOpeningCanonSeedPreview } = await import('./openingCanonSeed')
     const { parseVolumesFromText } = await import('./volumeParsing')
@@ -973,6 +1015,84 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     expect((await stored()).novel!.chapters[0].status).toBe('writing')
   })
 
+  async function manualReview(first: string, second?: string) {
+    const { createChapterSourceBinding } = await import('./derivedSources')
+    const { buildChapterReviewInput, buildChapterReviewSubmission } = await import('./chapterReviewInput')
+    const { requestChapterReviewWithCoverage } = await import('./chapterReviewCoverage')
+    const { saveChapterReviewSnapshot } = await import('./chapterReviewTransactions')
+    const { resolveStoryFinding, finalizeStoryChapter } = await import('./storyDecisions')
+    const { commitChapterCompletion } = await import('./chapterCompletionTransactions')
+    const { captureChapterAnalysisBaseline } = await import('./chapterAnalysisTransactions')
+    const aggregate = copy(await stored()) as import('./storyAggregate').StoryAggregate
+    const chapter = aggregate.novel.chapters[0]
+    aggregate.workspace.candidates = []
+    if (second) chapter.content += '雨'.repeat(2000)
+    chapter.summary = '林澈拿到钥匙。'
+    chapter.summarySource = createChapterSourceBinding(chapter, chapter.summary, 'author', now)
+    const source = buildChapterReviewInput(aggregate.novel, chapter, { creationDraft: aggregate.workspace.creationDraft })
+    let coverage!: StoredReviewCoverage
+    const report = await requestChapterReviewWithCoverage(chapter.content, async (part, kind) => {
+      if (kind === 'global') return '总体判断：可通过\n必改数量：0'
+      if (!second) return first
+      return (part.index ? second : first) + '\n## 本段事实摘要\n林澈离开城门。'
+    }, value => { coverage = { ...value, signature: source.signature } })
+    const submission = buildChapterReviewSubmission(source, report, coverage, [], [], now)
+    const { review } = saveChapterReviewSnapshot(aggregate, submission, now)
+    const input = { chapterId: chapter.id, content: chapter.content, reviewVersion: source.sourceVersionId,
+      analysisComplete: true, analysisBaseline: captureChapterAnalysisBaseline(aggregate.novel, chapter, aggregate.workspace.canonMutations) }
+    const complete = () => commitChapterCompletion(copy(aggregate), input, now, () => 'proposal')
+    const finalize = () => finalizeStoryChapter(copy(aggregate), chapter.id, input.reviewVersion, now)
+    const decide = (index: number, status: 'intentional' | 'deferred' | 'accepted') =>
+      resolveStoryFinding(aggregate, review.findings[index].id, status, now)
+    const blocked = () => { expect(complete).toThrow(); expect(finalize).toThrow() }
+    return { chapter, review, decide, complete, finalize, blocked }
+  }
+
+  const advice = '总体判断：⚠️建议修改\n必改数量：0\n## 必改问题\n无。\n## 建议修改\n1. 精简转场'
+  const required = '总体判断：必须修改\n必改数量：1\n## 必改问题\n1. [时间] 日期矛盾'
+  it.each([false, true])('只有建议时可以定稿，保留原始语义结论，分段=%s', async multi => {
+    const { review, complete, finalize, chapter, blocked } = await manualReview(advice, multi ? advice : undefined)
+    expect(review).toMatchObject({ adviceOnly: true, semanticChecksPassed: false, status: 'ready_to_finalize' })
+    expect(complete().pending).toBe(0)
+    expect(finalize().status).toBe('approved')
+    chapter.contentReviewSignature = ''
+    chapter.contentReviewCoverage = undefined
+    blocked()
+  })
+
+  it('分段必改逐条确认后两个入口都可定稿，正文变化后失效', async () => {
+    const { review, decide, blocked, complete, finalize, chapter } = await manualReview(required, required.replace('日期', '时辰'))
+    expect(chapter.contentReview).toContain('总体判断：必须修改\n必改数量：2')
+    expect(review.requiredFindingIds).toEqual(review.findings.map(row => row.id))
+    decide(0, 'intentional')
+    blocked()
+    decide(1, 'deferred')
+    blocked()
+    decide(1, 'intentional')
+    expect(review).toMatchObject({ status: 'ready_to_finalize', semanticChecksPassed: false })
+    expect(complete().pending).toBe(0)
+    expect(finalize().status).toBe('approved')
+    chapter.content += '改'
+    blocked()
+  })
+
+  it('已处理、自带检查失败、必改数量与条目对不上都不能定稿', async () => {
+    const handled = await manualReview(required)
+    handled.decide(0, 'accepted')
+    handled.blocked()
+    const local = await manualReview(required)
+    local.review.deterministicChecksPassed = false
+    local.decide(0, 'intentional')
+    local.blocked()
+    for (const report of [required.replace('数量：1', '数量：2'), required.replace('数量：1', '数量：0'),
+      required.replace('必改数量：1', ''), advice.replace('建议修改', '必须修改')]) {
+      const item = await manualReview(report)
+      expect(item.review.requiredFindingIds).toBeUndefined()
+      item.decide(0, 'intentional')
+      item.blocked()
+    }
+  })
+
   it.each(['body', 'context', 'coverage', 'finding', 'report'] as const)('refuses a completed review with changed or incomplete %s', async kind => {
     const input = await completedReviewSubmission()
     if (kind === 'body') novel.chapters[0].content += '作者的新句子。'
@@ -1036,7 +1156,7 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     expect(after.workspace.canonMutations).toEqual(before.workspace.canonMutations)
     expect(after.workspace.aiRuns?.find(row => row.id === run.id)?.chapterDrafts?.[0].status).toBe('accepted')
     expect(chapter.status).toBe('reviewed')
-    expect(after.novel!.chapters.find(row => row.id === later.id)).toMatchObject({ status: 'writing', contentReviewSignature: '' })
+    expect(after.novel!.chapters.find(row => row.id === later.id)).toMatchObject({ status: 'finalized', contentReviewSignature: '' })
     const impact = after.workspace.impactReports![after.workspace.impactReports!.length - 1]
     expect(impact).toMatchObject({ reviewPolicy: 'changed-inputs', changes: [{ target: { kind: 'chapter', id: chapter.id }, fields: ['content'] }] })
     expect(impact.reviewChapterIds).toContain(later.id)
@@ -1295,7 +1415,7 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     expect(writeCount).toBe(1)
   })
 
-  it('keeps completed source analysis after its own knowledge acceptance but requires a fresh review before finalizing', async () => {
+  it('采纳本章知情变化后，保存的审校仍可直接用于定稿', async () => {
     const { knowledgeCandidate } = await import('@/test/characterStateFixture')
     const { storyDecisionSourceVersion } = await import('./storyDecisions')
     const chapter = novel.chapters[0]
@@ -1311,11 +1431,11 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     // Prove this exercises a real context change, unlike the simple event fixture above.
     expect(currentVersion).not.toBe(oldVersion)
     expect(after.novel!.chapters[0].status).toBe('completed')
-    expect(after.novel!.chapters[0].contentReviewSignature).toBe('')
-    expect(after.novel!.chapters[0].contentReviewCoverage).toBeUndefined()
-    await expect(workspace.finalizeChapter(novel.id, chapter.id, currentVersion, now)).rejects.toThrow('有效')
+    expect(after.novel!.chapters[0].contentReviewCoverage?.signature).toBe(after.novel!.chapters[0].contentReviewSignature)
+    expect(after.workspace.chapterReviews![0]).toMatchObject({ sourceVersionId: currentVersion,
+      candidateChanges: expect.arrayContaining([expect.objectContaining({ id: proposal.id, status: 'accepted' })]) })
+    expect(after.workspace.impactReports![0].reviewChapterIds).not.toContain(chapter.id)
     await workspace.rejectStoryCandidate(novel.id, candidate.id, now)
-    await workspace.commitChapterReview(novel.id, await completedReviewSubmission())
     await workspace.finalizeChapter(novel.id, chapter.id, currentVersion, now)
     expect((await stored()).novel!.chapters[0].status).toBe('finalized')
     expect(workspace.getCanonMutations(novel.id)).toHaveLength(1)
@@ -1749,6 +1869,29 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     expect(draft.scenePlans[0].status).not.toBe('completed')
   })
 
+  it('已定稿的章改过以后可以再次定稿，影响记录的编号不重复', async () => {
+    const { finalizeStoryChapter, storyDecisionSourceVersion } = await import('./storyDecisions')
+    const aggregate = copy(await stored()) as import('./storyAggregate').StoryAggregate
+    aggregate.workspace.candidates[0].status = 'rejected'
+    const { novel: book, workspace: { creationDraft: draft } } = aggregate, chapter = book.chapters[0]
+    const finalize = (at: string) => {
+      const version = storyDecisionSourceVersion(aggregate, chapter.id, [])
+      Object.assign(aggregate.workspace.chapterReviews![0], { sourceVersionId: version, status: 'ready_to_finalize' })
+      finalizeStoryChapter(aggregate, chapter.id, version, at)
+    }
+    finalize('2026-12-27T01:00:00.000Z')
+    expect(draft!.chapterPlans[0].status).toBe('completed')
+    expect(aggregate.workspace.impactReports).toHaveLength(1)
+    chapter.status = 'completed'
+    finalize('2026-12-27T02:00:00.000Z')
+    expect(chapter.status).toBe('finalized')
+    expect(aggregate.workspace.impactReports).toHaveLength(1)
+    chapter.status = 'completed'
+    draft!.chapterPlans[0].status = 'planned'
+    finalize('2026-12-27T03:00:00.000Z')
+    expect(new Set(aggregate.workspace.impactReports!.map(report => report.id)).size).toBe(2)
+  })
+
   it('applies an allowed awaiting-review plan proposal after its scan is committed', async () => {
     const { captureStoryStateScanBaseline, normalizeStoryStateProposalDrafts } = await import('./storyPlanning')
     const chapter = novel.chapters[0]
@@ -2045,6 +2188,75 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     const saving = novels.saveNovelNow(novel.id)
     gate.release(); await Promise.all([restoring, saving])
     expect(chapter.content).toBe(content); expect((await stored()).novel!.chapters[0].content).toBe(content)
+  })
+
+  async function prepareFindingBatch(change?: 'handled' | 'other' | 'missing' | 'mismatch') {
+    const { buildAnalysisSourceVersionId } = await import('./reconstructionCandidates')
+    const { storyDecisionSourceVersion } = await import('./storyDecisions')
+    const chapter = novel.chapters[0]
+    const before = chapter.content + '\n雨停停了。'
+    await workspace.transactStory(novel.id, aggregate => {
+      const target = aggregate.novel.chapters[0]
+      target.content = before
+      target.wordCount = before.length
+      target.status = 'writing'
+      const finding = { chapterId: chapter.id, sourceVersionId: buildAnalysisSourceVersionId(before),
+        type: 'style' as const, severity: 'suggestion' as const, title: '用词', explanation: '',
+        evidence: [], blocksFinalization: false, status: 'open' as const }
+      aggregate.workspace.reviewFindings = [
+        { ...finding, id: 'a', quotedText: '拿到了' },
+        { ...finding, id: 'b', quotedText: '拿到', status: change === 'handled' ? 'accepted' : 'open' },
+        { ...finding, id: 'c', quotedText: '离开', chapterId: change === 'other' ? novel.chapters[1].id : chapter.id },
+        { ...finding, id: 'typo', quotedText: '停停', title: '错别字' },
+      ]
+      aggregate.workspace.chapterReviews![0].sourceVersionId = storyDecisionSourceVersion(aggregate, chapter.id, [])
+    })
+    const edits = [
+      { findingIds: ['a', 'b'], start: 2, end: 5, text: '得到' },
+      { findingIds: [change === 'missing' ? 'gone' : 'c'], start: 13, end: 15, text: '走出' },
+    ]
+    const proposed = before.replace('拿到了', '得到').replace('离开', '走出')
+    const revision = (await novels.proposeChapterRevision(novel.id, chapter.id, change === 'mismatch' ? proposed + '多余' : proposed, 'review'))!
+    writeCount = 0
+    return { chapter, before, proposed, revision, accept: () => novels.acceptChapterRevision(novel.id, chapter.id, revision.id, { edits }) }
+  }
+
+  it('一起修改只写一次，正文和多条批注一起提交，未动段落的错字仍可沿用', async () => {
+    const { buildAnalysisSourceVersionId } = await import('./reconstructionCandidates')
+    const { chapter, before, proposed, accept } = await prepareFindingBatch()
+    const count = chapter.versions!.length
+    expect(await accept()).toMatchObject({ status: 'accepted' })
+    expect(writeCount).toBe(1)
+    const saved = await stored()
+    expect(saved.novel!.chapters[0].content).toBe(proposed)
+    expect(saved.novel!.chapters[0].versions).toHaveLength(count + 1)
+    expect(JSON.parse(chapter.versions![count].snapshot).content).toBe(before)
+    for (const id of ['a', 'b', 'c']) {
+      expect(saved.workspace.reviewFindings.find(row => row.id === id)).toMatchObject({ status: 'accepted', authorNote: '作者采纳了此处修改。' })
+    }
+    expect(saved.workspace.reviewFindings.find(row => row.id === 'typo')).toMatchObject({ status: 'open',
+      startOffset: proposed.indexOf('停停'), sourceVersionId: buildAnalysisSourceVersionId(proposed), carriedReviewVersion: expect.any(String) })
+  })
+
+  it('一起修改写盘失败时正文、批注和修订都不提交', async () => {
+    const { getChapterRevision } = await import('./db/chapterRevisions')
+    const { chapter, before, revision, accept } = await prepareFindingBatch()
+    const prior = copy(await stored())
+    failWrite()
+    await expect(accept()).rejects.toThrow('模拟磁盘')
+    expect(chapter.content).toBe(before)
+    expect(copy(workspace.getReviewFindings(novel.id))).toEqual(prior.workspace.reviewFindings)
+    expect((await getChapterRevision(revision.id))?.status).toBe('pending')
+    expect(copy(await stored())).toEqual(prior)
+  })
+
+  it.each(['handled', 'other', 'missing', 'mismatch'] as const)('一起修改遇到失效批注或正文不符时拒绝写入（%s）', async change => {
+    const { chapter, before, accept } = await prepareFindingBatch(change)
+    const prior = copy(workspace.getReviewFindings(novel.id))
+    await expect(accept()).rejects.toThrow('批注或原句已变化，请重新核对。')
+    expect(writeCount).toBe(0)
+    expect(chapter.content).toBe(before)
+    expect(copy(workspace.getReviewFindings(novel.id))).toEqual(prior)
   })
 
   it('accepts revision text and its decision together, publishing neither on disk failure', async () => {

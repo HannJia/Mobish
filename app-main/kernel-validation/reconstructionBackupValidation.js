@@ -149,8 +149,10 @@ const finding = (value, path) => {
     })(value, path);
     range(value, path, 'startOffset', 'endOffset');
 };
+// 修改校验后运行 npm run prepare:kernel 同步主进程校验模块。
 const review = object({ id, chapterId: id, sourceVersionId: id, startedAt: date, completedAt: optional(date), deterministicChecksPassed: boolean,
-    semanticChecksPassed: optional(boolean), findings: list(finding), candidateChanges: list(candidate),
+    semanticChecksPassed: optional(boolean), adviceOnly: optional(boolean), requiredFindingIds: optional(list(id)),
+    findings: list(finding), candidateChanges: list(candidate),
     status: oneOf('running', 'needs_revision', 'ready_to_finalize', 'approved', 'failed'),
 });
 const knowledge = (value, path) => {

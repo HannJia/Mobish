@@ -49,6 +49,21 @@ describe('inspiration settings', () => {
     expect(result.settings.worldBuilding.worldType).toBe(worldType)
   })
 
+  it.each([[undefined, 12800], [1000, 400], [100000, 20000]] as const)('契约对话按上下文窗口 %s 截取大纲首尾，不拆开代理对', async (contextWindow, limit) => {
+    const { contract } = createEmptyCreationDraft({ id: 'book', now: '2026-11-26T00:00:00.000Z' })
+    const outline = '开篇' + '🚢'.repeat(15000) + '尾声'
+    const [system] = await prepareContractExploration({ ...model, contextWindow }, contract, { input: '', messages: [] },
+      [], new AbortController().signal, outline)
+    const excerpt = system.content.slice(system.content.indexOf('开篇'))
+    const [head, omitted, tail] = excerpt.split(/\n…（中间略去(\d+)字）…\n/)
+    expect(excerpt.length).toBeLessThanOrEqual(limit)
+    expect(head.length).toBeGreaterThan(limit * 0.65)
+    expect(tail.length).toBeGreaterThan(limit * 0.25)
+    expect(outline.startsWith(head) && outline.endsWith(tail)).toBe(true)
+    expect(Number(omitted)).toBe(outline.length - head.length - tail.length)
+    expect(excerpt).not.toMatch(/[\uD800-\uDFFF]/u)
+  })
+
   it('uses inherited knowledge in contract exploration with keyword fallback and skips retrieval for no mounts', async () => {
     const now = '2026-11-26T00:00:00.000Z'
     const draft = createEmptyCreationDraft({ id: 'book', now })
@@ -68,6 +83,10 @@ describe('inspiration settings', () => {
     const messages = await prepareContractExploration(model, draft.contract, exploration, ['mounted'], signal)
     expect(messages[0].content).toContain('每敲一次铜铃就必须还一盏灯。')
     expect(messages[0].content).not.toContain('黑色门牌')
+    const outline = '主角：守灯人'
+    const withOutline = await prepareContractExploration(model, draft.contract, exploration, ['mounted'], signal, outline)
+    expect(withOutline[0].content).toContain('每敲一次铜铃就必须还一盏灯。')
+    expect(withOutline[0].content).toContain(outline)
     expect(messages.slice(1)).toEqual(empty.slice(1))
     expect(callAI).not.toHaveBeenCalled()
   })

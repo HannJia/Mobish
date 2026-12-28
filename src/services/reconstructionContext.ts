@@ -12,6 +12,7 @@ export interface ReconstructionContextOptions {
   authorInstruction?: string
   tokenBudget?: number
   creationDraft?: CreationDraft
+  review?: boolean
   canonMutations?: CanonMutationRecord[]
 }
 
@@ -79,7 +80,7 @@ export function buildReconstructionContextPack(
     '没有正文证据或作者确认的推断只能作为候选，不能当作既定事实。',
   ].filter(Boolean)
   const currentPlan = [
-    formatApprovedPlanning(options.creationDraft, chapterIndex, novel),
+    formatApprovedPlanning(options.creationDraft, chapterIndex, novel, options.review || options.targetType === 'review'),
     currentVolume ? '当前卷：' + currentVolume.title + '；目标：' + (currentVolume.summary || '未填写') + '；转折：' + (currentVolume.keyTurningPoints || '未填写') : '',
     ...(!options.creationDraft ? currentPlans.map(plan => '章节计划：' + plan.title + '；目标：' + plan.objective + '；' + (plan.summary || '')) : []),
     ...planned.map(arc => '剧情线：' + arc.title + '（' + arc.status + '）' + (arc.description ? '；' + arc.description : '') + '；' + formatArcDesign(arc)
