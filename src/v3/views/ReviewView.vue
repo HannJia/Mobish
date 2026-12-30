@@ -246,12 +246,14 @@ const lockedStale = computed(() => staleRows.value.length - staleTargets.value.l
 const allTargets = computed(() => rows.value.filter(row => row.chapter.content.trim() && !row.workflow.locked && (row.status === 'needs_review' || row.status === 'reviewing' || row.reviewStale)))
 const staleChapterText = computed(() => chapterNumbers(staleRows.value.map(row => row.chapter)))
 const staleReasons = computed(() => {
-  const counts = new Map<string, number>()
+  const groups = new Map<string, { chapterIndex: number }[]>()
   for (const row of staleRows.value) {
     const reason = row.invalidationReason || '审校已不再对应当前内容'
-    counts.set(reason, (counts.get(reason) || 0) + 1)
+    groups.set(reason, [...(groups.get(reason) || []), row.chapter])
   }
-  return [...counts].map(([reason, count]) => `${reason} ${count} 章`).join(' · ')
+  // 只有一种原因时，前半句已经写了是哪几章。
+  if (groups.size === 1) return [...groups.keys()][0]
+  return [...groups].map(([reason, chapters]) => `${chapterNumbers(chapters)}：${reason}`).join('；')
 })
 function reviewLabel(chapterId: string) { return taskStatus[chapterId] === 'running' ? '审校中' : taskStatus[chapterId] === 'error' ? '重试' : '审校' }
 

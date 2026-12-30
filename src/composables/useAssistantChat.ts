@@ -10,6 +10,7 @@ import { chatWithOptionalSearch } from '@/services/chatSearch'
 import { useMessage } from '@/v3/feedback'
 import { buildChatKnowledgeContext, buildSoftwareAssistantContext } from '@/services/softwareAssistantContext'
 import { buildChatManuscriptContext } from '@/services/chatManuscriptContext'
+import { buildChatDataPanelContext } from '@/services/chatDataPanelContext'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { Novel } from '@/types/novel'
 import { buildChapterGuidance } from '@/services/context'
@@ -22,6 +23,8 @@ function chatContext(book: Novel, webSearch: boolean, query: string, chapterId: 
   // 没有当前章时就没有后文，摘要、回顾和原文都取全书。
   const earlierChapters = chapter ? book.chapters.filter(item => item.chapterIndex < chapter.chapterIndex) : book.chapters
   const manuscript = buildChatManuscriptContext(earlierChapters, query)
+  const dataPanel = buildChatDataPanelContext(book, chapter ? chapter.chapterIndex + 1 : undefined, query)
+  const detail = dataPanel ? '等级、物品、数量这类问题先看数据面板。作者问到的剧情细节' : '作者问到的细节'
   const chapterContent = chapter ? draftContent?.() ?? chapter.content : ''
   const chapterSnapshot = chapterContent.length > 6000
     ? `${chapterContent.slice(0, 4000)}\n（中段省略）\n${chapterContent.slice(-2000)}`
@@ -45,10 +48,11 @@ function chatContext(book: Novel, webSearch: boolean, query: string, chapterId: 
     `【总纲摘要】\n${book.outline.slice(0, 2500)}`,
     `【主要角色】\n${book.characters.slice(0, 20).map(item => [`${item.name}：${isCharacterFieldVisible(book.settings, 'identity') ? item.identity + '；' : ''}${item.status}`,
       ...customFieldLines(book.settings, item)].join('；')).join('\n')}`,
+    dataPanel,
     `【最近章节摘要】\n${earlierChapters.filter(getCurrentChapterSummary).sort((a, b) => a.chapterIndex - b.chapterIndex).slice(-5).map(item => `第${item.chapterIndex + 1}章：${getCurrentChapterSummary(item).slice(0, 500)}`).join('\n')}`,
     manuscript
-      ? '前面各章这里只有摘要、回顾和下面按问题找到的几段原文，不是全部正文。作者问到的细节先看原文，以原文为准，并说明在第几章。都找不到时，说「我手头的资料里没有」，建议在写作页用「查找」搜正文，不要说正文没写过。'
-      : '前面各章这里只有摘要和回顾，没有原文。作者问到的细节在里面找不到时，说「我手头的摘要里没有」，建议在写作页用「查找」搜正文，不要说正文没写过。',
+      ? `前面各章这里只有摘要、回顾和下面按问题找到的几段原文，不是全部正文。${detail}先看原文，以原文为准，并说明在第几章。都找不到时，说「我手头的资料里没有」，建议在写作页用「查找」搜正文，不要说正文没写过。`
+      : `前面各章这里只有摘要和回顾，没有原文。${detail}在里面找不到时，说「我手头的摘要里没有」，建议在写作页用「查找」搜正文，不要说正文没写过。`,
     manuscript,
     formatStoryMemoryContext(book, useReconstructionWorkspaceStore().getStoryMemories(book.id), chapter?.chapterIndex ?? Number.MAX_SAFE_INTEGER, 2500),
     guidance ? `【章纲：本章细纲与接下来的规划，作者已确认，回答本章怎么写时以此为准；「本章不得揭露」的内容不要建议在本章写出】\n${guidance}` : '',

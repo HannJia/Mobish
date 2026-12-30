@@ -566,6 +566,58 @@ describe.each(['sql', 'kernel'] as const)('atomic story decisions (%s)', backend
     expect(buildReviewContextVersion(saved.novel!, saved.novel!.chapters[0], [], saved.workspace.creationDraft)).toBe(priorVersion)
   })
 
+  it('保存社会结构只清除失效的审校，保留已完成、已定稿和写作中的状态', async () => {
+    const { readWorldSettings } = await import('./worldSettings')
+    const { buildChapterReviewSignature, buildReviewContextVersion } = await import('./reconstructionReviewVersion')
+    const draft = workspace.getCreationDraft(novel.id)!
+    const { form } = readWorldSettings(novel, draft)
+    expect(await novels.saveWorldSettings(novel.id, form, form)).toBe(false)
+    expect(writeCount).toBe(0)
+
+    const [first, second, third] = novel.chapters
+    second.status = 'finalized'
+    Object.assign(third, { status: 'writing', content: '', wordCount: 0 })
+    for (const chapter of [first, second]) {
+      const signature = buildChapterReviewSignature(chapter.content, buildReviewContextVersion(novel, chapter, [], draft))
+      chapter.contentReviewSignature = signature
+      chapter.contentReviewCoverage = { signature, status: 'complete', globalStatus: 'not-needed', totalChunks: 1,
+        completedChunks: 1, coveredCharacters: chapter.content.length, totalCharacters: chapter.content.length }
+    }
+    expect(await novels.saveWorldSettings(novel.id, { ...form, socialStructure: '船帮自治' }, form)).toBe(true)
+    expect(writeCount).toBe(1)
+    const saved = await stored()
+    expect(saved.novel!.settings.worldBuilding.socialStructure).toBe('船帮自治')
+    expect(saved.novel!.chapters.map(chapter => chapter.status)).toEqual(['completed', 'finalized', 'writing'])
+    for (const chapter of saved.novel!.chapters.slice(0, 2)) {
+      expect(chapter.contentReviewSignature).toBe('')
+      expect(chapter.contentReviewCoverage).toBeUndefined()
+    }
+    expect(saved.workspace.impactReports).toMatchObject([{ reviewPolicy: 'changed-inputs', reviewChapterIds: [first.id, second.id] }])
+  })
+
+  it('重开作品、恢复备份和云同步都保留两处规则和契约旧版', async () => {
+    const { readWorldSettings } = await import('./worldSettings')
+    const { createTestProjectBackup } = await import('@/test/projectBackupFixture')
+    const { parseProjectBackup } = await import('./projectBackup')
+    const { projectDocuments, parseCloudDocument } = await import('./cloudSyncModel')
+    const { form } = readWorldSettings(novel, workspace.getCreationDraft(novel.id))
+    await novels.saveWorldSettings(novel.id, { ...form, worldRules: '雨天封港', forbiddenTopics: '真实地名' }, form)
+    const saved = await stored()
+    const contract = saved.workspace.creationDraft!.contract
+    expect(contract.cardHistory).toHaveLength(1)
+    expect(saved.novel!.settings.worldBuilding.specialRules).toBe('雨天封港')
+    expect(contract.worldRules).toEqual(['雨天封港'])
+    const backup = createTestProjectBackup([saved.novel!], [], [], [], [{ ...saved.workspace, novelId: novel.id,
+      chapterReviews: saved.workspace.chapterReviews!, aiRuns: saved.workspace.aiRuns! }])
+    const restored = parseProjectBackup(JSON.stringify(backup))
+    expect(restored).toEqual(backup)
+    const key = 'novel:' + novel.id
+    expect(parseCloudDocument(key, projectDocuments(restored).get(key)!)).toMatchObject({
+      novel: { settings: saved.novel!.settings },
+      reconstructionWorkspace: { creationDraft: { contract: { worldRules: ['雨天封港'], forbiddenTopics: ['真实地名'], cardHistory: contract.cardHistory } } },
+    })
+  })
+
   it('rolls back a confirmed contract and its title and review invalidation together', async () => {
     const original = copy(await stored()), draft = workspace.getCreationDraft(novel.id)!
     const edit = { action: 'contract' as const, confirm: true, contract: { ...copy(draft.contract),

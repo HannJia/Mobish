@@ -41,7 +41,7 @@ describe('explicit chapter review inputs', () => {
     expect(review.semanticChecksPassed).toBe(true)
     expect(review.findings.filter(row => row.blocksFinalization)).toEqual([])
     expect(review.status).toBe('ready_to_finalize')
-  })
+  }, 30_000) // 构造 200 章样例并回放 V5 审稿报告，并行时约 2.2 秒，机器繁忙时接近 5 秒限时。
 
   it('ignores a setting outside every actual prompt budget', () => {
     const { novel, chapter } = fixture()

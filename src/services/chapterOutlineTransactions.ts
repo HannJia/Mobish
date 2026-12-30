@@ -1,5 +1,8 @@
 import type { ChapterOutline, ChapterPlan, Novel } from '@/types/novel'
 import type { ChapterOutlineCandidate, OutlineOpeningCheck } from '@/types/reconstruction'
+import type { StoryImpactChange } from '@/types/storyImpact'
+import { captureStoryImpact } from './storyImpactAnalysis'
+import { appendStoryImpactReport } from './storyImpactTransactions'
 import type { StoryAggregate } from './storyAggregate'
 import type { ChapterPlanDraft } from './storyPlanning'
 import { buildAnalysisSourceVersionId } from './reconstructionCandidates'
@@ -39,7 +42,7 @@ function addOpeningChecks(aggregate: StoryAggregate, checks: Array<OutlineOpenin
 }
 
 function commitChapterOutline(novel: Novel, input: ChapterOutlineInput, source: ChapterPlan['source'], now: string,
-  id: () => string): { plan: ChapterPlan; check?: OutlineOpeningCheck } {
+  id: () => string): { plan: ChapterPlan; check?: OutlineOpeningCheck; change?: StoryImpactChange } {
   const plans = novel.chapterPlans || []
   const previous = input.planId ? plans.find(plan => plan.id === input.planId) : undefined
   if (input.planId && (!previous
@@ -77,12 +80,16 @@ function commitChapterOutline(novel: Novel, input: ChapterOutlineInput, source: 
   }
   novel.chapterPlans = plans
   novel.updatedAt = now
-  return { plan, check: openingCheck(novel, plan, input.chapterNumber, previous?.outline?.endingState, now) }
+  const change: StoryImpactChange = { target: { kind: 'plan', id: plan.id, label: plan.title },
+    action: previous ? 'update' : 'create', fields: previous ? ['outline'] : ['$exists'] }
+  return { plan, change, check: openingCheck(novel, plan, input.chapterNumber, previous?.outline?.endingState, now) }
 }
 
 export function saveChapterOutline(aggregate: StoryAggregate, input: ChapterOutlineInput, now: string,
   id: () => string): ChapterPlan {
-  const { plan, check } = commitChapterOutline(aggregate.novel, input, 'user', now, id)
+  const before = captureStoryImpact(aggregate.novel, aggregate.workspace)
+  const { plan, check, change } = commitChapterOutline(aggregate.novel, input, 'user', now, id)
+  if (change) appendStoryImpactReport(aggregate, before, [change], [], now, id, undefined, 'changed-inputs')
   addOpeningChecks(aggregate, [check])
   return plan
 }
@@ -125,7 +132,10 @@ export function adoptChapterOutlineCandidates(aggregate: StoryAggregate, ids: st
     }
     committed.push(commitChapterOutline(novel, candidate, 'ai', now, () => candidate.id))
   }
+  const before = captureStoryImpact(aggregate.novel, aggregate.workspace)
   Object.assign(aggregate.novel, novel)
+  const changes = committed.flatMap(item => item.change ? [item.change] : [])
+  if (changes.length) appendStoryImpactReport(aggregate, before, changes, [], now, () => 'outline:' + candidates[0].id, undefined, 'changed-inputs')
   addOpeningChecks(aggregate, committed.map(item => item.check))
   for (const candidate of candidates) {
     candidate.status = 'adopted'

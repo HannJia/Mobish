@@ -79,6 +79,7 @@ describe('V3 review center', () => {
     const banner = wrapper.get('.stale-banner')
     expect(banner.text()).toContain('1 章审校已失效')
     expect(banner.text()).toContain('第 2 章')
+    expect(banner.text()).toContain('（正文在审校后被修改过）')
     expect(banner.get('button').text()).toBe('批量重审 1 章')
     expect(wrapper.findAll('.heat-cell').map(cell => cell.classes().find(name => name.startsWith('h-')))).toEqual(['h-drafting', 'h-stale'])
     expect(wrapper.findAll('.review-pill').map(pill => pill.text().replace(/\s+/g, ' '))).toEqual(['入典 0', '审校失效 1', '待审校 1'])
@@ -87,6 +88,18 @@ describe('V3 review center', () => {
     expect(wrapper.findAll('.qtable tbody tr').map(item => item.text())).toEqual([
       expect.stringContaining('本章尚未审校'), expect.stringContaining('审校已失效，需要重新审校'),
     ])
+    wrapper.unmount()
+  })
+
+  it('几章失效原因不同时，写明各是哪几章', async () => {
+    const { novels, novel } = seedNovel()
+    for (const [index, title] of ['第一章', '第二章', '第三章'].entries()) {
+      novels.addChapter(novel.id, { title, content: '审校过但已失效的正文' + index })
+      novels.updateChapter(novel.id, novel.chapters[index].id, { contentReviewSignature: 'signature-of-an-older-version',
+        ...(index === 1 ? { contentReviewCoverage: { signature: 'signature-of-an-older-version', totalChunks: 2, completedChunks: 1, coveredCharacters: 1, totalCharacters: 2, globalStatus: 'pending' as const, status: 'failed' as const } } : {}) })
+    }
+    const wrapper = await mountView()
+    expect(wrapper.get('.stale-banner').text()).toContain('（第 1、3 章：正文在审校后被修改过；第 2 章：上次分段审校未完成）')
     wrapper.unmount()
   })
 

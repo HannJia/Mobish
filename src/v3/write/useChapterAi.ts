@@ -14,9 +14,10 @@ import type { FindingTextEdit } from '@/services/findingEdits'
 import { buildSelectionRevision, captureSelectionSnapshot, type SelectionRevisionMode } from '@/services/selectionRevision'
 import { cleanInvisibleChars } from '@/services/invisibleChars'
 import { tidyBlankLines, tidyGeneratedFragment } from '@/services/proseBlankLines'
-import { buildWritingContext, buildChapterFactCard, augmentWritingContextWithVectorMemory } from '@/services/context'
+import { buildWritingContext, buildChapterFactCard, augmentWritingContextWithVectorMemory, type WritingContext } from '@/services/context'
 import { buildChapterReviewInput, buildChapterReviewSubmission } from '@/services/chapterReviewInput'
 import { requestCoveredContentReview } from '@/services/chapterReview'
+import { FINISHED_STATUSES } from '@/services/chapterReviewInvalidationRequests'
 import { chapterNumbers } from './chapterNumber'
 import { chapterReviewRunKey, chapterReviewRuns, type ChapterReviewRun } from './chapterReviewRuns'
 import { chapterCompletionRuns, startChapterCompletion, stopChapterCompletion, type ChapterCompletionRun, type ChapterCompletionStep } from './chapterCompletionRuns'
@@ -180,6 +181,11 @@ export function useChapterAi(options: ChapterAiOptions) {
     }
   }
 
+  // 写作台只发送事实卡，自动写作则已在总纲里带上世界设定。
+  function deskFactCard(novel: Novel, chapter: Chapter, context: WritingContext) {
+    return [context.worldSettings, buildChapterFactCard(novel, chapter, context)].filter(Boolean).join('\n\n')
+  }
+
   async function replacementContext(novel: Novel, chapter: Chapter, model: ModelConfig, content: string, start: number, end: number) {
     const source = { ...chapter, content }
     let context = buildWritingContext(novel, source, model.contextWindow,
@@ -188,7 +194,7 @@ export function useChapterAi(options: ChapterAiOptions) {
       config.embedding, () => workspace.getStoryMemories(novel.id), () => workspace.getCanonMutations(novel.id))
     return {
       styleRules: useStyleLearningStore().personalStyleFor(novel, content.slice(Math.max(0, start - 1200), end + 1200)),
-      factCard: buildChapterFactCard(novel, source, context),
+      factCard: deskFactCard(novel, source, context),
       guidance: context.chapterGuidance,
     }
   }
@@ -495,7 +501,7 @@ export function useChapterAi(options: ChapterAiOptions) {
     let message = `结尾检查没有通过：${reason.replace(/[。.!！?？]+$/, '')}。`
     if (current.novel.writingMode === 'ai') {
       const continuation = await ending.generateEndingContinuation(model, content, check,
-        writingContext.chapterGuidance, '', buildChapterFactCard(current.novel, current.chapter, writingContext),
+        writingContext.chapterGuidance, '', deskFactCard(current.novel, current.chapter, writingContext),
         signal, undefined, useStyleLearningStore().personalStyleFor(current.novel, content.slice(-1200)))
       ensureCurrent()
       const cleaned = cleanInvisibleChars(continuation)
@@ -759,12 +765,13 @@ export function useChapterAi(options: ChapterAiOptions) {
     const { novel } = requireChapter()
     const expected = await prepareDecision(candidate, version)
     const chapters = () => novels.getNovel(novel.id)?.chapters || []
-    const before = new Set(chapters().filter(row => row.contentReviewSignature).map(row => row.id))
+    const before = new Map(chapters().filter(row => row.contentReviewSignature).map(row => [row.id, row.status]))
     await workspace.acceptStoryCandidate(novel.id, candidate.id, new Date().toISOString(), editedValue,
       { ...expected, authorNote, characterMemoryDecision })
     const outdated = chapters().filter(row => before.has(row.id) && !row.contentReviewSignature)
     const finalized = outdated.filter(row => row.status === 'finalized')
-    const required = outdated.filter(row => row.status !== 'finalized')
+    const required = outdated.filter(row => row.status !== 'finalized'
+      && !(row.status === 'writing' && FINISHED_STATUSES.includes(before.get(row.id)!)))
     statusText.value = '故事变化候选已采纳入典。'
       + (finalized.length ? `${chapterNumbers(finalized)}用到了它，定稿不变，可以重审。` : '')
       + (required.length ? `${chapterNumbers(required)}用到了它，需要重新审校。` : '')

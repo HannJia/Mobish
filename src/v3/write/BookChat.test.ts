@@ -158,6 +158,11 @@ describe('chat window background behavior', () => {
     expect(labels).toEqual(['范围：已确认设定 + 本章草稿', '范围：第1章摘要和相关原文 + 本章草稿', '范围：第1–2章摘要和相关原文 + 本章草稿'])
     expect(scope().attributes('title')).toContain('从第1–2章正文里找到的几段原文')
     expect(scope().attributes('title')).toContain('后面各章的正文不会带进来')
+    expect(scope().attributes('title')).not.toContain('数据面板')
+    const at = book.createdAt
+    store.getNovel(book.id)!.dataPanels.push({ id: 'bag', name: '背包', category: '资源', fields: [], relatedKeywords: [], createdAt: at, updatedAt: at })
+    await wrapper.vm.$nextTick()
+    expect(scope().attributes('title')).toContain('数据面板里确认过的数值')
     wrapper.unmount()
   })
 })

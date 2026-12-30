@@ -8,15 +8,20 @@ import { applyStoryArcEdit, type StoryArcEdit } from './storyArcEditing'
 import { captureStoryImpact, buildStoryImpactReport } from './storyImpactAnalysis'
 import { appendPlanningVersion, createPlanningSnapshot } from './planningVersions'
 import { invalidateSceneApprovals, syncCreationDraftPlanning } from './reconstructionCreation'
-import { registerChapterReviewInvalidation } from './chapterReviewInvalidationRequests'
+import { registerChapterReviewInvalidation, retainChapterStatus } from './chapterReviewInvalidationRequests'
+import { contractCardConfirmed, contractCardSignature, recordContractCardChanges } from './storyContract'
+import { readWorldSettings, type WorldSettingsForm } from './worldSettings'
 import { projectStoryTimeTimeline, projectStoryTimeOrigin } from './storyTime'
 import { remapStagesForVolumes } from './volumeStages'
 import { characterFieldSettings } from './characterFields'
 import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
 const key = (kind: StoryImpactRef['kind'], id: string) => JSON.stringify([kind, id])
+// 这些资料不记设定修订，但会进入审校。人物表单只改头像时也会提交原值。
+const reviewFields = ['gender', 'customFields', 'truth']
 const fieldsFor = (edit: EntityDefinitionEdit): string[] => edit.action !== 'update' ? ['$exists']
-  : Object.keys(edit.updates).filter(field => (edit.kind === 'character' ? CHARACTER_CANON_FIELDS : EVENT_CANON_FIELDS).some(item => item === field))
+  : Object.keys(edit.updates).filter(field => reviewFields.includes(field)
+    || (edit.kind === 'character' ? CHARACTER_CANON_FIELDS : EVENT_CANON_FIELDS).some(item => item === field))
 
 export type StoryContextField = 'title' | 'outline' | 'synopsis' | 'volumes' | 'writingStyle' | 'settings' | 'chapterLengthPolicy' | 'storyClock'
 export interface StoryContextEdit {
@@ -117,6 +122,58 @@ export function editCharacterFieldsWithImpact(aggregate: StoryAggregate, fields:
   return true
 }
 
+export function editWorldSettings(aggregate: StoryAggregate, form: WorldSettingsForm, expected: WorldSettingsForm,
+  now: string, id: () => string): boolean {
+  const { novel, workspace } = aggregate
+  const draft = workspace.creationDraft
+  const { form: current } = readWorldSettings(novel, draft)
+  const fields = Object.keys(current) as (keyof WorldSettingsForm)[]
+  if (fields.some(field => current[field] !== expected[field])) {
+    throw new Error('这些设定在别处改过，这次没有保存。请核对后再保存。')
+  }
+
+  const changed = (field: Exclude<keyof WorldSettingsForm, 'worldRules' | 'forbiddenTopics'>) =>
+    form[field] !== current[field] && form[field].trim() !== current[field]
+  const background = (['worldType', 'worldScale', 'socialStructure', 'techLevel'] as const).filter(changed)
+  const power = (['systemName', 'levelHierarchy', 'combatStyleDesc', 'auxiliarySystems'] as const).filter(changed)
+  const factions = changed('factionConflicts'), other = changed('otherSettings')
+  const changedLines = (field: 'worldRules' | 'forbiddenTopics') => {
+    if (form[field] === current[field]) return
+    const lines = form[field]!.split('\n').map(line => line.trim()).filter(Boolean)
+    if (lines.join('\n') !== current[field]) return lines
+  }
+  const worldRules = changedLines('worldRules')
+  const forbiddenTopics = draft && changedLines('forbiddenTopics')
+  if (!background.length && !power.length && !factions && !other && !worldRules && !forbiddenTopics) return false
+
+  const before = captureStoryImpact(novel, workspace)
+  const { settings } = novel
+  for (const field of background) settings.worldBuilding[field] = form[field].trim()
+  for (const field of power) settings.powerSystem[field] = form[field].trim()
+  if (factions) settings.coreConflict.factionConflicts = form.factionConflicts.trim()
+  if (other) settings.otherSettings = form.otherSettings.trim()
+  // 只有改规则时才覆盖建书原文，保留还没加入契约的条目。
+  if (worldRules) settings.worldBuilding.specialRules = worldRules.join('\n')
+  if (draft && (worldRules || forbiddenTopics)) {
+    const previous = draft.contract
+    const next = { ...previous, updatedAt: now }
+    if (worldRules) next.worldRules = worldRules
+    if (forbiddenTopics) next.forbiddenTopics = forbiddenTopics
+    const contract = recordContractCardChanges(previous, next, now)
+    if (contractCardConfirmed(previous, 'rules')) {
+      contract.cardConfirmations = previous.cardConfirmations!.map(card => card.cardId === 'rules'
+        ? { ...card, signature: contractCardSignature(contract, 'rules'), confirmedAt: now } : card)
+    }
+    draft.contract = contract
+    draft.updatedAt = now
+  }
+  novel.updatedAt = now
+  for (const chapter of novel.chapters) retainChapterStatus(novel, chapter)
+  const target = before.refs.get(key('novel', novel.id))!
+  appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields: ['settings'] }], [], now, id, undefined, 'changed-inputs')
+  return true
+}
+
 export function editVolumeWithImpact(aggregate: StoryAggregate, volumeId: string, expectedVolume: string | undefined,
   updates: Partial<Novel['volumes'][number]>, now: string, id: () => string) {
   const current = aggregate.novel.volumes.find(volume => volume.id === volumeId)
@@ -213,7 +270,8 @@ export function editDefinitionsWithImpact(aggregate: StoryAggregate, edits: Enti
     const old = edit.action === 'create' ? undefined : (edit.kind === 'character' ? novel.characters : novel.eventLog).find(item => item.id === edit.entityId)
     const oldLabel = old && ('name' in old ? old.name : old.title)
     const result = applyEntityDefinitionEdit(novel, edit, now, id)
-    const fields = fieldsFor(edit)
+    const fields = fieldsFor(edit).filter(field => !reviewFields.includes(field)
+      || JSON.stringify(Reflect.get(old!, field)) !== JSON.stringify(Reflect.get(result.entity!, field)))
     if (fields.length) {
       const entity = result.entity || old!
       changes.push({ target: { kind: edit.kind, id: entity.id, label: result.entity ? ('name' in entity ? entity.name : entity.title) : oldLabel! }, action: edit.action, fields })

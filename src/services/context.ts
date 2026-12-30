@@ -27,6 +27,7 @@ import { formatCharacterStateContext } from './reconstructionCharacterState'
 import { getRelationshipProjection } from './relationshipProjection'
 import { customFieldLines, isCharacterFieldVisible } from './characterFields'
 import { foreshadowTruthNote, formatSecretSettingsContext } from './storySecrets'
+import { formatWorldSettings } from './worldSettings'
 
 
 export interface WritingContext {
@@ -36,6 +37,7 @@ export interface WritingContext {
   chapterGuidance: string
   semanticEvidence: string
   structuredState?: string
+  worldSettings?: string
 }
 
 export interface ReviewContext {
@@ -150,13 +152,14 @@ function formatCharacter(c: Character, relationships: ReturnType<typeof getRelat
   return entry
 }
 
-function formatDataPanelItem(item: Novel['dataPanels'][number], panels: Novel['dataPanels']): string {
-  const fields = item.fields
+export function formatDataPanelItem(item: Novel['dataPanels'][number], panels: Novel['dataPanels'],
+  selectFields?: (fields: string[]) => string[]): string {
+  const entries = item.fields
     .map(field => {
       const type = field.type && field.type !== 'text' ? `（${field.type}${field.formula ? `:${field.formula}` : ''}）` : ''
       return `${field.name}${type}=${field.value}${field.unit ? field.unit : ''}`
     })
-    .join('；')
+  const fields = (selectFields ? selectFields(entries) : entries).join('；')
   const owner = ['装备', '道具'].includes(item.category) ? `，${equipmentSnapshot(item, panels)}` : ''
   const effective = formatEquipmentTotals(panels, item.id)
   const keywords = item.relatedKeywords.length > 0 ? `，关键词：${item.relatedKeywords.join('、')}` : ''
@@ -441,8 +444,11 @@ export function buildWritingContext(
 
   const secretSettings = formatSecretSettingsContext(novel, chapterIdx + 1)
   const secretContext = secretSettings ? '\n\n' + secretSettings : ''
+  const worldSettings = rawTitle ? '' : formatWorldSettings(novel, Math.min(1500, Math.max(800, Math.floor(maxContext * 0.1))))
+  const worldContext = worldSettings ? '\n\n' + worldSettings : ''
   const result = {
-    outlineContext: limitText('\n\n【V3 结构化故事状态】\n' + structuredState + storyClockContext + secretContext + outlineContext + volumeContext + storyArcContext + timelineContext + characterContext + globalPlanContext + knowledgeContext + (semanticEvidence ? '\n\n【语义记忆召回】\n' + semanticEvidence : ''), maxContext),
+    outlineContext: limitText('\n\n【V3 结构化故事状态】\n' + structuredState + worldContext + storyClockContext + secretContext + outlineContext + volumeContext + storyArcContext + timelineContext + characterContext + globalPlanContext + knowledgeContext + (semanticEvidence ? '\n\n【语义记忆召回】\n' + semanticEvidence : ''), maxContext + worldContext.length),
+    ...(worldSettings && { worldSettings }),
     previousSummary,
     lastParagraph,
     chapterGuidance,

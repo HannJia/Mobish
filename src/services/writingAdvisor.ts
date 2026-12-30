@@ -146,7 +146,10 @@ export function buildWritingAdvicePrompt(
   currentContent = chapter.content,
   suggestionCount?: number,
 ): ChatMessage[] {
-  const contextText = context.outlineContext.slice(0, 7000)
+  // 结构化状态很长时也要带完世界设定，并给原有资料留足篇幅。
+  const world = context.worldSettings ? '\n\n' + context.worldSettings : ''
+  const excerpt = context.outlineContext.slice(0, 7000 + world.length)
+  const contextText = excerpt.includes(world) ? excerpt : excerpt.slice(0, 7000) + world
   // 作者已批准的禁揭信息与后续场景不能被任意截掉，否则建议会遗漏关键约束。
   const planText = context.chapterGuidance
   const summaryText = context.previousSummary.slice(-2200)

@@ -251,7 +251,7 @@ describe('main-process project kernel on real files', () => {
       const next = await cold.commitDelta({ ...delta, baseRevision: revision })
       expect(next.revision.slice(0, 16)).toBe('0000000000000301')
     } finally { vi.useRealTimers() }
-  }, 60_000)
+  }, 120_000) // 真实写盘 300 次存档，单跑约 4.8 秒，并行且机器繁忙时可能超过 60 秒。
 
   it('rejects a damaged or missing commit pack and checks the pack before deleting duplicates', async () => {
     const backup = fixture(), kernel = await open()

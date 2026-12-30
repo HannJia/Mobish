@@ -18,7 +18,7 @@ import { captureReplacementBodies, registerChapterReviewInvalidation, retainChap
 import { projectChapterReview } from './chapterReviewProjection'
 import { createCreationDraftFromNovel } from './reconstructionCreation'
 import type { Chapter } from '@/types/novel'
-import { deriveChapterWorkflow, finalizedRecheckReason } from '@/v3/selectors/chapterWorkflow'
+import { deriveChapterWorkflow, finalizedRecheckReason, reopenedChapter } from '@/v3/selectors/chapterWorkflow'
 import { acceptStoryChange, storyDecisionSourceVersion } from './storyDecisions'
 import { buildAnalysisSourceVersionId, buildChapterAnalysisCandidates } from './reconstructionCandidates'
 import { chapterReviewId, latestChapterReview } from './reconstructionReview'
@@ -670,6 +670,107 @@ describe('前章改动后的定稿', () => {
     return { novel, store, workspace, first, second, third, inspect, summarize }
   }
 
+  function completedBook() {
+    const { novel, store } = characterStateFixture()
+    const workspace = useReconstructionWorkspaceStore()
+    const at = new Date(Date.now() - 1000).toISOString()
+    for (const row of novel.chapters) {
+      row.status = 'completed'
+      row.updatedAt = at
+      row.summary = row.content
+      row.summarySource = createChapterSourceBinding(row, row.summary, 'author', at)
+      const input = buildChapterReviewInput(novel, row)
+      row.contentReviewSignature = input.signature
+      row.contentReviewCoverage = coverageFor(input.signature, row.content)
+      workspace.replaceChapterReview(novel.id, buildChapterReviewSubmission(input, '总体判断：可通过', row.contentReviewCoverage, [], [], at).review)
+    }
+    const reopened = (row: Chapter) => reopenedChapter(novel, row, workspace.getLatestChapterReview(novel.id, row.id),
+      workspace.getImpactReports(novel.id), workspace.getCanonMutations(novel.id))
+    return { novel, store, workspace, reopened }
+  }
+
+  it('改人物资料后重新完成第一章，正文总结没变不提示第二章前面改过', async () => {
+    const { novel, store, workspace, reopened } = completedBook()
+    const [first, second] = novel.chapters
+    const original = { content: first.content, summary: first.summary }
+    await store.updateCharacter(novel.id, novel.characters[0].id, { gender: 'male' })
+    expect(novel.chapters.map(row => row.status)).toEqual(['writing', 'writing', 'writing'])
+    const reviewAt = new Date().toISOString()
+    const input = buildChapterReviewInput(novel, first)
+    await workspace.commitChapterReview(novel.id, buildChapterReviewSubmission(input, '总体判断：可通过',
+      coverageFor(input.signature, first.content), workspace.getChapterReviews(novel.id), workspace.getCandidates(novel.id), reviewAt))
+    const beforeComplete = first.updatedAt
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await workspace.completeChapter(novel.id, { chapterId: first.id, content: first.content,
+      reviewVersion: input.sourceVersionId, analysisComplete: true, analysisBaseline: captureChapterAnalysisBaseline(novel, first) })
+    expect(first.updatedAt).not.toBe(beforeComplete)
+    expect(first.status).toBe('finalized')
+    expect(first).toMatchObject(original)
+    expect(reopened(second)).toEqual({ earlier: [] })
+  })
+
+  it('改第一章总结再完成，只提示第二、三章退回，自己改过正文后不再算退回', async () => {
+    const { novel, store, workspace, reopened } = completedBook()
+    const [first, second, third] = novel.chapters
+    await store.saveChapterSummary(novel.id, first.id, first.content, first.summary, '林澈误信城主死讯。')
+    const notice = workspace.reopenedNotice
+    expect(notice).toEqual({ novelId: novel.id, chapterIndexes: [1, 2] })
+    await workspace.completeChapter(novel.id, { chapterId: first.id, content: first.content,
+      reviewVersion: workspace.getLatestChapterReview(novel.id, first.id)!.sourceVersionId,
+      analysisComplete: true, analysisBaseline: captureChapterAnalysisBaseline(novel, first) })
+    expect(workspace.reopenedNotice).toBe(notice)
+    expect(first.status).toBe('finalized')
+    for (const row of [second, third]) {
+      expect(row.status).toBe('writing')
+      expect(reopened(row)).toEqual({ earlier: [0] })
+    }
+    store.updateChapter(novel.id, second.id, { content: second.content + '雨停了。' })
+    expect(reopened(second)).toBeNull()
+  })
+
+  it('人物资料改过能查到原因，跳过写入或保存失败不更新提示，再次退回换新提示', async () => {
+    const { novel, store, workspace, reopened } = completedBook()
+    const [first, second, third] = novel.chapters
+    second.status = 'reviewed'
+    third.status = 'finalized'
+    await store.updateCharacter(novel.id, novel.characters[0].id, { gender: 'male' })
+    expect(reopened(third)).toEqual({ earlier: [] })
+    const notice = workspace.reopenedNotice
+    expect(notice).toEqual({ novelId: novel.id, chapterIndexes: [0, 1, 2] })
+    first.status = 'completed'
+    await workspace.transactStory(novel.id, ({ novel }) => { novel.outline = '未提交的方向' }, () => true)
+    expect(workspace.reopenedNotice).toBe(notice)
+    vi.mocked(storyAggregate.saveStoryAggregate).mockRejectedValueOnce(new Error('保存失败'))
+    await expect(store.updateOutlineWithImpact(novel.id, '新方向')).rejects.toThrow('保存失败')
+    expect(workspace.reopenedNotice).toBe(notice)
+    await store.updateOutlineWithImpact(novel.id, '新方向')
+    expect(workspace.reopenedNotice).not.toBe(notice)
+    expect(workspace.reopenedNotice).toEqual({ novelId: novel.id, chapterIndexes: [0] })
+  })
+
+  it('同一次修改里主动重开或改了正文的章不提示', async () => {
+    const { novel, workspace } = completedBook()
+    await workspace.transactStory(novel.id, ({ novel }) => {
+      novel.chapters[0].status = 'writing'
+      novel.chapters[1].content += '雨停了。'
+      novel.outline = '城主归来'
+    })
+    expect(workspace.reopenedNotice).toEqual({ novelId: novel.id, chapterIndexes: [2] })
+  })
+
+  it('手写细纲、采纳细纲都记录实际退回的章', async () => {
+    const { novel, workspace, reopened } = completedBook()
+    const [first, second] = novel.chapters
+    const outline = { plot: '林澈找信', endingState: '见到苏禾', keyEvents: [], castCharacterIds: [], mustHappen: [], withheldReveals: [] }
+    await workspace.saveChapterOutline(novel.id, { chapterNumber: 1, title: '找信', outline })
+    expect(reopened(first)).toEqual({ earlier: [] })
+    await workspace.saveChapterOutlineCandidates(novel.id, [{ id: 'plan', chapterNumber: 2, title: '回信', outline,
+      baseVersion: '', source: 'ai', status: 'pending', createdAt: now }])
+    await workspace.adoptChapterOutlineCandidates(novel.id, ['plan'])
+    expect(reopened(second)).toEqual({ earlier: [] })
+    expect(workspace.reopenedNotice).toEqual({ novelId: novel.id, chapterIndexes: [1] })
+  })
+
   it('第一章修改正文后重新确认原结束日，后两章时间恢复并保留定稿', async () => {
     const { novel, store, first, second, third } = await finalizedBook()
     const input = { chapterId: first.id, chapterIndex: 0, mode: 'absolute' as const, startDay: 0, endDay: 1 }
@@ -729,6 +830,7 @@ describe('前章改动后的定稿', () => {
     const latestReview = workspace.getLatestChapterReview(novel.id, second.id)
     const workflow = deriveChapterWorkflow({ chapter: second, content: second.content, contextVersion: buildReviewContextVersion(novel, second),
       latestReview, findings: workspace.getReviewFindings(novel.id, second.id), candidates: [], hasPlan: true, storyTimeKnown: false, hasPendingRevision: false })
+    expect(workspace.reopenedNotice).toBeNull()
     expect(second.status).toBe(passed ? 'finalized' : 'writing')
     expect(workflow.reviewCurrent).toBe(true)
     expect(finalizedRecheckReason(novel, second, workflow.reviewCurrent, latestReview, workspace.getCanonMutations(novel.id))).toBe('')

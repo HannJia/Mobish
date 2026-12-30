@@ -9,6 +9,8 @@ import { useConfigStore, type ModelConfig } from '@/stores/config'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import * as aiService from '@/services/ai'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
+import { createChapterSourceBinding } from '@/services/derivedSources'
 import { revisionSegments } from '@/services/styleLearning'
 import type { useChapterSession } from './useChapterSession'
 import type { useChapterAi } from './useChapterAi'
@@ -1523,6 +1525,35 @@ describe('V3 写作台原型交互', () => {
     workflow.value = { ...workflow.value, reviewCurrent: true }
     await flushPromises()
     expect(wrapper.get('.finalized-banner').text()).not.toContain('可以重审')
+  })
+  it('因为前面改过退回「写作中」时，说明原因，目录也标出来，可以直接打开「完成本章」', async () => {
+    const novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
+    const novel = state.session.novel.value!
+    const first = novels.addChapter(novel.id, { title: '旧案', content: '城主还活着。' })!
+    first.chapterIndex = 0; first.updatedAt = '2026-01-03'
+    currentChapter.chapterIndex = 1; currentChapter.status = 'writing'; currentChapter.updatedAt = '2026-01-01'
+    currentChapter.contentReviewSignature = ''
+    currentChapter.summary = '林澈没有拆信。'
+    currentChapter.summarySource = createChapterSourceBinding(currentChapter, currentChapter.summary, 'author', '2026-01-02')
+    const review = { id: 'review', novelId: novel.id, chapterId: currentChapter.id, sourceVersionId: buildChapterReviewSourceVersion(currentChapter.content, '旧资料'),
+      status: 'ready_to_finalize' as const, startedAt: '2026-01-02', completedAt: '2026-01-02', findings: [], candidateChanges: [], deterministicChecksPassed: true }
+    ;(state.session.latestReview as Ref).value = review
+    vi.spyOn(workspace, 'getChapterReviews').mockReturnValue([review])
+    vi.spyOn(workspace, 'getImpactReports').mockReturnValue([{ id: 'impact', novelId: novel.id, version: 1, createdAt: '2026-01-03', beforeVersion: 'a', afterVersion: 'b',
+      changes: [], affected: [], mentions: [], reviewPolicy: 'changed-inputs', reviewChapterIds: [currentChapter.id] }])
+    const workflow = state.session.workflow as Ref<ChapterWorkflow>
+    workflow.value = { ...workflow.value, status: 'drafting', reviewCurrent: false }
+    await mountDesk()
+    const banner = wrapper.get('.reopened-banner')
+    expect(banner.text()).toContain('前面第 1 章改过，本章退回写作中，正文没变。再点一次「完成本章」')
+    expect(wrapper.text()).toContain('需重审')
+    await banner.get('button').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('定稿前核对')
+
+    state.session.content.value += '雨停了。'
+    await flushPromises()
+    expect(wrapper.find('.reopened-banner').exists()).toBe(false)
   })
   it('定稿后说明后面哪些定稿的章可以重审', async () => {
     const later = useNovelStore().addChapter(state.session.novel.value!.id, { title: '后一章', content: '灯灭了。' })!

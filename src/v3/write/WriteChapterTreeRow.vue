@@ -25,11 +25,11 @@ import { chapterDot } from '../selectors/chapterWorkflow'
 import { chapterTitleForDisplay } from './chapterNumber'
 import type { Chapter } from '@/types/novel'
 
-const props = defineProps<{ chapter: Chapter; live?: ChapterTreeLive; active: boolean; pending: boolean; /** 正在后台「完成本章」 */ completing: boolean; deleteDisabled: boolean }>()
+const props = defineProps<{ chapter: Chapter; live?: ChapterTreeLive; active: boolean; pending: boolean; /** 正在后台「完成本章」 */ completing: boolean; /** 因为别处的改动退回了「写作中」，正文没变 */ reopened: boolean; deleteDisabled: boolean }>()
 const emit = defineEmits<{ open: [id: string]; delete: [id: string]; menu: [event: MouseEvent, id: string] }>()
 /** 当前章用实时状态，其余章用保存的状态；待修订、需重审、可重审、待写直接写在章名后面。 */
 const TREE_STATUS: Record<string, string> = { revision: '待修订', stale: '需重审', recheck: '可重审', empty: '待写' }
-const dot = computed(() => props.live ? props.live.dot : chapterDot(props.chapter))
+const dot = computed(() => props.live ? props.live.dot : props.reopened ? 'stale' : chapterDot(props.chapter))
 </script>
 
 <style scoped>

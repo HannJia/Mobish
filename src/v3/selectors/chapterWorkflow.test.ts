@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { chapterDot, deriveChapterPendingCanon, deriveChapterWorkflow, derivePreviousChapterPendingCanon, finalizedRecheckReason, type ChapterWorkflowInput } from './chapterWorkflow'
+import { describe, expect, it, vi } from 'vitest'
+import { chapterDot, deriveChapterPendingCanon, deriveChapterWorkflow, derivePreviousChapterPendingCanon, finalizedRecheckReason,
+  reopenedChapter, reopenedChapterIds, reopenedText, type ChapterWorkflowInput } from './chapterWorkflow'
+import { createChapterSourceBinding } from '@/services/derivedSources'
+import * as versions from '@/services/reconstructionCandidates'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import type { Chapter } from '@/types/novel'
@@ -123,6 +126,119 @@ describe('定稿后可以重审', () => {
     expect(chapterDot({ ...row, contentReviewSignature: 'current' })).toBe('done')
     expect(chapterDot({ ...row, content: ' ' })).toBe('done')
     expect(chapterDot({ ...row, status: 'locked' })).toBe('lock')
+  })
+})
+
+describe('退回写作中', () => {
+  const completedAt = '2026-01-02', createdAt = '2026-01-03'
+  function summarized(id: string, chapterIndex: number) {
+    const row = chapter({ id, chapterIndex, summary: '下雨了。' })
+    row.summarySource = createChapterSourceBinding(row, row.summary, 'author', completedAt)
+    return row
+  }
+  const row = summarized('c1', 3), latest = review({ completedAt })
+  const reports = [{ createdAt, reviewChapterIds: [row.id] }]
+
+  it('只认正文、总结和最近一次已结束的审校都匹配，且后来受影响的章', () => {
+    const novel = { chapters: [row] }
+    expect(reopenedChapter(novel, row, latest, reports)).toEqual({ earlier: [] })
+    expect(reopenedChapter(novel, { ...row, status: 'completed' }, latest, reports)).toBeNull()
+    expect(reopenedChapter(novel, { ...row, content: ' ' }, latest, reports)).toBeNull()
+    expect(reopenedChapter(novel, { ...row, contentReviewSignature: '有效' }, latest, reports)).toBeNull()
+    expect(reopenedChapter(novel, { ...row, summary: '换了总结' }, latest, reports)).toBeNull()
+    expect(reopenedChapter(novel, row, undefined, reports)).toBeNull()
+    expect(reopenedChapter(novel, row, review(), reports)).toBeNull()
+    expect(reopenedChapter(novel, row, { ...latest, status: 'failed' }, reports)).toBeNull()
+    expect(reopenedChapter(novel, row, { ...latest, sourceVersionId: '旧正文' }, reports)).toBeNull()
+    expect(reopenedChapter(novel, row, latest, [{ createdAt: completedAt, reviewChapterIds: [row.id] },
+      { createdAt, reviewChapterIds: ['其他章'] }])).toBeNull()
+  })
+
+  it('前章只刷新时间而正文总结未变不算改过', () => {
+    const earlier = summarized('earlier', 0)
+    earlier.updatedAt = createdAt
+    const current = summarized('current', 1)
+    const novel = { chapters: [earlier, current] }
+    const latest = review({ chapterId: current.id, completedAt })
+    const reports = [{ createdAt, reviewChapterIds: [current.id] }]
+    expect(reopenedChapter(novel, current, latest, reports)).toEqual({ earlier: [] })
+    expect(finalizedRecheckReason(novel, { ...current, status: 'finalized' }, false, latest)).toBe('设定或资料改过')
+    expect(reopenedChapter(novel, current, latest, reports, [{ chapterId: earlier.id, appliedAt: createdAt }])).toEqual({ earlier: [0] })
+  })
+
+  it('正文变了或总结之后重写仍算前章改过', () => {
+    const changedBody = summarized('changed-body', 0)
+    changedBody.updatedAt = createdAt
+    changedBody.content += '正文改了。'
+    const rewrittenSummary = summarized('rewritten-summary', 1)
+    rewrittenSummary.updatedAt = createdAt
+    rewrittenSummary.summarySource = createChapterSourceBinding(rewrittenSummary, rewrittenSummary.summary, 'author', createdAt)
+    const current = summarized('current', 2)
+    const novel = { chapters: [changedBody, rewrittenSummary, current] }
+    const latest = review({ chapterId: current.id, completedAt })
+    expect(reopenedChapter(novel, current, latest, [{ createdAt, reviewChapterIds: [current.id] }]))
+      .toEqual({ earlier: [0, 1] })
+  })
+
+  it('前面的章内容没变时，正文指纹只算一次', () => {
+    const chapters = Array.from({ length: 40 }, (_, index) => {
+      const item = chapter({ id: `c${index}`, chapterIndex: index, content: `第${index}章正文`, summary: `第${index}章总结`,
+        updatedAt: index < 20 ? createdAt : '' })
+      item.summarySource = createChapterSourceBinding(item, item.summary, 'author', completedAt)
+      return item
+    })
+    const earlierBodies = new Set(chapters.slice(0, 20).map(item => item.content))
+    const version = vi.spyOn(versions, 'buildAnalysisSourceVersionId')
+    for (const current of chapters.slice(20)) {
+      const latest = review({ chapterId: current.id,
+        sourceVersionId: buildChapterReviewSourceVersion(current.content, 'ctx'), completedAt })
+      expect(reopenedChapter({ chapters }, current, latest, [{ createdAt, reviewChapterIds: [current.id] }]))
+        .toEqual({ earlier: [] })
+    }
+    const earlierCalls = version.mock.calls.filter(([value]) => earlierBodies.has(value))
+    expect([...earlierBodies].map(body => earlierCalls.filter(([value]) => value === body).length))
+      .toEqual(Array(20).fill(1))
+
+    chapters[0].content += '改过。'
+    const current = chapters[20]
+    const latest = review({ chapterId: current.id,
+      sourceVersionId: buildChapterReviewSourceVersion(current.content, 'ctx'), completedAt })
+    expect(reopenedChapter({ chapters }, current, latest, [{ createdAt, reviewChapterIds: [current.id] }]))
+      .toEqual({ earlier: [0] })
+    version.mockRestore()
+  })
+
+  it('按章序合并前章修改和入典，超过五章只写总数', () => {
+    const first = summarized('first', 0)
+    first.updatedAt = createdAt
+    const third = chapter({ id: 'third', chapterIndex: 2, updatedAt: createdAt })
+    const novel = { chapters: [row, third, first, chapter({ id: 'later', chapterIndex: 4, updatedAt: createdAt })] }
+    expect(reopenedChapter(novel, row, latest, reports)).toEqual({ earlier: [2] })
+    const result = reopenedChapter(novel, row, latest, reports, [third, first, row].map(item => ({ chapterId: item.id, appliedAt: createdAt })))
+    expect(result).toEqual({ earlier: [0, 2] })
+    expect(reopenedText(result!)).toBe('前面第 1、3 章改过，本章退回写作中，正文没变')
+    expect(reopenedText({ earlier: [0, 1, 2, 3, 4, 5] })).toBe('前面 6 章改过，本章退回写作中，正文没变')
+    expect(reopenedText({ earlier: [] })).toBe('设定或资料改过，本章退回写作中，正文没变')
+  })
+
+  it('按每章最近一次审校的时间判断，不读更早的影响范围', () => {
+    const second = summarized('second', 1), third = summarized('third', 2)
+    const reviews = [review({ chapterId: second.id, completedAt: createdAt }), latest,
+      review({ chapterId: second.id, completedAt }), review({ chapterId: third.id, completedAt }),
+      review({ chapterId: third.id, startedAt: createdAt, status: 'running' })]
+    const ids = reopenedChapterIds({ chapters: [row, second, third] }, reviews, [
+      { createdAt: '2026-01-01', get reviewChapterIds(): string[] { throw new Error('不应读取旧记录') } },
+      { createdAt, reviewChapterIds: [row.id, second.id, third.id] },
+    ])
+    expect(ids).toEqual(new Set([row.id]))
+  })
+
+  it('没有候选章时不算正文版本', () => {
+    const chapters = [chapter(), { ...row, contentReviewSignature: '有效' }, { ...row, status: 'completed' as const }]
+    const version = vi.spyOn(versions, 'buildAnalysisSourceVersionId')
+    expect(reopenedChapterIds({ chapters }, [latest], reports)).toEqual(new Set())
+    expect(version).not.toHaveBeenCalled()
+    version.mockRestore()
   })
 })
 

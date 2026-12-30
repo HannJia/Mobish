@@ -3,12 +3,12 @@
   <div v-if="loading" class="codex-state">正在读取典籍…</div>
   <div v-else-if="error" class="codex-state error">{{ error }}</div>
   <div v-else-if="!novel" class="codex-state error">作品不存在。</div>
-  <div v-else class="codex-page">
+  <div v-else class="codex-page" :class="{ 'no-detail': activeTab === 'world' }">
     <main class="codex-main">
       <div v-if="returnTo" class="codex-back-bar">
         <router-link class="codex-back-btn" :to="returnTo"><span aria-hidden="true">←</span> {{ returnLabel(returnTo) }}</router-link>
       </div>
-      <header class="codex-head"><div><div class="codex-title-row"><h1>典籍</h1><select class="codex-novel-select m-select" :value="novel.id" aria-label="切换作品" @change="switchNovel(($event.target as HTMLSelectElement).value)"><option v-for="book in novels.activeNovels" :key="book.id" :value="book.id">{{ book.title || '未命名作品' }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.source')" beacon-id="codex.source" /></div><p>你确认过的人物认知和关系，按章节整理。</p></div><div class="head-actions"><button v-if="selectedCharacter" class="m-btn sm detail-trigger" type="button" @click="detailOpen = true">人物详情</button><router-link class="m-btn sm" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><V3Icon name="search" size="s" />检索典籍</router-link></div></header>
+      <header class="codex-head"><div><div class="codex-title-row"><h1>典籍</h1><select class="codex-novel-select m-select" :value="novel.id" aria-label="切换作品" @change="switchNovel($event.target as HTMLSelectElement)"><option v-for="book in novels.activeNovels" :key="book.id" :value="book.id">{{ book.title || '未命名作品' }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.source')" beacon-id="codex.source" /></div><p>全书的世界设定，和你确认过的人物认知、关系。</p></div><div class="head-actions"><button v-if="selectedCharacter && activeTab !== 'world'" class="m-btn sm detail-trigger" type="button" @click="detailOpen = true">人物详情</button><router-link class="m-btn sm" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><V3Icon name="search" size="s" />检索典籍</router-link></div></header>
       <nav class="codex-sources" aria-label="相关资料">
         <span class="sources-label">相关资料</span>
         <router-link v-for="item in sourceLinks" :key="item.path" class="source-link" :to="fromCodex(item.path + novel.id)" :title="item.hint">
@@ -17,9 +17,11 @@
       </nav>
       <nav class="codex-tabs" aria-label="典籍视图"><button v-for="item in tabs" :key="item.id" type="button" :class="{ on: activeTab === item.id }" :aria-current="activeTab === item.id ? 'page' : undefined" @click="selectTab(item.id)">{{ item.label }}</button></nav>
 
-      <section v-if="activeTab !== 'images' && chapters.length" class="projection-control m-panel" data-guide="codex.chapter" aria-label="按章节查看"><span class="muted">查看到</span><strong>第 {{ atIndex + 1 }} 章<span v-if="atIndex === lastChapterIndex"> · 当前</span></strong><input v-model.number="sliderPosition" type="range" min="0" :max="chapters.length - 1" step="1" :disabled="chapters.length < 2" aria-label="按章节查看" :aria-valuetext="'第' + (atIndex + 1) + '章 · ' + (currentChapter ? chapterTitleForDisplay(currentChapter.title, currentChapter.chapterIndex) : '')" @change="onboarding.markSeen('codex.chapter')" /><select :value="atIndex" aria-label="查看章节" @change="onboarding.markSeen('codex.chapter'); selectChapter(Number(($event.target as HTMLSelectElement).value))"><option v-for="chapter in chapters" :key="chapter.id" :value="chapter.chapterIndex">第 {{ chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(chapter.title, chapter.chapterIndex) }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.chapter')" beacon-id="codex.chapter" /></section>
-      <p v-else-if="activeTab !== 'images'" class="projection-empty">还没有章节。</p>
-      <p v-if="projectionIssues.count" class="projection-notice">{{ projectionIssues.chapters.length ? `第 ${projectionIssues.chapters.join('、')} 章的正文改过，有 ${projectionIssues.count} 条记录要等重新完成本章再核对，核对前不计入人物认知。` : `${projectionIssues.count} 条记录的来源待核对，核对前不计入人物认知。` }}</p>
+      <section v-if="byChapter && chapters.length" class="projection-control m-panel" data-guide="codex.chapter" aria-label="按章节查看"><span class="muted">查看到</span><strong>第 {{ atIndex + 1 }} 章<span v-if="atIndex === lastChapterIndex"> · 当前</span></strong><input v-model.number="sliderPosition" type="range" min="0" :max="chapters.length - 1" step="1" :disabled="chapters.length < 2" aria-label="按章节查看" :aria-valuetext="'第' + (atIndex + 1) + '章 · ' + (currentChapter ? chapterTitleForDisplay(currentChapter.title, currentChapter.chapterIndex) : '')" @change="onboarding.markSeen('codex.chapter')" /><select :value="atIndex" aria-label="查看章节" @change="onboarding.markSeen('codex.chapter'); selectChapter(Number(($event.target as HTMLSelectElement).value))"><option v-for="chapter in chapters" :key="chapter.id" :value="chapter.chapterIndex">第 {{ chapter.chapterIndex + 1 }} 章 · {{ chapterTitleForDisplay(chapter.title, chapter.chapterIndex) }}</option></select><GuideBeacon :visible="codexBeacons.includes('codex.chapter')" beacon-id="codex.chapter" /></section>
+      <p v-else-if="byChapter" class="projection-empty">还没有章节。</p>
+      <p v-if="activeTab !== 'world' && projectionIssues.count" class="projection-notice">{{ projectionIssues.chapters.length ? `第 ${projectionIssues.chapters.join('、')} 章的正文改过，有 ${projectionIssues.count} 条记录要等重新完成本章再核对，核对前不计入人物认知。` : `${projectionIssues.count} 条记录的来源待核对，核对前不计入人物认知。` }}</p>
+
+      <WorldSettingsPanel v-if="worldOpened" v-show="activeTab === 'world'" :novel="novel" :draft="workspace.getCreationDraft(novel.id)" />
 
       <section v-if="activeTab === 'knowledge'" aria-label="知情矩阵">
         <div v-if="characters.length && facts.length" ref="matrixWrap" class="matrix-wrap" :class="{ 'is-windowed': matrixVirtualized }" tabindex="0" aria-label="人物知情矩阵，可横向滚动" @scroll.passive="onMatrixScroll"><table class="matrix" :class="{ 'is-windowed': matrixVirtualized }" :aria-rowcount="characters.length + 1"><thead><tr><th scope="col">人物 \ 命题</th><th v-for="fact in facts" :key="fact.key" scope="col" :title="fact.key + '\n' + fact.scope">{{ fact.label }}<small>{{ fact.scope || '独立命题' }}</small></th></tr></thead><tbody><tr v-if="matrixWindow.start" class="matrix-window-spacer" aria-hidden="true"><td :colspan="facts.length + 1" :style="{ height: matrixWindow.start * matrixRowHeight + 'px' }" /></tr><tr v-for="row in visibleMatrixRows" :key="row.character.id" :aria-rowindex="row.index + 2"><th scope="row"><button type="button" class="matrix-person" @click="selectCharacter(row.character.id)"><CharacterAvatar v-if="showAvatars && avatars.get(row.character.id)?.avatar" :character="row.character" :avatar="avatars.get(row.character.id)?.avatar" :size="34" /><span>{{ row.character.name }}</span></button></th><td v-for="(item, cellIndex) in row.cells" :key="item.fact.key"><button type="button" class="matrix-cell" :data-guide="row.index === visibleMatrixRows[0]?.index && cellIndex === 0 ? 'codex.source' : undefined" :class="{ selected: selectedCharacter?.id === row.character.id && selectedFact?.key === item.fact.key }" :data-character-id="row.character.id" :data-fact-id="item.fact.key" :aria-pressed="selectedCharacter?.id === row.character.id && selectedFact?.key === item.fact.key" :aria-label="row.character.name + ' · ' + item.fact.label + ' · ' + item.cell.label" @click="selectCell(row.character.id, item.fact.key)"><span class="cell-state" :class="item.cell.tone"><i aria-hidden="true">{{ item.cell.symbol }}</i>{{ item.cell.label }}</span><span class="cell-source">{{ item.cell.since === undefined ? '不作额外推断' : '自第 ' + (item.cell.since! + 1) + ' 章' }}</span></button></td></tr><tr v-if="matrixWindow.end < characters.length" class="matrix-window-spacer" aria-hidden="true"><td :colspan="facts.length + 1" :style="{ height: (characters.length - matrixWindow.end) * matrixRowHeight + 'px' }" /></tr></tbody></table></div>
@@ -51,11 +53,11 @@
 
       <section v-else-if="activeTab === 'timeline'" aria-label="故事时间线"><p class="timeline-explanation">左侧为已记录的故事时间，卡片按叙事章节排列；规划与来源待核对均不冒充已发生事实。</p><div class="story-timeline"><article v-for="event in timeline" :key="event.id" class="timeline-row" :class="{ planned: !isOccurredEvent(event), uncertain: event.status === 'unverified' }"><span class="timeline-when">{{ event.storyTime || '时间未记录' }}</span><div class="timeline-card m-panel"><div class="event-tags"><span>{{ event.chapterIndex < 0 ? '全书规划' : '第 ' + (event.chapterIndex + 1) + ' 章' }}</span><span>{{ event.status === 'unverified' ? '来源待核对' : isOccurredEvent(event) ? '发生记录' : '计划，非已发生' }}</span><span>{{ event.type }}</span></div><h2>{{ event.title }}</h2><p>{{ event.description || '未记录描述' }}</p><router-link class="m-link" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'timeline', plannerSelection: event.id } }">查看事件与来源</router-link></div></article></div><div v-if="!timeline.length" class="empty m-panel">截至所选章还没有有效事件或规划记录。</div></section>
 
-      <section v-else class="resource-grid"><router-link class="resource-card m-panel" :to="fromCodex('/inspiration/' + novel.id)"><strong>灵感记录</strong><span>查看创建阶段保留的探索对话和灵感片段</span></router-link><router-link class="resource-card m-panel" :to="fromCodex('/knowledge/' + novel.id)"><strong>知识库</strong><span>管理本书挂载的知识库和资料来源</span></router-link><router-link class="resource-card m-panel" :to="fromCodex('/data/' + novel.id)"><strong>数据面板</strong><span>查看数值、装备、公式和按章变化</span></router-link><router-link class="resource-card m-panel" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><strong>故事回顾</strong><span>打开项目记忆检索和全书、分卷、场景回顾</span></router-link></section>
+      <section v-else-if="activeTab === 'resources'" class="resource-grid"><router-link class="resource-card m-panel" :to="fromCodex('/inspiration/' + novel.id)"><strong>灵感记录</strong><span>查看创建阶段保留的探索对话和灵感片段</span></router-link><router-link class="resource-card m-panel" :to="fromCodex('/knowledge/' + novel.id)"><strong>知识库</strong><span>管理本书挂载的知识库和资料来源</span></router-link><router-link class="resource-card m-panel" :to="fromCodex('/data/' + novel.id)"><strong>数据面板</strong><span>查看数值、装备、公式和按章变化</span></router-link><router-link class="resource-card m-panel" :to="{ path: '/plan/' + novel.id, query: { view: 'workbench', plannerTab: 'memory' } }"><strong>故事回顾</strong><span>打开项目记忆检索和全书、分卷、场景回顾</span></router-link></section>
     </main>
 
     <button v-if="detailOpen" class="detail-backdrop" type="button" aria-label="关闭人物详情" @click="detailOpen = false" />
-    <aside class="codex-detail" :class="{ 'is-open': detailOpen }" aria-label="所选人物与认知详情" @keydown.esc="detailOpen = false">
+    <aside v-show="activeTab !== 'world'" class="codex-detail" :class="{ 'is-open': detailOpen }" aria-label="所选人物与认知详情" @keydown.esc="detailOpen = false">
       <div class="detail-mobile-head"><span>人物详情</span><button class="m-ibtn" type="button" aria-label="关闭人物详情" @click="detailOpen = false"><V3Icon name="x" size="s" /></button></div>
       <template v-if="selectedCharacter"><div class="detail-person"><CharacterAvatar v-if="showAvatars && avatars.get(selectedCharacter.id)?.avatar" :character="selectedCharacter" :avatar="avatars.get(selectedCharacter.id)?.avatar" :size="68" /><div><div v-if="visible('identity')" class="eyebrow">{{ selectedCharacter.identity || '身份未记录' }}</div><h2>{{ selectedCharacter.name }}</h2></div></div>
         <template v-if="selectedFact"><h3 class="detail-section-heading">关于</h3><p class="detail-proposition">「{{ selectedFact.label }}」</p><p v-if="selectedFact.scope" class="proposition-scope">{{ selectedFact.scope }}</p><span class="detail-state" :class="selectedCell.tone">{{ atIndex < 0 ? '当前' : '第 ' + (atIndex + 1) + ' 章时' }}：{{ selectedCell.label }}</span><section v-for="state in selectedCell.states" :key="state.id" class="current-knowledge"><p v-if="state.belief">角色看法：{{ state.belief }}</p><p v-if="state.learnedFrom">获知途径：{{ state.learnedFrom }}</p><p v-if="state.conflictGroupId" class="conflict-notice">存在并列冲突或同文异义认知，不能任选一条当作一致状态。</p></section><p v-for="item in selectedCell.issues" :key="item.record.id" class="conflict-notice">{{ item.issue }}</p>
@@ -116,11 +118,12 @@ import type { ImageGenerationRecord, ImagePlacement, ImageProjectManifest } from
 import { getImageBlob, readImageManifest } from '@/services/imageAssetStore'
 import { projectDataPanelReferences } from '@/services/dataPanelReference'
 import { characterCarriedItems } from '@/v3/codex/characterEquipmentImages'
+import WorldSettingsPanel from '@/v3/codex/WorldSettingsPanel.vue'
 import BookImageGallery from '@/v3/codex/BookImageGallery.vue'
 import ImageStudioModal from '@/v3/components/ImageStudioModal.vue'
 
 defineOptions({ name: 'V3CodexView' })
-type CodexTab = 'knowledge' | 'characters' | 'appearances' | 'relations' | 'timeline' | 'resources' | 'images'
+type CodexTab = 'world' | 'knowledge' | 'characters' | 'appearances' | 'relations' | 'timeline' | 'resources' | 'images'
 type KnowledgeCell = { states: MemoryKnowledgeEdge[]; issues: Array<{ record: CanonMutationRecord; issue: string }>; label: string; tone: string; symbol: string; since?: number }
 const route = useRoute(), router = useRouter(), novels = useNovelStore(), workspace = useReconstructionWorkspaceStore()
 const novelId = computed(() => typeof route.params.novelId === 'string' ? route.params.novelId : '')
@@ -179,7 +182,12 @@ async function loadEquipmentImages(id: string) {
   equipmentUrls.value = next
   old.forEach(url => URL.revokeObjectURL(url))
 }
-const tabs: Array<{ id: CodexTab; label: string }> = [{ id: 'knowledge', label: '知情矩阵' }, { id: 'characters', label: '人物状态' }, { id: 'appearances', label: '出场对照' }, { id: 'relations', label: '关系网' }, { id: 'timeline', label: '时间线' }, { id: 'resources', label: '资料与回顾' }, { id: 'images', label: '图片' }]
+const tabs: Array<{ id: CodexTab; label: string }> = [{ id: 'world', label: '世界设定' }, { id: 'knowledge', label: '知情矩阵' }, { id: 'characters', label: '人物状态' }, { id: 'appearances', label: '出场对照' }, { id: 'relations', label: '关系网' }, { id: 'timeline', label: '时间线' }, { id: 'resources', label: '资料与回顾' }, { id: 'images', label: '图片' }]
+/** 图片和世界设定不随章节变化，不用选「查看到第几章」。 */
+const byChapter = computed(() => activeTab.value !== 'images' && activeTab.value !== 'world')
+// 打开过就留着，切到别的页签再回来，没保存的修改还在。
+const worldOpened = ref(false)
+watch(activeTab, tab => { if (tab === 'world') worldOpened.value = true }, { immediate: true, flush: 'sync' })
 const knowledgeStates: KnowledgeState[] = ['knows', 'suspects', 'does_not_know', 'false_belief']
 const stateSymbols: Record<KnowledgeState, string> = { knows: '●', suspects: '◐', does_not_know: '○', false_belief: '×' }
 const chapters = computed(() => [...(novel.value?.chapters || [])].sort((a, b) => a.chapterIndex - b.chapterIndex))
@@ -356,9 +364,12 @@ function updateQuery() { void router.replace({ query: { ...route.query, tab: act
 function selectTab(tab: CodexTab) { activeTab.value = tab; updateQuery() }
 function selectChapter(index: number) { if (!chapters.value.some(chapter => chapter.chapterIndex === index)) return; projectionIndex.value = index; updateQuery() }
 function selectCharacter(id: string) { selectedCharacterId.value = id; detailOpen.value = true; updateQuery() }
-function switchNovel(nextNovelId: string) {
+async function switchNovel(select: HTMLSelectElement) {
+  const nextNovelId = select.value
   if (!nextNovelId || nextNovelId === novelId.value) return
-  void router.push({ path: '/codex/' + nextNovelId, query: { tab: activeTab.value } })
+  await router.push({ path: '/codex/' + nextNovelId, query: { tab: activeTab.value } })
+  // 有没保存的世界设定、作者选了留下时，下拉框也要回到原来那本。
+  select.value = novelId.value
 }
 function showAppearanceKnowledge(id: string) {
   activeTab.value = 'knowledge'
@@ -402,6 +413,7 @@ onBeforeUnmount(() => equipmentUrls.value.forEach(url => URL.revokeObjectURL(url
 
 <style scoped>
 .codex-page { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; background: var(--desk); }
+.codex-page.no-detail { grid-template-columns: minmax(0, 1fr); }
 .codex-main { min-width: 0; overflow: auto; padding: 22px 28px 40px; }
 .codex-back-bar { display: flex; align-items: center; margin-bottom: 12px; }
 .codex-back-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border: 1px solid color-mix(in srgb, var(--zhu) 42%, var(--line)); border-radius: var(--r-s); background: var(--paper); color: var(--zhu); font-size: 12px; font-weight: 600; text-decoration: none; }

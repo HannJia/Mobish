@@ -1,7 +1,7 @@
 import type { Chapter, Novel } from '@/types/novel'
 import type { CandidateChange, CanonMutationRecord, ChapterReview, ReviewFinding } from '@/types/reconstruction'
 import type { StoryImpactReport } from '@/types/storyImpact'
-import { deriveChapterWorkflow, finalizedRecheckReason, hasChapterPlan, type ChapterWorkflow } from './chapterWorkflow'
+import { deriveChapterWorkflow, finalizedRecheckReason, hasChapterPlan, reopenedChapter, reopenedText, type ChapterWorkflow } from './chapterWorkflow'
 import { projectStoryTime } from '@/services/storyTime'
 import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
@@ -133,6 +133,7 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
     const reviewStale = outdated && !recheck
     const recheckReason: ReviewCenterRow['recheckReason'] = recheck
       ? finalizedRecheckReason(input.novel, chapter, workflow.reviewCurrent, latest, input.canonMutations) : ''
+    const reopened = reopenedChapter(input.novel, chapter, latest, input.impactReports, input.canonMutations)
     const heat: ReviewHeat = status === 'empty' ? (workflow.status === 'outlined' ? 'outlined' : 'idea')
       : outdated ? (recheck ? 'recheck' : 'stale')
         : status === 'finalized' ? 'final'
@@ -141,7 +142,8 @@ export function deriveReviewCenter(input: ReviewCenterInput): ReviewCenterSnapsh
               : status === 'reviewing' ? 'reviewing' : 'drafting'
     return {
       chapter, workflow, status, heat, reviewStale, recheckReason, openFindings, blockers, pendingCandidates, coveragePercent,
-      invalidationReason: recheck ? recheckReason : invalidationReason({ chapter, workflow, latest, expectedVersion, impacts: input.impactReports, reviewedBefore }),
+      invalidationReason: recheck ? recheckReason : reopened ? reopenedText(reopened)
+        : invalidationReason({ chapter, workflow, latest, expectedVersion, impacts: input.impactReports, reviewedBefore }),
       latestReviewAt: latest?.completedAt || latest?.startedAt || '',
     }
   })

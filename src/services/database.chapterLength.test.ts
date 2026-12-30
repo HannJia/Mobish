@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { readIndexedDatabase } from './browserDatabaseStorage'
+
+// 每条用例重新载入 ./database 并开库，并行时约 3.2 秒，机器繁忙时接近 5 秒限时。
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
+
 const memory = new Map<string, string>()
 beforeEach(() => {
   stubBrowserDatabase()

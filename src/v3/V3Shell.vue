@@ -85,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import V3Icon from './components/V3Icon.vue'
 import V3Palette from './components/V3Palette.vue'
@@ -108,6 +108,7 @@ import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspac
 import { openAiActivity, useAiActivities } from '@/services/aiActivity'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { openBlockers } from './selectors/shelf'
+import { chapterNumbers } from './write/chapterNumber'
 import { RAIL_ITEM_DEFINITIONS, visibleRailItems, type RailItemId } from './railPrefs'
 import mojianIcon from '@/assets/v3/mojian-icon.svg'
 import { diagnosticReport } from '@/services/userFacingError'
@@ -127,6 +128,11 @@ const novels = useNovelStore(), knowledge = useKnowledgeStore(), inspiration = u
 const theme = useThemeStore(), cloud = useCloudSyncStore(), appUpdate = useAppUpdateStore()
 const workspace = useReconstructionWorkspaceStore()
 const { runningActivities: running } = useAiActivities()
+// 在哪一页改的都会提示：写作台、人物、规划、数据面板都可能让后面的章退回「写作中」。
+watch(() => workspace.reopenedNotice, notice => {
+  if (notice) toast(`${chapterNumbers(notice.chapterIndexes.map(chapterIndex => ({ chapterIndex })))}参考的内容变了，退回「写作中」，正文没动。到那章再点「完成本章」即可。`,
+    { kind: 'info', ms: 9000, group: 'reopened' })
+})
 // 离开了发起任务的页面（例如生成骨架时去了设置）：状态栏写明任务名和「返回」，点一下回到生成处。
 const awayFromTask = computed(() => !!running.value[0] && running.value[0].route.split('?')[0] !== route.path)
 

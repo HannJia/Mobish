@@ -10,7 +10,7 @@
       <template v-if="!closedGroups.has(group.key)">
         <template v-for="item in group.chapters" :key="item.id">
           <WriteChapterTreeRow :chapter="item" :live="item.id === currentChapterId ? live : undefined" :active="item.id === activeChapterId"
-            :pending="item.id === pendingChapterId" :completing="item.id === completingChapterId" :delete-disabled="deleteDisabled" @open="id => emit('open', id)" @delete="id => emit('delete', id)" @menu="openMenu" />
+            :pending="item.id === pendingChapterId" :completing="item.id === completingChapterId" :reopened="reopenedIds.has(item.id)" :delete-disabled="deleteDisabled" @open="id => emit('open', id)" @delete="id => emit('delete', id)" @menu="openMenu" />
           <div v-if="item.id === currentChapterId && scenes.length" class="tree-scenes">
             <button v-for="scene in scenes" :key="scene.id" type="button" :class="{ on: selectedSceneId === scene.id }" @click="emit('scene', scene.id)"><i class="m-dot outlined" />{{ scene.title }}</button>
           </div>
@@ -53,6 +53,8 @@ defineProps<{
   live: ChapterTreeLive
   pendingChapterId: string
   completingChapterId: string
+  /** 因为别处的改动退回「写作中」、正文没变的章。 */
+  reopenedIds: Set<string>
   deleteDisabled: boolean
   scenes: { id: string; title: string }[]
   selectedSceneId: string

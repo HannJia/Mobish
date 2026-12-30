@@ -169,10 +169,12 @@
         <div v-if="!latestAutonomousRun || !['queued', 'running', 'paused', 'needs_author'].includes(latestAutonomousRun.status)" class="autonomous-run-form">
           <div class="autonomous-run-fields">
             <label>起始章节
-              <V3Number v-model:value="autonomousForm.chapterStart" :min="1" :max="novel?.chapters.length || 1" :disabled="autonomousBusy" />
+              <V3Number v-model:value="autonomousForm.chapterStart" :min="1" :max="novel?.chapters.length || 1" :disabled="autonomousBusy"
+                @input="typeRange('chapterStart', $event)" @change="typedRange = {}" />
             </label>
             <label>结束章节
-              <V3Number v-model:value="autonomousForm.chapterEnd" :min="autonomousForm.chapterStart || 1" :max="novel?.chapters.length || 1" :disabled="autonomousBusy" />
+              <V3Number v-model:value="autonomousForm.chapterEnd" :min="autonomousForm.chapterStart || 1" :max="novel?.chapters.length || 1" :disabled="autonomousBusy"
+                @input="typeRange('chapterEnd', $event)" @change="typedRange = {}" />
             </label>
             <label>Token 预算
               <V3Number v-model:value="autonomousForm.tokenBudget" :min="1000" :max="2000000" :step="1000" :disabled="autonomousBusy" />
@@ -184,7 +186,8 @@
               <V3Number v-model:value="autonomousForm.checkpointEvery" :min="0" :max="1000" :disabled="autonomousBusy" />
             </label>
           </div>
-          <p class="autonomous-run-hint">当前范围：第 {{ autonomousForm.chapterStart }} 至第 {{ autonomousForm.chapterEnd }} 章；任务会在章节审校需要你处理时自动停下。</p>
+          <p v-if="autonomousRange.end < autonomousRange.start" class="autonomous-run-hint">结束章节在起始章节前面，请改到第 {{ autonomousRange.start }} 章或之后。</p>
+          <p v-else class="autonomous-run-hint">当前范围：第 {{ autonomousRange.start }} 至第 {{ autonomousRange.end }} 章；任务会在章节审校需要你处理时自动停下。</p>
           <p class="autonomous-run-hint">检查点填 0 表示连续执行。设置为正整数时，每完成相应章数会暂停并等待你确认。</p>
           <p class="autonomous-run-hint">生成、审校和提取故事变化都会计入预算，用完后任务会自动停下。预算按预估用量计算，可能与服务商账单略有出入。</p>
           <div class="autonomous-run-actions">
@@ -270,6 +273,17 @@ const autonomousPromise = ref<Promise<AiRun> | null>(null)
 const autonomousCancelRequested = ref(false)
 const autonomousReviewCoverage = ref<Record<string, unknown> | null>(null)
 const autonomousForm = ref({ chapterStart: 1, chapterEnd: 1, tokenBudget: 120000, requestLimit: 200, checkpointEvery: 0 })
+/** 正在输入、还没离开输入框的章节号，只用来显示范围。 */
+const typedRange = ref<{ chapterStart?: number; chapterEnd?: number }>({})
+function typeRange(key: 'chapterStart' | 'chapterEnd', event: Event) {
+  const typed = Math.round(Number((event.target as HTMLInputElement).value))
+  typedRange.value = { [key]: typed >= 1 ? Math.min(typed, novel.value?.chapters.length || 1) : undefined }
+}
+const autonomousRange = computed(() => {
+  const { chapterStart, chapterEnd } = typedRange.value, start = chapterStart ?? autonomousForm.value.chapterStart
+  // 离开输入框时，比起始小的结束章节会收回到起始章节，这里照样显示。
+  return { start, end: chapterEnd === undefined ? autonomousForm.value.chapterEnd : Math.max(chapterEnd, start) }
+})
 
 const autonomousRuns = computed(() => reconstructionStore.getAiRuns(novelId.value)
   .filter(run => run.mode === 'autonomous')
@@ -317,6 +331,7 @@ function openAutonomousRun() {
   if (autonomousForm.value.chapterEnd < autonomousForm.value.chapterStart) {
     autonomousForm.value.chapterEnd = autonomousForm.value.chapterStart
   }
+  typedRange.value = {}
   autonomousReviewCoverage.value = null
   showAutonomousRun.value = true
 }

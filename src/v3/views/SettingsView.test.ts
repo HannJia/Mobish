@@ -89,7 +89,12 @@ beforeEach(async () => {
   vi.mocked(listAvailableModels).mockResolvedValue(ids.map(id => ({ id, ownedBy: 'custom' })))
 })
 afterEach(async () => {
-  await useConfigStore().saveConfig()
+  const store = useConfigStore()
+  // 用例提前失败时，让仍在计算指纹或等待响应的请求失效。
+  for (const { id } of store.models) {
+    if (store.isModelConnectionTestActive(id)) store.deleteModel(id)
+  }
+  await store.saveConfig()
   for (const wrapper of mounted.splice(0)) wrapper.unmount()
   vi.restoreAllMocks()
 })
@@ -371,8 +376,8 @@ describe('模型原始名称与配置备注', () => {
     expect(wrapper.find('.model-editor').exists()).toBe(false)
     expect(testChatSearch).not.toHaveBeenCalled()
     dialog.warning.mock.calls[0][0].onPositiveClick()
-    await vi.waitFor(() => expect(testChatSearch).toHaveBeenCalledTimes(1))
-    await flushPromises()
+    await waitForModelTest(() => expect(testChatSearch).toHaveBeenCalledTimes(1))
+    await waitForCardResult(wrapper)
     expect(testChatSearch).toHaveBeenCalledWith(expect.objectContaining({ id: model.id, apiKey: model.apiKey }), expect.any(AbortSignal))
     expect(testConnection).toHaveBeenCalledTimes(1)
     expect(card.text()).toContain('对话正常，联网测试失败')
@@ -383,7 +388,7 @@ describe('模型原始名称与配置备注', () => {
     // 只多了这次对话测试的结果记录，模型配置本身不变。
     expect(JSON.stringify(useConfigStore().models.map(({ connectionTest: _test, ...rest }) => rest))).toBe(before)
     expect(card.text()).not.toContain(model.apiKey)
-  })
+  }, 30_000)
 
   it('tests the saved card configuration while preserving an unfinished model edit', async () => {
     const model = addLegacyModel()
@@ -395,12 +400,12 @@ describe('模型原始名称与配置备注', () => {
     vi.mocked(testConnection).mockResolvedValue({ ok: true, message: 'synthetic connection success' })
     await wrapper.get('.model-card').findAll('button').find(button => button.text() === '测试')!.trigger('click')
     dialog.warning.mock.calls[0][0].onPositiveClick()
-    await flushPromises()
+    await waitForCardResult(wrapper)
     expect(testChatSearch).toHaveBeenCalledWith(expect.objectContaining({ modelName: model.modelName }), expect.any(AbortSignal))
     expect(wrapper.get(`input[placeholder="${modelPlaceholder}"]`).element).toHaveProperty('value', 'unsaved-model')
     expect(wrapper.get('.model-card').text()).toContain('对话正常，联网尚未验证')
     expect(useConfigStore().models[0].modelName).toBe(model.modelName)
-  })
+  }, 30_000)
 
   it('shows the package version in the about section', () => {
     expect(mountSettings().find('.about-section').text()).toContain(`v${appVersion}`)
@@ -904,10 +909,22 @@ describe('设置草稿保护', () => {
   })
 })
 
+function waitForModelTest(check: () => void) {
+  return vi.waitFor(check, { timeout: 10_000 })
+}
+
+// 卡片只在合并测试结束后显示结果标题。
+function waitForCardResult(wrapper: ReturnType<typeof mountSettings>) {
+  return waitForModelTest(() => expect(wrapper.find('.model-card .search-result strong').exists()).toBe(true))
+}
+
 // 直接调用卡片合并测试的第一步（对话连接测试），检查结果记录的保存与先后顺序。
 function runCardConnectionTest(wrapper: ReturnType<typeof mountSettings>) {
   const test = wrapper.get('.model-card').findComponent(ModelSearchTest)
-  void test.props('connection')!(test.props('model'))
+  const finished = test.props('connection')!(test.props('model'))
+  // 等待模拟请求启动时先处理拒绝，稍后 await 原 Promise 仍会抛错。
+  void finished.catch(() => undefined)
+  return finished
 }
 
 describe('模型卡片的用途标签', () => {
@@ -938,31 +955,31 @@ describe('模型连接测试结果持久化', () => {
 
     await wrapper.get('.model-card').findAll('button').find(button => button.text() === '测试')!.trigger('click')
     dialog.warning.mock.calls[dialog.warning.mock.calls.length - 1][0].onPositiveClick()
-    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => {
+    await waitForModelTest(() => expect(testConnection).toHaveBeenCalledTimes(1))
+    await waitForModelTest(() => {
       const saved = JSON.parse(localStorage.getItem('mojian-v3-config')!)
       expect(saved.models.find((item: { id: string }) => item.id === model.id).connectionTest).toMatchObject({
         status: 'testing', environment: 'browser',
       })
     })
-    expect(wrapper.get('.model-card').text()).toContain('测试中...')
+    await waitForModelTest(() => expect(wrapper.get('.model-card').text()).toContain('测试中...'))
 
     const pending = JSON.parse(localStorage.getItem('mojian-v3-config')!).models.find((item: { id: string }) => item.id === model.id).connectionTest
     expect(pending.fingerprint).toMatch(/^[a-f0-9]{64}$/)
     expect(pending.fingerprint).not.toContain(model.apiKey)
 
     resolveTest({ ok: true, message: '已自动识别为 Responses 格式', detectedProtocol: 'responses' })
-    await flushPromises()
-    await vi.waitFor(() => {
+    await waitForCardResult(wrapper)
+    await waitForModelTest(() => {
       const saved = JSON.parse(localStorage.getItem('mojian-v3-config')!)
       expect(saved.models.find((item: { id: string }) => item.id === model.id)).toMatchObject({
         apiProtocol: 'responses', connectionTest: { status: 'ok' },
       })
     })
-    expect(wrapper.get('.model-card').text()).toContain('连接正常')
+    await waitForModelTest(() => expect(wrapper.get('.model-card').text()).toContain('连接正常'))
     expect(wrapper.get('.model-tested-at').attributes('datetime')).toMatch(/T/)
     expect(wrapper.get('.model-tested-at').text()).toBeTruthy()
-  })
+  }, 30_000)
 
   it('saves failures, accepts legacy models without records, and invalidates the record on connection changes', async () => {
     const model = addLegacyModel()
@@ -972,25 +989,25 @@ describe('模型连接测试结果持久化', () => {
     expect(wrapper.get('.model-card').find('.model-status').exists()).toBe(false)
     await wrapper.get('.model-card').findAll('button').find(button => button.text() === '测试')!.trigger('click')
     dialog.warning.mock.calls[dialog.warning.mock.calls.length - 1][0].onPositiveClick()
-    await flushPromises()
+    await waitForCardResult(wrapper)
     // 对话不通时不再测联网，并标明是对话出错。
     expect(testChatSearch).not.toHaveBeenCalled()
     expect(wrapper.get('.model-card').text()).toContain('对话测试失败')
-    await vi.waitFor(() => {
+    await waitForModelTest(() => {
       const saved = JSON.parse(localStorage.getItem('mojian-v3-config')!)
       expect(saved.models.find((item: { id: string }) => item.id === model.id).connectionTest).toMatchObject({
         status: 'fail', environment: 'browser',
       })
     })
+    await waitForModelTest(() => expect(wrapper.get('.model-card .model-status').text()).toBe('测试失败'))
     expect(wrapper.get('.model-card').text()).toContain('测试失败')
 
     const store = useConfigStore()
     store.updateModel(model.id, { baseUrl: 'https://changed.example.test' })
     await store.saveConfig()
-    await flushPromises()
     expect(store.models[0].connectionTest).toBeUndefined()
-    expect(wrapper.get('.model-card').find('.model-status').exists()).toBe(false)
-  })
+    await waitForModelTest(() => expect(wrapper.get('.model-card').find('.model-status').exists()).toBe(false))
+  }, 30_000)
 
   it('does not publish an old request after the connection configuration changes', async () => {
     const model = addLegacyModel()
@@ -998,19 +1015,20 @@ describe('模型连接测试结果持久化', () => {
     vi.mocked(testConnection).mockReturnValue(pending.promise)
     const wrapper = mountSettings()
 
-    runCardConnectionTest(wrapper)
-    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(1))
+    const finished = runCardConnectionTest(wrapper)
+    await waitForModelTest(() => expect(testConnection).toHaveBeenCalledTimes(1))
     const store = useConfigStore()
     store.updateModel(model.id, { baseUrl: 'https://changed.example.test' })
     await store.saveConfig()
 
     pending.resolve({ ok: true, message: 'late synthetic success' })
+    await finished
     await flushPromises()
     await store.saveConfig()
     expect(store.models[0].connectionTest).toBeUndefined()
     expect(JSON.parse(localStorage.getItem('mojian-v3-config')!).models[0].connectionTest).toBeUndefined()
     expect(wrapper.get('.model-card').find('.model-status').exists()).toBe(false)
-  })
+  }, 30_000)
 
   it('keeps the newer result when two tests on the same configuration finish out of order', async () => {
     addLegacyModel()
@@ -1019,22 +1037,23 @@ describe('模型连接测试结果持久化', () => {
     vi.mocked(testConnection).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     const wrapper = mountSettings()
 
-    runCardConnectionTest(wrapper)
-    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(1))
-    runCardConnectionTest(wrapper)
-    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(2))
+    const firstDone = runCardConnectionTest(wrapper)
+    await waitForModelTest(() => expect(testConnection).toHaveBeenCalledTimes(1))
+    const secondDone = runCardConnectionTest(wrapper)
+    await waitForModelTest(() => expect(testConnection).toHaveBeenCalledTimes(2))
 
     second.resolve({ ok: true, message: 'new synthetic success' })
-    await flushPromises()
-    await vi.waitFor(() => expect(useConfigStore().models[0].connectionTest?.status).toBe('ok'))
+    await secondDone
+    await waitForModelTest(() => expect(useConfigStore().models[0].connectionTest?.status).toBe('ok'))
     first.resolve({ ok: false, message: 'old synthetic failure' })
+    await firstDone
     await flushPromises()
     await useConfigStore().saveConfig()
 
     expect(useConfigStore().models[0].connectionTest?.status).toBe('ok')
     expect(wrapper.get('.model-card').text()).toContain('连接正常')
     expect(wrapper.get('.model-card').text()).not.toContain('测试失败')
-  })
+  }, 30_000)
 
   it('distinguishes an active test from an interrupted testing record after reload', async () => {
     const model = addLegacyModel()
@@ -1047,28 +1066,29 @@ describe('模型连接测试结果持久化', () => {
     store.finishModelConnectionTest(attempt)
 
     const firstWrapper = mountSettings()
-    await vi.waitFor(() => expect(firstWrapper.get('.model-card').text()).toContain('上次测试未完成'))
+    await waitForModelTest(() => expect(firstWrapper.get('.model-card').text()).toContain('上次测试未完成'))
     expect(firstWrapper.get('.model-tested-at').attributes('datetime')).toBe('2026-11-10T01:02:03.000Z')
     firstWrapper.unmount()
     await router.push('/settings')
 
     const activeAttempt = store.beginModelConnectionTest(model.id, 'browser')!
     const activeWrapper = mountSettings()
-    await vi.waitFor(() => expect(activeWrapper.get('.model-card').text()).toContain('测试中...'))
+    await waitForModelTest(() => expect(activeWrapper.get('.model-card').text()).toContain('测试中...'))
     await store.recordModelConnectionTest(activeAttempt, {
       status: 'testing', testedAt: '2026-11-10T01:02:04.000Z', fingerprint, environment: 'browser',
     })
     await flushPromises()
     expect(activeWrapper.get('.model-card').text()).toContain('测试中...')
     store.finishModelConnectionTest(activeAttempt)
-  })
+  }, 30_000)
 
   it('reopens with the persisted successful result and test time', async () => {
     addLegacyModel()
     vi.mocked(testConnection).mockResolvedValue({ ok: true, message: 'reopen synthetic success' })
     const firstWrapper = mountSettings()
-    runCardConnectionTest(firstWrapper)
-    await vi.waitFor(() => expect(useConfigStore().models[0].connectionTest?.status).toBe('ok'))
+    const finished = runCardConnectionTest(firstWrapper)
+    await waitForModelTest(() => expect(useConfigStore().models[0].connectionTest?.status).toBe('ok'))
+    await finished // 切换 Pinia 前等旧 store 完成连接测试和保存。
     const testedAt = useConfigStore().models[0].connectionTest!.testedAt
     firstWrapper.unmount()
     await router.push('/settings')
@@ -1077,9 +1097,9 @@ describe('模型连接测试结果持久化', () => {
     const restored = useConfigStore()
     await restored.loadConfig()
     const reopened = mountSettings()
-    await vi.waitFor(() => expect(reopened.get('.model-card').text()).toContain('连接正常'))
+    await waitForModelTest(() => expect(reopened.get('.model-card').text()).toContain('连接正常'))
     expect(reopened.get('.model-tested-at').attributes('datetime')).toBe(testedAt)
-  })
+  }, 30_000)
 
   it('shows official website, QQ group info/QR in About and API key shortcut + SiliconFlow invite link in model form', async () => {
     const wrapper = mountSettings()

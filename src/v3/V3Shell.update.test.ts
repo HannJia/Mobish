@@ -2,10 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { shallowMount } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { nextTick, ref, toRaw } from 'vue'
 import V3Shell from './V3Shell.vue'
 import { useAppUpdateStore } from '@/stores/appUpdate'
 import { useCloudSyncStore } from '@/stores/cloudSync'
+import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
+import { toasts } from './shell'
 import type { AppUpdateState } from '@/types/update'
 
 vi.mock('vue-router', () => ({
@@ -15,9 +17,12 @@ vi.mock('vue-router', () => ({
 
 let pinia: ReturnType<typeof createPinia>
 let wrapper: ReturnType<typeof shallowMount>
+const notice = ref<{ novelId: string; chapterIndexes: number[] } | null>(null)
 beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
+  // 对外只读，测试里换成能写的。
+  Object.assign(toRaw(useReconstructionWorkspaceStore()), { reopenedNotice: notice })
   wrapper = shallowMount(V3Shell, { global: { plugins: [pinia], stubs: {
     RouterLink: { template: '<a><slot /></a>' }, RouterView: { template: '<div />' },
   } } })
@@ -95,4 +100,12 @@ describe('版本号更新提醒', () => {
     await nextTick()
     expect(wrapper.find('.rail-update-dot').exists()).toBe(false)
   })
+})
+
+it('别处的改动让后面的章退回「写作中」时，在任何页面都提示', async () => {
+  toasts.splice(0)
+  notice.value = { novelId: 'n', chapterIndexes: [1, 2] }
+  await nextTick()
+  expect(toasts.map(item => item.text)).toEqual([expect.stringContaining('第 2、3 章参考的内容变了，退回「写作中」，正文没动')])
+  toasts.splice(0)
 })

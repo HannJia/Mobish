@@ -358,6 +358,36 @@ describe('ChapterList autonomous run integration', () => {
     expect(callAI).not.toHaveBeenCalled()
   })
 
+  it('改章节号时范围跟着输入变，不用等离开输入框', async () => {
+    const { book } = shortcutBook()
+    const wrapper = shallowMount(ChapterList, { global: { renderStubDefaultSlot: true, stubs: { V3Number: false } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '批量生成空章')!.trigger('click')
+    await flushPromises()
+    const [start, end] = wrapper.findAll<HTMLInputElement>('.autonomous-run-fields input')
+    const type = async (input: typeof start, value: string) => { input.element.value = value; await input.trigger('input') }
+    await type(end, '6')
+    expect(wrapper.text()).toContain('当前范围：第 3 至第 6 章')
+    expect(wrapper.findAllComponents({ name: 'V3Number' })[1].props('value')).toBe(4)
+    // 还没输完或超出范围时，显示离开输入框后会得到的范围。
+    await type(end, '1')
+    expect(wrapper.text()).toContain('当前范围：第 3 至第 3 章')
+    await type(end, '')
+    expect(wrapper.text()).toContain('当前范围：第 3 至第 4 章')
+    await type(end, '99')
+    expect(wrapper.text()).toContain(`当前范围：第 3 至第 ${book.chapters.length} 章`)
+    await end.setValue('5')
+    await end.trigger('change')
+    expect(wrapper.text()).toContain('当前范围：第 3 至第 5 章')
+    await type(start, '6')
+    expect(wrapper.text()).toContain('结束章节在起始章节前面，请改到第 6 章或之后。')
+    await start.trigger('change')
+    expect(wrapper.text()).not.toContain('当前范围')
+    await type(end, '6')
+    expect(wrapper.text()).toContain('当前范围：第 6 至第 6 章')
+    expect(autonomous.execute).not.toHaveBeenCalled()
+  })
+
   it('uses the existing processor and persistence only after confirmation and keeps generated candidates out of prose and Canon', async () => {
     await useRealAutonomousPipeline()
     const { book } = shortcutBook(), workspace = useReconstructionWorkspaceStore()

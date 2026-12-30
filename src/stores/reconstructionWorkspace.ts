@@ -12,7 +12,8 @@ import { defineStore } from 'pinia'
 import { loadReconstructionWorkspace, saveReconstructionWorkspace, commitEditorDraftCommand, type ReconstructionWorkspaceSnapshot } from '@/services/db/reconstruction'
 import type { CharacterEditorPayload, EditorDraft, EditorDraftCommand } from '@/types/editorRecovery'
 import { applyEditorDraftCommand, editorDraftVersion } from '@/services/editorRecovery'
-import { editDefinitionsWithImpact } from '@/services/storyImpactTransactions'
+import { appendStoryImpactReport, editDefinitionsWithImpact } from '@/services/storyImpactTransactions'
+import { captureStoryImpact } from '@/services/storyImpactAnalysis'
 import { assertEditorDraft, assertEditorPayload } from '@/services/editorRecoveryValidation'
 import { saveReconstructionRun } from '@/services/db/reconstructionRuns'
 import { reviseAiRunLimits } from '@/services/reconstructionAiBudget'
@@ -46,7 +47,7 @@ import { saveWritingSuggestion, type SaveWritingSuggestionInput } from '@/servic
 import { useNovelStore } from './novel'
 import { useKnowledgeStore } from './knowledge'
 import { prepareStoryReviewIdentities, reviewWarmupDelay, withStoryReviewInvalidationAsync } from '@/services/chapterReviewInvalidation'
-import { retainFinalizedChapterStatuses } from '@/services/chapterReviewInvalidationRequests'
+import { FINISHED_STATUSES, retainFinalizedChapterStatuses } from '@/services/chapterReviewInvalidationRequests'
 import type { ChapterOrderOperation } from '@/services/chapterDeletionTransactions'
 import { projectTransferBusy, cloudApplyBusy, appUpdateInstalling, isDraftFlushTokenActive, type DraftFlushToken } from '@/services/appLifecycle'
 import type { Novel } from '@/types/novel'
@@ -93,6 +94,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
   const aiRunsByNovel = ref<Record<string, AiRun[]>>({})
   const storyMemoriesByNovel = ref<Record<string, StoryMemoryRecord[]>>({})
   const impactReportsByNovel = ref<Record<string, StoryImpactReport[]>>({})
+  const reopenedNotice = ref<{ novelId: string; chapterIndexes: number[] } | null>(null)
   const chapterOutlineCandidatesByNovel = ref<Record<string, ChapterOutlineCandidate[]>>({})
   const outlineOpeningChecksByNovel = ref<Record<string, OutlineOpeningCheck[]>>({})
   const persistenceByNovel = new Map<string, Promise<unknown>>()
@@ -777,6 +779,8 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     assertAvailable()
     return serializePersistence(novelId, async () => {
       let before!: ReconstructionWorkspaceSnapshot, committed!: ReconstructionWorkspaceSnapshot, didCommit = false
+      const finished = new Map<string, string>()
+      let reopened!: Set<string>
       const value = await useNovelStore().transactNovel(novelId, async novel => {
         assertAvailable()
         const expected = await readStoryAggregate(novelId)
@@ -784,10 +788,12 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
         before = JSON.parse(JSON.stringify(currentWorkspace(novelId, expected.workspace)))
         committed = JSON.parse(JSON.stringify(before))
         const aggregate = { novel, workspace: committed }
+        for (const row of novel.chapters) if (FINISHED_STATUSES.includes(row.status)) finished.set(row.id, row.content)
         const reviewed = await withStoryReviewInvalidationAsync(aggregate, useKnowledgeStore().knowledgeBases,
           typeof operation === 'function' ? () => operation(aggregate, prepared) : operation)
         const value = reviewed.value
         if (skipPersistence?.(value)) return { value, persist: null }
+        reopened = reviewed.reopened
         didCommit = true
         return { value, persist: () => saveStoryAggregate(aggregate, expected, options?.revisionAcceptance?.(prepared), () => {
           assertLive?.()
@@ -797,6 +803,13 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
       if (!didCommit) return value
       rememberPersistedWorkspace(novelId, serializeWorkspace(committed))
       adoptWorkspace(novelId, mergeCommittedSnapshot(before, committed, currentWorkspace(novelId, before)))
+      if (reopened.size) {
+        // 保存期间作者可能继续写，按合并后的正文和状态提示。
+        const chapterIndexes = useNovelStore().getNovel(novelId)!.chapters
+          .filter(row => reopened.has(row.id) && row.status === 'writing' && finished.get(row.id) === row.content)
+          .map(row => row.chapterIndex).sort((a, b) => a - b)
+        if (chapterIndexes.length) reopenedNotice.value = { novelId, chapterIndexes }
+      }
       return value
     })
   }
@@ -863,9 +876,15 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     const result = await transactStory(novelId, aggregate => {
       signal?.throwIfAborted()
       const { novel } = aggregate, now = new Date().toISOString()
+      const before = captureStoryImpact(novel, aggregate.workspace)
       const count = carryStoryChanges(aggregate, chapterId, now)
       const dataChanged = carryDataPanelReferences(novel, novel.chapters.find(row => row.id === chapterId)!)
       if (!count && dataChanged) finishChapterCarry(novel, chapterId, now)
+      if (count || dataChanged) {
+        const target = before.refs.get(JSON.stringify(['chapter', chapterId]))!
+        const fields = [...(count ? ['canonMutations'] : []), ...(dataChanged ? ['dataPanels'] : [])]
+        appendStoryImpactReport(aggregate, before, [{ target, action: 'confirm', fields }], [], now, () => crypto.randomUUID(), undefined, 'changed-inputs')
+      }
       return { count, dataChanged }
     }, value => !value.count && !value.dataChanged, ensureCurrent)
     return result.count
@@ -936,10 +955,19 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
 
   async function applyImportDraft(novelId: string, draft: ImportDraft, value: string): Promise<'applied' | 'conflict'> {
     const captured: ImportDraft = JSON.parse(JSON.stringify(draft))
-    const result = await transactStory(novelId, ({ novel }) => {
+    const result = await transactStory(novelId, aggregate => {
+      const { novel } = aggregate
+      const before = captureStoryImpact(novel, aggregate.workspace)
       const [current] = draftField(novel, captured.target)
       const outcome = applyDraftToNovel(novel, captured, value)
-      return { outcome, changed: outcome === 'applied' && current !== value }
+      const changed = outcome === 'applied' && current !== value
+      if (changed) {
+        const edit = captured.target
+        const target = before.refs.get(JSON.stringify(edit.kind === 'volume' ? ['volume', edit.volumeId] : ['novel', novelId]))!
+        const fields = [edit.kind === 'volume' ? edit.field : edit.kind === 'outline' ? 'outline' : 'settings']
+        appendStoryImpactReport(aggregate, before, [{ target, action: 'update', fields }], [], new Date().toISOString(), () => crypto.randomUUID(), undefined, 'changed-inputs')
+      }
+      return { outcome, changed }
     }, result => !result.changed)
     return result.outcome
   }
@@ -1086,6 +1114,7 @@ export const useReconstructionWorkspaceStore = defineStore('reconstructionWorksp
     aiRunsByNovel,
     storyMemoriesByNovel,
     impactReportsByNovel,
+    reopenedNotice: computed(() => reopenedNotice.value),
     chapterOutlineCandidatesByNovel,
     outlineOpeningChecksByNovel,
     getStoryMemories,

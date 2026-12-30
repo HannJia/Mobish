@@ -91,6 +91,10 @@ function impactChangeForAcceptedCandidate(aggregate: StoryAggregate, candidate: 
     kind = 'chapter'
     id = record.chapterId
     fields = ['storyTime']
+  } else if (candidate.type === 'fact') {
+    // 只补上性别时没有人物设定修订。
+    kind = 'character'
+    fields = ['gender']
   } else if (candidate.type === 'state') {
     kind = 'character'
     const value = JSON.parse(candidate.proposedValue) as { characterId?: string }
@@ -132,10 +136,11 @@ export function acceptStoryChange(aggregate: StoryAggregate, candidateId: string
   aggregate.workspace.canonMutations.push(record)
   aggregate.novel.updatedAt = now
   refreshDecisionSnapshot(aggregate, candidate.chapterId, version)
-  if (mutation.changed) {
+  // 值没变也可能重新有了正文依据。
+  if (mutation.changed || record.entityChanges?.length) {
     const change = impactChangeForAcceptedCandidate(aggregate, accepted, record, beforeImpact)
     if (change) {
-      const reviewChapterIds = invalidateWrittenChapterReviews(aggregate, [candidate.chapterId])
+      const reviewChapterIds = mutation.changed ? invalidateWrittenChapterReviews(aggregate, [candidate.chapterId]) : []
       appendStoryImpactReport(aggregate, beforeImpact, [change], reviewChapterIds, now, () => candidateId)
     }
   }

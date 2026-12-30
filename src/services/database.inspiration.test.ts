@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { stubBrowserDatabase } from '@/test/browserDatabase'
 import { readIndexedDatabase } from './browserDatabaseStorage'
+
+// 首条用例冷启动 ./database，单跑约 1.9 秒，并行时可能超过 5 秒。
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
+
 const memory = new Map<string, string>()
 beforeEach(() => {
   stubBrowserDatabase()

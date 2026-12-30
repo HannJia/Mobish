@@ -128,10 +128,10 @@ describe('写作上下文', () => {
     for (const fact of ['白鹭转交的父亲亲笔信', '明确不知情', '镇海司', '信任', '南城盐仓失火', '渔户围堵府衙']) {
       expect(context.outlineContext).toContain(fact)
     }
-    expect(context.outlineContext.length).toBeLessThanOrEqual(8000)
+    expect(context.outlineContext.length).toBeLessThanOrEqual(8000 + 2 + context.worldSettings!.length)
     expect(context.outlineContext.match(/时间来源未知/g)?.length || 0).toBeLessThanOrEqual(4)
     expect(context.outlineContext).toContain('不得从全局最新时钟补值')
-  })
+  }, 30_000) // 构造 200 章样例并拼接写作资料，单跑约 1.3 秒，并行时可能超过 5 秒。
   it('事实卡和检索记忆区分基础值与装备后的生效值', () => {
     const novel = createNovel(['林青'])
     novel.dataPanels = [
@@ -190,6 +190,56 @@ describe('写作上下文', () => {
     const ctx = buildWritingContext(novel, novel.chapters[0], 2000)
     expect(ctx.outlineContext.length).toBeLessThan(2000)
     expect(ctx.chapterGuidance).toContain('林青与苏瑶进入秘境')
+  })
+
+  it('写作在结构化状态之后、故事时间和总纲之前带上背景，审校的资料原样保留', () => {
+    const novel = createNovel([])
+    novel.settings.worldBuilding.specialRules = '夜里禁行'
+    const context = (rawTitle = false) => buildWritingContext(novel, novel.chapters[0], 8000, undefined, [], [], [], rawTitle)
+    const before = context(true)
+    expect(context().outlineContext).not.toContain('【世界设定')
+    Object.assign(novel.settings.worldBuilding, { worldType: '港城', worldScale: '三岛', socialStructure: '船帮自治', techLevel: '蒸汽' })
+    novel.settings.coreConflict.factionConflicts = '船帮与盐商'
+    novel.settings.powerSystem = { systemName: '潮术', levelHierarchy: '三境', combatStyleDesc: '借水势', auxiliarySystems: '阵法' }
+    novel.settings.otherSettings = '以贝为钱'
+    const writing = context()
+    expect(writing.worldSettings).toContain('世界类型：港城\n世界规模：三岛\n社会结构：船帮自治\n科技水平：蒸汽\n势力对立：船帮与盐商')
+    expect(writing.worldSettings).toContain('体系名称：潮术\n等级划分：三境\n战斗风格：借水势\n辅助体系：阵法\n其他设定：以贝为钱')
+    expect(writing.worldSettings).not.toContain('夜里禁行')
+    expect(writing.outlineContext).toContain(writing.structuredState + '\n\n' + writing.worldSettings + '\n\n【按章故事时间')
+    expect(writing.outlineContext).toContain('【世界设定')
+    expect(writing.outlineContext.indexOf('【世界设定')).toBeLessThan(writing.outlineContext.indexOf('总大纲'))
+    expect(context(true)).toStrictEqual(before)
+    novel.settings.worldBuilding.worldType = '山城'
+    expect(context().outlineContext).toContain('世界类型：山城')
+    expect(context().outlineContext).not.toContain('世界类型：港城')
+  })
+
+  it('长项平分篇幅，保留后面的短项和原来能放下的知识库、语义召回', () => {
+    const novel = createNovel([])
+    novel.knowledgeBaseIds = ['港口']
+    const knowledge = [{ id: '港口', name: '港口', description: '', createdAt: novel.createdAt, entries: [
+      { id: '灯塔', category: '地点', title: '灯塔', content: '秘境入口在灯塔下', summary: '', tags: [],
+        createdAt: novel.createdAt, updatedAt: novel.updatedAt },
+    ] }]
+    const context = (size: number) => buildWritingContext(novel, novel.chapters[0], size, undefined, [], [], knowledge)
+    const before = context(1000).outlineContext
+    expect(before).toContain('【知识库')
+    expect(before).toContain('秘境入口在灯塔下')
+    novel.settings.worldBuilding.worldType = '海'.repeat(3000)
+    novel.settings.powerSystem.systemName = '潮术'
+    novel.settings.otherSettings = '以贝为钱'
+    const writing = context(1000)
+    expect(writing.worldSettings).toHaveLength(800)
+    expect(writing.worldSettings).toContain('海…\n体系名称：潮术\n其他设定：以贝为钱')
+    expect(writing.outlineContext.replace('\n\n' + writing.worldSettings, '')).toBe(before)
+    novel.settings.worldBuilding.socialStructure = '船'.repeat(3000)
+    for (const [size, limit] of [[10000, 1000], [32000, 1500]]) {
+      const block = context(size).worldSettings!
+      expect(block.length).toBeLessThanOrEqual(limit)
+      expect(block).toContain('海'.repeat(400) + '…')
+      expect(block).toContain('船'.repeat(400) + '…\n体系名称：潮术')
+    }
   })
 
   it('角色内容变化但数量不变时缓存会失效', () => {

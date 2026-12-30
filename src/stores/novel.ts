@@ -36,8 +36,9 @@ import { confirmDataChapterTime, confirmStoryTimeRelative } from '@/services/dat
 import type { StoryImpactChange, StoryImpactKind } from '@/types/storyImpact'
 import { captureStoryImpact } from '@/services/storyImpactAnalysis'
 import { appendStoryImpactReport, captureStoryContextBaseline, editCharacterFieldsWithImpact, editDefinitionsWithImpact, editNovelContextWithImpact, editStoryArcWithImpact,
-  editVolumeWithImpact, editVolumeCollectionWithImpact, invalidateWrittenChapterReviews,
+  editVolumeWithImpact, editVolumeCollectionWithImpact, editWorldSettings, invalidateWrittenChapterReviews,
   type StoryContextField } from '@/services/storyImpactTransactions'
+import type { WorldSettingsForm } from '@/services/worldSettings'
 import { captureReplacementBodies, retainChapterStatus, retainFinalizedChapterStatuses } from '@/services/chapterReviewInvalidationRequests'
 import { normalizeSecretSettings } from '@/services/storySecrets'
 import { applyStoryArcEdit, type StoryArcEdit, type ArcEditImpact } from '@/services/storyArcEditing'
@@ -326,6 +327,12 @@ export const useNovelStore = defineStore('novel', () => {
     }
     return useReconstructionWorkspaceStore().transactStory(novelId, aggregate =>
       editCharacterFieldsWithImpact(aggregate, captured, new Date().toISOString(), generateId), changed => !changed)
+  }
+
+  async function saveWorldSettings(novelId: string, form: WorldSettingsForm, expected: WorldSettingsForm) {
+    const captured = { ...form }, baseline = { ...expected }
+    return useReconstructionWorkspaceStore().transactStory(novelId, aggregate =>
+      editWorldSettings(aggregate, captured, baseline, new Date().toISOString(), generateId), changed => !changed)
   }
 
   function setCover(id: string, coverId: string) {
@@ -1633,6 +1640,7 @@ export const useNovelStore = defineStore('novel', () => {
     setCoverAsset,
     setCoverLayout,
     setCharacterFields,
+    saveWorldSettings,
     setChapterLengthPolicy,
     saveChapterLengthPolicy,
     setStatus,

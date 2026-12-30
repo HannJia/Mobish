@@ -40,6 +40,13 @@ describe('写作辅助协议', () => {
     expect(messages[1].content).toContain('门上的雪痕')
   })
 
+  it('结构化状态超过七千字时，建议也能读到后面的世界设定', () => {
+    const worldSettings = '【世界设定】\n体系名称：潮术'
+    const outlineContext = '甲'.repeat(7100) + '\n\n' + worldSettings
+    const [, prompt] = buildWritingAdvicePrompt(novel, chapter, '', 'scene', { ...context, outlineContext, worldSettings })
+    expect(prompt.content).toContain(worldSettings)
+  })
+
   it('长章正文保留开头与最新结尾，省略中段', () => {
     const beginning = `城门打开。\n${'甲'.repeat(2994)}`
     const ending = `${'乙'.repeat(2994)}\n火把熄灭。`

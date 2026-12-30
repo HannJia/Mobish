@@ -2216,8 +2216,11 @@ const FIELD_LABELS: Record<string, string> = {
   'creationDraft.skeletons': '故事骨架',
   'creationDraft.outlineCandidate': '大纲候选',
   creationDraft: '创作草稿',
+  settings: '作品设定',
+  canonMutations: '故事变化',
+  dataPanels: '数据面板',
 }
-const formatRecordField = (field: string) => FIELD_LABELS[field] || field
+const formatRecordField = (field: string) => FIELD_LABELS[field] || '其他设定'
 
 const recordEntries = computed(() => {
   const reports = workspace.getImpactReports(novelId.value) || []

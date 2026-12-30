@@ -94,7 +94,7 @@
       <WriteSearchPanel v-if="find.open" ref="findPanel" :chapters="chapters" :volume-chapter-ids="currentGroup?.chapters.map(item => item.id) ?? []"
         :current-chapter-id="chapterId" :current-content="session.content.value" :find-places="findReplacePlaces" :count-kept="countKeptPlaces" :count-changes="countStoryChanges" :apply-replace="applyBookReplace" :undo-replace="undoBookReplace" @jump="onFind" />
       <WriteChapterTree ref="chapterTree" :visible="!find.open" :groups="chapterGroups" :closed-groups="closedGroups" :current-chapter-id="chapterId"
-        :active-chapter-id="session.chapter.value.id" :live="treeLive" :pending-chapter-id="pendingChapterId" :completing-chapter-id="completingChapterId" :delete-disabled="busyExceptSave || deletingChapter"
+        :active-chapter-id="session.chapter.value.id" :live="treeLive" :pending-chapter-id="pendingChapterId" :completing-chapter-id="completingChapterId" :reopened-ids="reopenedIds" :delete-disabled="busyExceptSave || deletingChapter"
         :scenes="scenes" :selected-scene-id="selectedSceneId" @open="openChapter" @delete="askDeleteChapter" @scene="openScene" @toggle="toggleGroup"
         @plan="number => router.push({ path: `/plan/${novelId}`, query: { view: 'outlines', planChapter: String(number) } })" />
       <div v-show="!find.open" class="tree-foot">
@@ -114,6 +114,8 @@
         <span>{{ previousPendingCanon.summary }}</span>
         <router-link v-if="previousPendingCanon.route" class="m-btn xs" :to="previousPendingCanon.route">去确认上一章入典</router-link>
       </div>
+      <div v-if="reopenedReason" class="write-banner reopened-banner" role="status"><V3Icon name="info" size="s" /><span>{{ reopenedReason }}。再点一次「完成本章」：会重新审校，核对过的故事变化没变就自动沿用。</span>
+        <button type="button" class="m-btn xs" :disabled="busy" @click="openCompletion($event)">完成本章</button></div>
       <div v-if="displayStatus === 'finalized'" class="write-banner finalized-banner"><V3Icon :name="locked ? 'lock' : 'check'" size="s" /><span>{{ locked ? '本章已锁定，正文只读。' : recheckReason ? `本章已定稿。${recheckReason}，可以重审，不重审也保持定稿。` : '本章已定稿。仍可修订，保存修改后需要重新审校。' }}</span>
         <button v-if="recheckReason" type="button" class="m-btn xs" :disabled="busy" @click="reviewChapter">重审本章</button></div>
       <ImportSummaryBar :novel-id="novelId" />
@@ -565,7 +567,7 @@ import ChapterCompletionProgress, { COMPLETION_STEPS } from './ChapterCompletion
 import { useWritingAdvisor } from '@/composables/useWritingAdvisor'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { useNovelStore } from '@/stores/novel'
-import { WORKFLOW_STEPS, chapterDot, finalizedRecheckReason, deriveChapterPendingCanon, derivePreviousChapterPendingCanon, storyTimeWaitText } from '../selectors/chapterWorkflow'
+import { WORKFLOW_STEPS, chapterDot, finalizedRecheckReason, reopenedChapter, reopenedChapterIds, reopenedText, deriveChapterPendingCanon, derivePreviousChapterPendingCanon, storyTimeWaitText } from '../selectors/chapterWorkflow'
 import { anchorFindings, candidateAnchor, fixableFindingAnchors, locateQuote, relocateFindings, revisionPreview, type Anchor } from './marks'
 import { editedSegment, revisionDiff } from './revisionDiff'
 import RevisionDiffView from './RevisionDiffView.vue'
@@ -906,6 +908,19 @@ const currentChapterDot = computed(() => displayStatus.value === 'needs_revision
 const recheckReason = computed(() => displayStatus.value === 'finalized' && session.novel.value && session.chapter.value
   ? finalizedRecheckReason(session.novel.value, session.chapter.value, session.workflow.value?.reviewCurrent === true,
     session.latestReview.value, workspace.getCanonMutations(session.novel.value.id)) : '')
+/** 完成过、正文没再动，却因为别处的改动退回「写作中」：说明是哪里改了。 */
+const reopenedReason = computed(() => {
+  const novel = session.novel.value, chapter = session.chapter.value
+  if (!novel || !chapter || !session.saved.value || ai.completeBusy.value || ai.reviewBusy.value) return ''
+  const reopened = reopenedChapter(novel, chapter, session.latestReview.value, workspace.getImpactReports(novel.id), workspace.getCanonMutations(novel.id))
+  return reopened ? reopenedText(reopened) : ''
+})
+const reopenedIds = computed<Set<string>>(old => {
+  const novel = session.novel.value
+  const ids = novel ? reopenedChapterIds(novel, workspace.getChapterReviews(novel.id), workspace.getImpactReports(novel.id)) : new Set<string>()
+  // 每次保存都会重算，结果一样就沿用原来那份，不让整棵目录跟着重画。
+  return old && old.size === ids.size && [...ids].every(id => old.has(id)) ? old : ids
+})
 const wordCount = computed(() => session.content.value.replace(/\s/g, '').length)
 const todayWordStats = computed(() => {
   const entry = writingLog.value[dayKey()]
@@ -2176,7 +2191,7 @@ const previousPendingCanon = computed(() => {
 .review-seg small { color: var(--ink-3); font-size: 12px; }
 .revision-bulk { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; color: var(--ink-2); }
 .tree-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 7px; color: var(--ink-3); font-size: 12px; }.tree-progress { display: flex; justify-content: space-between; gap: 8px; }.tree-progress .m-num { white-space: nowrap; }.tree-foot a { display: flex; align-items: center; font-size: 12px; }
-.write-banner { max-width: 840px; margin: 0 auto 14px; display: flex; gap: 10px; align-items: flex-start; padding: 9px 14px; border-radius: 8px; background: var(--dai-soft); color: var(--dai); font-size: 12px; }.write-banner .icon { margin-top: 3px; }.finalized-banner { background: var(--qing-soft); color: var(--qing); }
+.write-banner { max-width: 840px; margin: 0 auto 14px; display: flex; gap: 10px; align-items: flex-start; padding: 9px 14px; border-radius: 8px; background: var(--dai-soft); color: var(--dai); font-size: 12px; }.write-banner .icon { margin-top: 3px; }.finalized-banner { background: var(--qing-soft); color: var(--qing); }.reopened-banner { background: var(--zi-soft); color: var(--zi); }
 .paper { --paper-inset: 48px; --margin-w: 198px; flex: 1 1 0; min-height: 0; width: 100%; max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; background: var(--paper); border-radius: 4px; box-shadow: var(--shadow-2); padding: 56px var(--margin-w) 64px var(--paper-inset); position: relative; transition: max-width .18s ease, padding .18s ease, border-radius .18s ease; }
 .paper.mobile-preview { --paper-inset: 20px; --margin-w: 0px; max-width: 430px; padding: 28px 20px 48px; border-radius: 22px; }
 .paper.mobile-preview::after { inset: 7px; border-radius: 16px; }

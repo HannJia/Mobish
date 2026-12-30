@@ -11,6 +11,8 @@ import { buildPlotSkeletonFromOutline, confirmCreationSkeleton,  createCreationD
 import { approveScenePlans, confirmChapterPlan, normalizeScenePlans, proposeScenePlans } from '@/services/reconstructionPlanning'
 import { appendEntityRevision, captureEntityRevision } from '@/services/entityProvenance'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
+import { createChapterSourceBinding } from '@/services/derivedSources'
 import type { EventLogEntry, StoryArcNode, StoryArc } from '@/types/novel'
 
 const { route, replace } = vi.hoisted(() => ({
@@ -206,6 +208,25 @@ describe('V3 规划三栏与真实投影', () => {
     expect(JSON.stringify(workspace.getCreationDraft(novel.id))).toBe(draftBefore)
   })
 
+  it('因为前面改过退回「写作中」的章标出「需重审」，作者改过正文后只显示写作中', async () => {
+    const { novels, novel, workspace } = book()
+    novels.addChapter(novel.id, { title: '旧案', content: '城主还活着。' })
+    novels.addChapter(novel.id, { title: '来信', content: '林澈没有拆信。' })
+    const [first, second] = novel.chapters
+    first.updatedAt = '2026-01-03'
+    second.status = 'writing'; second.updatedAt = '2026-01-01'; second.summary = '林澈没有拆信。'
+    second.summarySource = createChapterSourceBinding(second, second.summary, 'author', '2026-01-02')
+    vi.spyOn(workspace, 'getChapterReviews').mockReturnValue([{ id: 'review', chapterId: second.id, sourceVersionId: buildChapterReviewSourceVersion(second.content, '旧资料'),
+      status: 'ready_to_finalize', startedAt: '2026-01-02', completedAt: '2026-01-02', findings: [], candidateChanges: [], deterministicChecksPassed: true }])
+    vi.spyOn(workspace, 'getImpactReports').mockReturnValue([{ id: 'impact', novelId: novel.id, version: 1, createdAt: '2026-01-03', beforeVersion: 'a', afterVersion: 'b',
+      changes: [], affected: [], mentions: [], reviewPolicy: 'changed-inputs', reviewChapterIds: [second.id] }])
+    route.query = { view: 'overview', planChapter: '2' }
+    await mountPlan()
+    expect(wrapper!.get('.detail-tags').text()).toContain('写作中 · 需重审')
+    second.content += '雨停了。'
+    await flushPromises()
+    expect(wrapper!.get('.detail-tags').text()).not.toContain('需重审')
+  })
   it('跨章规划单独列出，不冒充本章章纲或制造区间内全部章节', async () => {
     const { novels, novel } = book()
     novels.addChapter(novel.id, { title: '空章', content: '' })

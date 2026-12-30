@@ -21,7 +21,7 @@ interface ReviewInvalidationScope {
   previousChapterTimes: Map<string, StoryTimeProjection>
   replacement?: ReplacementInputs
 }
-const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
+export const FINISHED_STATUSES: ReadonlyArray<Chapter['status']> = ['completed', 'reviewed', 'finalized']
 const scopes = new WeakMap<Novel, ReviewInvalidationScope>()
 
 export function previousChapterTimes(novel: Novel) {

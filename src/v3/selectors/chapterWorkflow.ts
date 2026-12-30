@@ -3,6 +3,7 @@
 // 真正的校验仍在事务里执行，界面显示“可定稿”不代表跳过事务校验。
 import type { Chapter, Novel } from '@/types/novel'
 import type { CandidateChange, CanonMutationRecord, ChapterReview, ChapterWorkflowStatus, ReviewFinding } from '@/types/reconstruction'
+import type { StoryImpactReport } from '@/types/storyImpact'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 import { buildChapterReviewSignature, buildChapterReviewSourceVersion, matchesChapterReviewBody } from '@/services/chapterReviewIdentity'
 import { isReviewCoverageComplete, normalizeStoredReviewCoverage } from '@/services/chapterReviewAcceptance'
@@ -156,22 +157,122 @@ export function derivePreviousChapterPendingCanon(novel: Pick<Novel, 'id' | 'cha
   return previous ? deriveChapterPendingCanon(novel.id, previous, candidates, '上一章') : null
 }
 
+type ChapterMutation = Pick<CanonMutationRecord, 'chapterId' | 'appliedAt'>
+type ReviewImpact = Pick<StoryImpactReport, 'createdAt' | 'reviewChapterIds'>
+
+type ChapterSummaryStatusCacheEntry = {
+  content: Chapter['content']
+  summary: Chapter['summary']
+  summarySource: Chapter['summarySource']
+  status: ReturnType<typeof getChapterSummaryStatus>
+}
+
+// 避免同一章节重复算正文指纹
+const chapterSummaryStatusCache = new WeakMap<Chapter, ChapterSummaryStatusCacheEntry>()
+
+function getCachedChapterSummaryStatus(chapter: Chapter) {
+  const cached = chapterSummaryStatusCache.get(chapter)
+  if (cached && cached.content === chapter.content && cached.summary === chapter.summary
+    && cached.summarySource === chapter.summarySource) return cached.status
+
+  const status = getChapterSummaryStatus(chapter)
+  chapterSummaryStatusCache.set(chapter, {
+    content: chapter.content,
+    summary: chapter.summary,
+    summarySource: chapter.summarySource,
+    status,
+  })
+  return status
+}
+
+function changedEarlierChapters(novel: Pick<Novel, 'chapters'>, chapter: Chapter, completedAt: string,
+  canonMutations?: readonly ChapterMutation[]): number[] {
+  const applied = new Set(canonMutations?.filter(row => row.appliedAt > completedAt).map(row => row.chapterId))
+  // 重新审校、重新完成会刷新 updatedAt，不能单独据此判断正文和总结是否改过。
+  return novel.chapters.filter(row => row.chapterIndex < chapter.chapterIndex && (applied.has(row.id) || row.updatedAt > completedAt))
+    .filter(row => {
+      if (applied.has(row.id) || row.summarySource === undefined || row.summarySource.createdAt > completedAt) return true
+      return getCachedChapterSummaryStatus(row) !== 'current'
+    })
+    .map(row => row.chapterIndex).sort((a, b) => a - b)
+}
+
+export interface ReopenedChapter {
+  /** 按章序排列，空数组表示设定或资料改过。 */
+  earlier: number[]
+}
+
+function mayBeReopened(chapter: Chapter) {
+  return chapter.status === 'writing' && !chapter.contentReviewSignature && !!chapter.summarySource
+    && !!chapter.summary.trim() && !!chapter.content.trim()
+}
+
+function matchingReviewTime(chapter: Chapter, review: ChapterReview | undefined) {
+  if (!review?.completedAt || review.status === 'failed' || review.status === 'running') return
+  if (getChapterSummaryStatus(chapter) === 'current' && matchesChapterReviewBody(review.sourceVersionId, chapter.content)) return review.completedAt
+}
+
+function* impactsAfter(reports: readonly ReviewImpact[], time: string) {
+  for (let i = reports.length - 1; i >= 0 && reports[i].createdAt > time; i--) yield reports[i]
+}
+
+export function reopenedChapter(novel: Pick<Novel, 'chapters'>, chapter: Chapter, latestReview: ChapterReview | undefined,
+  impactReports: readonly ReviewImpact[], canonMutations?: readonly ChapterMutation[]): ReopenedChapter | null {
+  if (!mayBeReopened(chapter) || !impactReports.length) return null
+  const time = matchingReviewTime(chapter, latestReview)
+  if (!time) return null
+  for (const report of impactsAfter(impactReports, time)) {
+    if (report.reviewChapterIds.includes(chapter.id)) return { earlier: changedEarlierChapters(novel, chapter, time, canonMutations) }
+  }
+  return null
+}
+
+export function reopenedChapterIds(novel: Pick<Novel, 'chapters'>, chapterReviews: readonly ChapterReview[],
+  impactReports: readonly ReviewImpact[]): Set<string> {
+  const ids = new Set<string>()
+  const candidates = novel.chapters.filter(mayBeReopened)
+  if (!candidates.length || !impactReports.length) return ids
+
+  const latest = new Map<string, ChapterReview>()
+  for (const review of chapterReviews) {
+    const previous = latest.get(review.chapterId)
+    if (!previous || (review.completedAt || review.startedAt).localeCompare(previous.completedAt || previous.startedAt) > 0) {
+      latest.set(review.chapterId, review)
+    }
+  }
+  const times = new Map<string, string>()
+  let oldest: string | undefined
+  for (const chapter of candidates) {
+    const time = matchingReviewTime(chapter, latest.get(chapter.id))
+    if (!time) continue
+    times.set(chapter.id, time)
+    if (!oldest || time < oldest) oldest = time
+  }
+  if (!oldest) return ids
+  for (const report of impactsAfter(impactReports, oldest)) {
+    for (const id of report.reviewChapterIds) {
+      const time = times.get(id)
+      if (time && report.createdAt > time) ids.add(id)
+    }
+    if (ids.size === times.size) break
+  }
+  return ids
+}
+
+export function reopenedText({ earlier }: ReopenedChapter): string {
+  const reason = !earlier.length ? '设定或资料改过' : earlier.length > 5 ? `前面 ${earlier.length} 章改过`
+    : `前面第 ${earlier.map(index => index + 1).join('、')} 章改过`
+  return reason + '，本章退回写作中，正文没变'
+}
+
 /** 定稿的章审校依据变了：状态不撤，只说明为什么可以重审。空字符串表示不用提。 */
 export function finalizedRecheckReason(novel: Pick<Novel, 'chapters'>, chapter: Chapter, reviewCurrent: boolean,
-  latestReview: ChapterReview | undefined, canonMutations?: readonly Pick<CanonMutationRecord, 'chapterId' | 'appliedAt'>[],
+  latestReview: ChapterReview | undefined, canonMutations?: readonly ChapterMutation[],
 ): '' | '正文替换过' | '前面改过' | '设定或资料改过' {
   if (chapter.status !== 'finalized' || reviewCurrent || !latestReview || !chapter.content.trim()) return ''
   if (!matchesChapterReviewBody(latestReview.sourceVersionId, chapter.content)) return '正文替换过'
   const { completedAt } = latestReview
-  if (completedAt) {
-    const earlier = new Set<string>()
-    for (const row of novel.chapters) {
-      if (row.chapterIndex >= chapter.chapterIndex) continue
-      if (row.updatedAt > completedAt) return '前面改过'
-      earlier.add(row.id)
-    }
-    if (canonMutations?.some(row => row.chapterId && row.appliedAt > completedAt && earlier.has(row.chapterId))) return '前面改过'
-  }
+  if (completedAt && changedEarlierChapters(novel, chapter, completedAt, canonMutations).length) return '前面改过'
   return '设定或资料改过'
 }
 

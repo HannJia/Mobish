@@ -18,8 +18,8 @@ import { volumeChapterRanges, volumeForChapterPlan } from './volumeParsing'
 import { scanOutline, volumeIntroduction, type OutlineScan } from './outlineLabels'
 import { recordCreationUpstreamCheck } from './creationUpstreamChecks'
 
-function splitRules(value: string): string[] {
-  return value.split(/[\n；;。]+/).map(item => item.trim()).filter(Boolean).slice(0, 20)
+export function splitRules(value: string): string[] {
+  return value.split(/[\n；;。]+/).map(item => item.trim()).filter(Boolean)
 }
 
 function sectionText(markdown: string, labels: string[]): string {
@@ -85,7 +85,7 @@ export function createCreationDraftFromNovel(novel: Novel, now: string): Creatio
     centralConflict: novel.settings.coreConflict.mainConflict,
     endingDirection: '',
     romanceDirection: [novel.settings.romance.romanceType, novel.settings.romance.developmentPace].filter(Boolean).join('，'),
-    worldRules: splitRules(novel.settings.worldBuilding.specialRules),
+    worldRules: splitRules(novel.settings.worldBuilding.specialRules).slice(0, 20),
     authorPreferences: novel.tags.slice(0, 12),
     ...(novel.storyClock?.origin ? { storyTimeOrigin: { day: novel.storyClock.origin.day, label: novel.storyClock.origin.label } }
       : novel.storyClock?.pendingOriginLabel ? { storyTimeOrigin: { label: novel.storyClock.pendingOriginLabel } } : {}),

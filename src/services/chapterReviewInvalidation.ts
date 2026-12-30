@@ -342,6 +342,7 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
     after = yield* reviewInputsSteps(aggregate, capturedKnowledge, order.beforeSignatures)
   }
   const invalidated = new Set<string>()
+  const reopened = new Set<string>()
   if (order || compare) for (const chapter of novel.chapters) {
     if (replacement?.replaced.has(chapter.id)) {
       if (chapter.content.trim()) invalidated.add(chapter.id)
@@ -378,6 +379,8 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
     // remain cleared until rereview.
     const retained = scope.retainedStatuses.get(chapter.id)
     if (retained && retained.content === chapter.content && retained.status === status) chapter.status = status
+    // 只记这次清除审校退回的章，排除操作本身已经重开的章。
+    if (current && chapter.status !== status) reopened.add(chapter.id)
     if (current) invalidated.add(chapter.id)
   }
   // Keep every returned registration array live while narrowing it to the actual
@@ -390,7 +393,7 @@ function* invalidationSteps<R>(aggregate: StoryAggregate, knowledge: KnowledgeBa
   // With no unresolved replacements the operation already cleared all affected
   // reviews before afterKey was taken. Only the report was filled in above.
   const settledKey = !compare || replacement?.unresolved.size === 0 ? afterKey : reviewInputsKey(aggregate, capturedKnowledge)
-  return { value, reviewChapterIds: [...invalidated], settledKey, partial: !!scope.replacement, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
+  return { value, reviewChapterIds: [...invalidated], reopened, settledKey, partial: !!scope.replacement, assertKnowledgeCurrent(currentKnowledge: KnowledgeBase[]) {
     if (reviewInputsKey(aggregate, currentKnowledge) === settledKey) return
     const after = runSync(identitiesFor(afterKey, () => inputsFromKey(afterKey)))
     const current = runSync(reviewInputsSteps(aggregate, currentKnowledge))

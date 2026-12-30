@@ -9,6 +9,8 @@ import { useKnowledgeStore } from '@/stores/knowledge'
 import { chatWithOptionalSearch } from '@/services/chatSearch'
 import { useReconstructionWorkspaceStore } from '@/stores/reconstructionWorkspace'
 import { createStoryMemoryBinding } from '@/services/storyMemory'
+import { captureDataPanelReferenceItem, recordDataPanelReference } from '@/services/dataPanelReference'
+import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
 
 vi.mock('@/services/chatSearch', () => ({ chatWithOptionalSearch: vi.fn() }))
 beforeEach(() => { setActivePinia(createPinia()); vi.mocked(chatWithOptionalSearch).mockReset() })
@@ -43,6 +45,9 @@ describe('对话中的前文原文', () => {
 
   it('在第三章问价格时，附上第一章的原句并要求注明章号', async () => {
     const prompt = await ask([price, '次日启程。', '船靠了岸。'], 2)
+    expect(prompt).toContain('【主要角色】\n\n\n【最近章节摘要】')
+    expect(prompt).not.toContain('【数据面板（')
+    expect(prompt).not.toContain('先看数据面板')
     expect(prompt).toContain('第1章：\n' + price)
     expect(prompt).toContain('作者问到的细节先看原文，以原文为准，并说明在第几章。')
     expect(prompt).toContain('我手头的资料里没有')
@@ -54,11 +59,50 @@ describe('对话中的前文原文', () => {
     expect(prompt).not.toContain('一两要十二块灵石。')
     expect(prompt).not.toContain('【前文原文片段】')
     expect(prompt).toContain('前面各章这里只有摘要和回顾，没有原文。')
+    expect(prompt).toContain('没有原文。作者问到的细节在里面找不到时')
   })
 
   it('没有当前章时能找到最后一章的原句', async () => {
     const prompt = await ask(['启程。', '船靠了岸。', price], null)
     expect(prompt).toContain('第3章：\n' + price)
+  })
+})
+
+describe('对话中的数据面板', () => {
+  it('在第二章问时包含本章已确认的变化，离开章节后按全书回答', async () => {
+    const { first, store, scope } = setup()
+    const chapters = ['林舟开始修炼。', '他第一次突破。', '他再次突破。'].map(content => store.addChapter(first.id, { content })!)
+    first.dataPanels = [{ id: 'hero', name: '林舟', category: '角色', relatedKeywords: [], createdAt: first.createdAt,
+      updatedAt: first.createdAt, fields: [{ id: 'level', name: '境界', value: '炼气', unit: '', note: '' }] }]
+    const item = first.dataPanels[0]
+    for (const [chapter, value] of [[chapters[1], '筑基'], [chapters[2], '金丹']] as const) {
+      const before = captureDataPanelReferenceItem(item)
+      item.fields[0].value = value
+      recordDataPanelReference(item, before, { kind: 'chapter', novelId: first.id, chapterId: chapter.id,
+        chapterIndex: chapter.chapterIndex, sourceVersionId: buildAnalysisSourceVersionId(chapter.content),
+        quote: chapter.content, referenceVersion: 'v1' }, first.createdAt, chapter.id)
+    }
+
+    const current = ref(chapters[1].id)
+    const chat = scope.run(() => useAssistantChat(() => first.id, () => current.value))!
+    vi.mocked(chatWithOptionalSearch).mockResolvedValue({ content: '已回答' })
+    const ask = async () => {
+      chat.inputText.value = '林舟现在什么境界？'
+      await chat.sendMessage()
+      const calls = vi.mocked(chatWithOptionalSearch).mock.calls
+      return calls[calls.length - 1][0].messages[0].content
+    }
+    const second = await ask()
+    expect(second).toContain('【主要角色】\n\n\n【数据面板（作者确认过的数值，截至第 2 章）】')
+    expect(second).toContain('[角色] 林舟：境界=筑基')
+    expect(second).not.toContain('金丹')
+    expect(second).toContain('等级、物品、数量这类问题先看数据面板。作者问到的剧情细节先看原文')
+    current.value = ''
+    const whole = await ask()
+    expect(whole).toContain('【数据面板（作者确认过的数值，全书）】')
+    expect(whole).toContain('[角色] 林舟：境界=金丹')
+    expect(whole).not.toContain('境界=筑基')
+    scope.stop()
   })
 })
 

@@ -39,7 +39,7 @@ vi.mock('@/services/chapterReview', async importOriginal => ({ ...await importOr
   requestCoveredContentReview: vi.fn(),
 }))
 vi.mock('@/services/context', async importOriginal => ({ ...await importOriginal<typeof import('@/services/context')>(),
-  buildWritingContext: () => ({ outlineContext: '', previousSummary: '', lastParagraph: '', chapterGuidance: '', semanticEvidence: '' }),
+  buildWritingContext: () => ({ outlineContext: '世界类型：港城', worldSettings: '世界类型：港城', previousSummary: '', lastParagraph: '', chapterGuidance: '', semanticEvidence: '' }),
   augmentWritingContextWithVectorMemory: async (_novel: unknown, _chapter: unknown, context: unknown) => context,
   buildChapterFactCard: () => '合成事实卡',
 }))
@@ -95,9 +95,12 @@ describe('V3 author decision submission', () => {
   it.each([false, true])('采纳后分别提示可以重审和需要重审的章（混合：%s）', async mixed => {
     const { ai, session, accept, candidate } = setup()
     const novels = useNovelStore(), novelId = session.novel.value!.id
-    for (const content of ['拆信。', '读信。', '回信。']) {
+    const contents = ['拆信。', '读信。', '回信。']
+    if (mixed) contents.push('寄信。')
+    for (const content of contents) {
       const row = novels.addChapter(novelId, { content, contentReviewSignature: 'reviewed' })!
-      row.status = mixed && row.chapterIndex === 3 ? 'completed' : 'finalized'
+      if (mixed && row.chapterIndex === 4) row.status = 'writing'
+      else row.status = mixed && row.chapterIndex === 3 ? 'completed' : 'finalized'
     }
     accept.mockImplementationOnce(async () => {
       for (const row of novels.getNovel(novelId)!.chapters.slice(1)) {
@@ -109,7 +112,7 @@ describe('V3 author decision submission', () => {
     })
     await ai.acceptCandidate(candidate)
     expect(ai.statusText.value).toBe(mixed
-      ? '故事变化候选已采纳入典。第 2、3 章用到了它，定稿不变，可以重审。第 4 章用到了它，需要重新审校。'
+      ? '故事变化候选已采纳入典。第 2、3 章用到了它，定稿不变，可以重审。第 5 章用到了它，需要重新审校。'
       : '故事变化候选已采纳入典。第 2、3、4 章用到了它，定稿不变，可以重审。')
   })
   it('rejects a changed source during saving and leaves the candidate untouched', async () => {
@@ -708,6 +711,7 @@ describe('V3 author decision submission', () => {
     session.refreshRevision = vi.fn().mockResolvedValue(undefined)
     const original = session.content.value
     await ai.generateSelection('continue', '', { start: 0, end: 2 })
+    expect(replacement).toHaveBeenCalledWith(expect.objectContaining({ factCard: '世界类型：港城\n\n合成事实卡' }))
     expect(propose).toHaveBeenCalledWith(session.novel.value!.id, session.chapter.value!.id,
       original.slice(0, 2) + '他把信放回桌上。' + original.slice(2), 'ai', '选区候选：continue', expect.any(Object))
     expect(session.content.value).toBe(original)

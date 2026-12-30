@@ -3,6 +3,7 @@ import { deriveReviewCenter } from './reviewCenter'
 import { buildChapterReviewSourceVersion } from '@/services/chapterReviewIdentity'
 import { buildChapterReviewSignature } from '@/services/chapterReviewIdentity'
 import { buildAnalysisSourceVersionId } from '@/services/reconstructionCandidates'
+import { createChapterSourceBinding } from '@/services/derivedSources'
 import type { Chapter, Novel } from '@/types/novel'
 import type { CandidateChange, ReviewFinding } from '@/types/reconstruction'
 
@@ -67,6 +68,22 @@ describe('deriveReviewCenter', () => {
     const review = { id: 'r-' + row.id, chapterId: row.id, sourceVersionId: buildChapterReviewSourceVersion(content, ctx), startedAt: '2026-01-01', completedAt: '2026-01-02', deterministicChecksPassed: true, semanticChecksPassed: true, findings: [], candidateChanges: [], status: 'ready_to_finalize' as const }
     return { row, review }
   }
+
+  it('退回写作中的原因同时显示在章节和审校队列里', () => {
+    const { row, review } = reviewedChapter('雨停了。', '旧资料', { chapterIndex: 1, summary: '雨停' })
+    row.summarySource = createChapterSourceBinding(row, row.summary, 'author', review.completedAt)
+    row.contentReviewSignature = ''
+    row.contentReviewCoverage = undefined
+    const first = chapter({ id: 'first', updatedAt: '2026-01-03' })
+    const center = () => deriveReviewCenter({ novel: novel([first, row]), findings: [], candidates: [], reviews: [review], contextVersion: () => '新资料',
+      impactReports: [{ id: 'impact', novelId: 'n1', version: 1, createdAt: '2026-01-03', beforeVersion: 'a', afterVersion: 'b',
+        changes: [], affected: [], mentions: [], reviewPolicy: 'changed-inputs', reviewChapterIds: [row.id] }] })
+    const result = center()
+    expect(result.rows[1].invalidationReason).toBe('前面第 1 章改过，本章退回写作中，正文没变')
+    expect(result.queue.find(item => item.chapterId === row.id)?.detail).toBe(result.rows[1].invalidationReason)
+    first.updatedAt = review.completedAt
+    expect(center().rows[1].invalidationReason).toBe('设定或资料改过，本章退回写作中，正文没变')
+  })
 
   it('does not show coverage left over from an earlier version of the text as current', () => {
     const { row, review } = reviewedChapter('修改之前的正文', 'ctx')

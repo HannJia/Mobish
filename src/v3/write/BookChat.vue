@@ -300,11 +300,12 @@ function handleSendKeydown(event: KeyboardEvent) {
 
 const scope = computed(() => {
   const chapter = props.chapterId ? novel.value?.chapters.find(item => item.id === props.chapterId) : undefined
-  if (!chapter) return { label: '全书设定、摘要和相关原文', detail: '参考已确认的设定、最近几章的摘要，以及按你的问题从全书正文里找到的几段原文。' }
-  if (!chapter.chapterIndex) return { label: '已确认设定 + 本章草稿', detail: '参考已确认的设定和本章草稿。' }
+  const settings = novel.value?.dataPanels.length ? '已确认的设定、数据面板里确认过的数值' : '已确认的设定'
+  if (!chapter) return { label: '全书设定、摘要和相关原文', detail: `参考${settings}、最近几章的摘要，以及按你的问题从全书正文里找到的几段原文。` }
+  if (!chapter.chapterIndex) return { label: '已确认设定 + 本章草稿', detail: `参考${settings}和本章草稿。` }
   const earlier = chapter.chapterIndex > 1 ? `第1–${chapter.chapterIndex}章` : '第1章'
   return { label: `${earlier}摘要和相关原文 + 本章草稿`,
-    detail: `参考已确认的设定、最近几章的摘要、按你的问题从${earlier}正文里找到的几段原文，以及本章草稿。后面各章的正文不会带进来。` }
+    detail: `参考${settings}、最近几章的摘要、按你的问题从${earlier}正文里找到的几段原文，以及本章草稿。后面各章的正文不会带进来。` }
 })
 
 watch(() => [messages.value.length, streamText.value, thinking.value, props.adviceLoading, props.adviceResult?.generatedAt], scrollToBottom)

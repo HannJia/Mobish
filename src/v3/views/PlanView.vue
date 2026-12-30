@@ -122,7 +122,7 @@
 <script setup lang="ts">
 import { foreshadowReminders, lastWrittenChapterIndex } from '../selectors/foreshadowReminders'
 import { recheckedChapters, summarizeSourceIssues } from '../selectors/sourceIssues'
-import { chapterDot } from '../selectors/chapterWorkflow'
+import { chapterDot, reopenedChapterIds } from '../selectors/chapterWorkflow'
 import { errorText } from '@/services/userFacingError'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -290,9 +290,12 @@ const lastTimelineIndex = computed(() => Math.max(0, ...chapterRows.value.map(ro
 const scaleTicks = computed(() => [...new Set([0, ...[.25, .5, .75, 1].map(fraction => Math.round(lastTimelineIndex.value * fraction))])])
 function position(index: number) { return Math.max(0, Math.min(100, index / Math.max(1, lastTimelineIndex.value) * 100)) + '%' }
 function spanWidth(start: number, end: number) { return Math.max(0, (end - start) / Math.max(1, lastTimelineIndex.value) * 100) + '%' }
+const reopenedIds = computed(() => novel.value
+  ? reopenedChapterIds(novel.value, workspace.getChapterReviews(novel.value.id), workspace.getImpactReports(novel.value.id)) : new Set<string>())
 function chapterState(chapter?: Chapter) {
   if (!chapter) return '尚未建章'
   if (chapterDot(chapter) === 'recheck') return '已定稿 · 可重审'
+  if (reopenedIds.value.has(chapter.id)) return '写作中 · 需重审'
   return ({ draft: '草稿', writing: '写作中', completed: '待定稿', reviewed: '已审校', finalized: '已定稿', locked: '已锁定' })[chapter.status]
 }
 function plansByHorizon(horizon: ChapterPlanHorizon) { return livePlans.value.filter(plan => plan.horizon === horizon).sort((a, b) => a.targetChapterStart - b.targetChapterStart) }
